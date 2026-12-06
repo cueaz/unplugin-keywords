@@ -209,7 +209,7 @@ catalogs:
       version: 2.1.0
     globals:
       specifier: ^17.7.0
-      version: 17.14.0
+      version: 17.15.0
     ignore:
       specifier: ^7.0.6
       version: 7.0.17
@@ -272,7 +272,7 @@ importers:
         version: 2.1.0
       globals:
         specifier: 'catalog:'
-        version: 17.14.0
+        version: 17.15.0
       tsdown:
         specifier: 'catalog:'
         version: 0.23.8(typescript@6.0.3)
@@ -1068,8 +1068,8 @@ packages:
     resolution: {integrity: sha512-X6fBC0pmImC70gvX2zm56go9hx0MyoGVdG0tUCkg/D+Xnh5TJsOZ7iDbOdI3PvmtrDxnu1YdDufpK2QJX1Meqw==}
     engines: {node: '>=20.20.0'}
 
-  globals@17.14.0:
-    resolution: {integrity: sha512-UtdkTVyAJePQv0J2M9Xe4L0ruNSDV314XiIJsADI2Zf40bcdAonE/D/OhAU8AT99oij9mhLByb+NvA3QWZYgCg==}
+  globals@17.15.0:
+    resolution: {integrity: sha512-OyBOdPnzu9B2lFpums9/4wcyNHx4haAxY2X5PgO9LqCvXJgKYMMr/1y4TU7om/vTy4eYqRsVes1ZTJEJYKap8Q==}
     engines: {node: '>=18'}
 
   harfbuzzjs@0.10.0:
@@ -2163,7 +2163,7 @@ snapshots:
     dependencies:
       resolve-pkg-maps: 1.0.0
 
-  globals@17.14.0: {}
+  globals@17.15.0: {}
 
   harfbuzzjs@0.10.0: {}
 
