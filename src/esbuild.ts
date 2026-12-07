@@ -5,7 +5,14 @@
  */
 
 import { createEsbuildPlugin } from 'unplugin';
-import { type Options, unpluginFactory } from './internal/plugin.js';
+import type { Options } from './internal/options.js';
+import { unpluginFactory } from './internal/plugin.js';
 
-export default createEsbuildPlugin(unpluginFactory);
+import type { SetupPlugin } from './internal/registration.js';
+
+const keywords: (options: Options) => SetupPlugin = createEsbuildPlugin<
+  Options,
+  false
+>(unpluginFactory);
+export default keywords;
 export type { Options };

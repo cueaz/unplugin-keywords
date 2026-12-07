@@ -1,5 +1,6 @@
 {
   "extends": ["./tsconfig.base.json"],
   "include": ["src", "test", "*.config.ts"],
+  "exclude": ["test/bazel-fixture"],
   "references": [{ "path": "./demo/signals" }]
 }

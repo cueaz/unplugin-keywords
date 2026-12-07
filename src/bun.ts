@@ -5,7 +5,14 @@
  */
 
 import { createBunPlugin } from 'unplugin';
-import { type Options, unpluginFactory } from './internal/plugin.js';
+import type { Options } from './internal/options.js';
+import { unpluginFactory } from './internal/plugin.js';
 
-export default createBunPlugin(unpluginFactory);
+import type { SetupPlugin } from './internal/registration.js';
+
+const keywords: (options: Options) => SetupPlugin = createBunPlugin<
+  Options,
+  false
+>(unpluginFactory);
+export default keywords;
 export type { Options };

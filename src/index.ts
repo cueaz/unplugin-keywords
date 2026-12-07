@@ -5,7 +5,12 @@
  */
 
 import { createUnplugin } from 'unplugin';
-import { type Options, unpluginFactory } from './internal/plugin.js';
+import type { Options } from './internal/options.js';
+import { unpluginFactory } from './internal/plugin.js';
+import type { KeywordPlugins } from './internal/registration.js';
 
-export default createUnplugin(unpluginFactory);
+const keywords: KeywordPlugins = createUnplugin<Options, false>(
+  unpluginFactory,
+);
+export default keywords;
 export type { Options };

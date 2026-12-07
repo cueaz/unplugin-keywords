@@ -88,6 +88,7 @@ export default defineConfig([
     entry: ['src/*.ts', '!src/*.d.ts'],
     clean: true,
     dts: true,
+    deps: { dts: { neverBundle: true } },
     sourcemap: false,
     fixedExtension: false,
     plugins: [...commonPlugins()],

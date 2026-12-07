@@ -1,0 +1,72 @@
+/**
+ * @license
+ * Copyright 2026-present cueaz
+ * SPDX-License-Identifier: MIT
+ */
+
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { context } from 'esbuild';
+import { expect, it } from 'vitest';
+import keywords from '../../src/esbuild.js';
+
+it('keeps native esbuild IDs private through rebuilds and allocates a shared dictionary', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'keywords-esbuild-'));
+  try {
+    const entry = join(root, 'entry.js');
+    const library = join(root, 'lib.js');
+    const write = async (key: string) => {
+      await writeFile(
+        entry,
+        `
+        import * as K from '~keywords';
+        import { state } from './lib.js';
+        export const value = state[K.${key}];
+      `,
+      );
+      await writeFile(
+        library,
+        `
+        import * as K from '~keywords';
+        export const state = { [K.${key}]: 42 };
+      `,
+      );
+    };
+    await write('firstPrivateKey');
+    const compiler = await context({
+      absWorkingDir: root,
+      entryPoints: [entry],
+      bundle: true,
+      format: 'cjs',
+      write: false,
+      logLevel: 'silent',
+      plugins: [keywords({ secret: 'esbuild-fixture', isDev: false })],
+    });
+    try {
+      const execute = async (privateName: string) => {
+        const result = await compiler.rebuild();
+        const source = result.outputFiles[0]!.text;
+        expect(source).not.toContain(privateName);
+        expect(source).not.toMatch(/esbuild-fixture|~keywords-internal/);
+        const module: { exports: Record<string, unknown> } = { exports: {} };
+        new Function('module', 'exports', source)(module, module.exports);
+        expect(module.exports.value).toBe(42);
+      };
+      await execute('firstPrivateKey');
+      await execute('firstPrivateKey');
+      await write('secondPrivateKey');
+      await execute('secondPrivateKey');
+      const types = await readFile(
+        join(root, 'node_modules/~keywords/index.d.ts'),
+        'utf8',
+      );
+      expect(types).not.toContain('firstPrivateKey');
+      expect(types).toContain('secondPrivateKey');
+    } finally {
+      await compiler.dispose();
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

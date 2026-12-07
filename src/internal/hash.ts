@@ -79,7 +79,10 @@ const shuffle = (str: string, secret: string, salt: string): string => {
   return arr.join('');
 };
 
-export const createCounter = (secret: string): Hasher => {
+export const createCounter = (
+  secret: string,
+  occupied: (token: string) => boolean = () => false,
+): Hasher => {
   const shuffledAlpha = shuffle(ALPHA_CHARS, secret, 'pos-0');
 
   const base62Shuffles: string[] = [];
@@ -116,7 +119,7 @@ export const createCounter = (secret: string): Hasher => {
         result += shuffledBase62[current % shuffledBase62.length];
         current = Math.floor(current / shuffledBase62.length);
       }
-    } while (blacklist.has(result));
+    } while (blacklist.has(result) || occupied(result));
 
     cache.set(input, result);
     return result;
