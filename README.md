@@ -93,9 +93,6 @@ import { defineConfig } from 'vite';
 import keywords from 'unplugin-keywords/vite';
 
 export default defineConfig(({ mode }) => ({
-  optimizeDeps: {
-    exclude: ['~keywords'],
-  },
   plugins: [
     keywords({
       isDev: mode !== 'production',
@@ -107,18 +104,20 @@ export default defineConfig(({ mode }) => ({
 
 **Plugin Options:**
 
-- **`isDev`** _(boolean)_: When `true`, preserves the original keyword as a suffix in the generated identifier (e.g., `"zXpL21k.SET_USER"` instead of `"zXpL21k"`). This makes keyword origins traceable during development without affecting runtime behavior.
+- **`isDev`** _(boolean)_: When `true`, preserves the original keyword as a suffix in the generated identifier (e.g., `"zXpL21k.SET_USER"` instead of `"zXpL21k"`). The suffix is URL-safe and exposes the original name for debugging. Use the same mode on both sides of a shared contract.
 - **`secret`** _(string)_: Seed for the hashing and counter algorithms. Changing the secret rotates all generated identifiers globally—both the sequential counters (`~keywords`) and the deterministic hashes (`~keywords/public`).
 - **`exportMap`** _(boolean | string)_: Exports a JSON file containing the generated keyword mappings for each namespace. When `true`, defaults to `keywords.json` in the project root. When a `string` is provided, it uses that as the file path. Default is `false`.
 
-To enable type checking and IDE auto-completion, execute the CLI. It will automatically generate type declarations and a `package.json` inside `node_modules/~keywords`, allowing your project to resolve the virtual modules:
+Development tokens, exported dictionaries, generated declarations, and source maps containing original source are debugging or build inputs. Keep them outside production publishing paths.
+
+The bundler allocates runtime values as it loads keyword modules. It refreshes the declaration package under `node_modules/~keywords` from the modules it sees. For a clean checkout where TypeScript runs before the bundler, or for files outside the bundler graph, generate declarations with the CLI:
 
 ```bash
 npx keywords
 ```
 
 > [!TIP]
-> During development, the plugin automatically runs a background type generation process while the bundler is running. Manual CLI execution is only necessary for pre-flight type checking (e.g., in CI) before the bundler runs.
+> The declarations describe keywords symbolically. They contain no seed or runtime dictionary.
 
 When depending on a library that has `"keywordified": true` (where `import * as K from '~keywords'` remains intact), configure `paths` in your `tsconfig.json` to enable proper module resolution:
 
@@ -145,6 +144,8 @@ When depending on a library that has `"keywordified": true` (where `import * as 
   Generates deterministic, key-derived hashes (e.g., `"z2pL21k"`). Reserved for contracts between **independently built applications** where dictionary synchronization is impossible—such as RPC schemas between separately deployed services, or `globalThis` variable sharing between isolated bundles. If both sides can pass through the same bundler, prefer `~keywords` instead.\
   _Convention:_ `import * as PK from '~keywords/public';`
 
+Public tokens retain the 2.x format and derivation. A detected collision fails the build so that separate applications cannot silently derive different values for a shared key. Use the same seed and mode across deployments.
+
 - **`~keywords/raw` (Literal String):**
   Yields the exact, unobfuscated string literal (e.g., `"function"`, `"click"`). Provided for completeness. In practice, modern minifiers and gzip compression already handle string deduplication effectively, making this module unnecessary for most codebases.\
   _Convention:_ `import * as RK from '~keywords/raw';`
@@ -168,9 +169,11 @@ Publish your `dist` code (.js & .d.ts) with the `import * as K from '~keywords'`
 During the final app build, the consumer's bundler will automatically include your library and process both their app and your library simultaneously. This syncs the lexical dictionary across package boundaries without requiring stable hashes (`~keywords/public`).
 
 > [!NOTE]
-> **Declaration Emit:** When exporting object literals with computed property keys, TypeScript's declaration emitter resolves the keys to their inferred literal values. Without an explicit type annotation, `tsc` will flatten `[K.HTML]` into a hardcoded string (e.g., `"==.HTML"`) in the generated `.d.ts`. The resolved values are functionally identical, so this is unlikely to cause issues for consumers. However, if you want to preserve the `[K.HTML]` in computed property keys, provide an [explicit type annotation](https://github.com/cueaz/keywordify/blob/72db77cd4f0dd6aa4e291a168e054b708aba1d30/keywordify/html/src/directive-helpers.ts#L57-L66).
+> **Declaration emit.** A computed property in an inferred export can become a producer-only literal in the emitted declaration. Use an [explicit type annotation](https://github.com/cueaz/keywordify/blob/72db77cd4f0dd6aa4e291a168e054b708aba1d30/keywordify/html/src/directive-helpers.ts#L57-L66) that refers to `[K.HTML]` or `typeof K.HTML`, and keep the keyword modules external in both the JavaScript and declaration bundlers. Run `keywords --check dist/index.d.ts` with the actual declaration files you publish. Older literals such as `"==.HTML"` lack reliable provenance. Re-emit those declarations from the annotated source.
 
 _For a real-world example, see [keywordify](https://github.com/cueaz/keywordify)._
+
+Bazel users can [integrate with their TypeScript target graph](bazel/README.md).
 
 ## Example: Class-Based Architectures
 

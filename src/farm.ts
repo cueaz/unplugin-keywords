@@ -5,7 +5,14 @@
  */
 
 import { createFarmPlugin } from 'unplugin';
-import { type Options, unpluginFactory } from './internal/plugin.js';
+import type { Options } from './internal/options.js';
+import { unpluginFactory } from './internal/plugin.js';
 
-export default createFarmPlugin(unpluginFactory);
+import type { NamedPlugin } from './internal/registration.js';
+
+const keywords: (options: Options) => NamedPlugin = createFarmPlugin<
+  Options,
+  false
+>(unpluginFactory);
+export default keywords;
 export type { Options };

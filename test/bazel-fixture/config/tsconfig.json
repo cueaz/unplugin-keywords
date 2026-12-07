@@ -1,0 +1,11 @@
+{
+  "compilerOptions": {
+    "declarationMap": true,
+    "module": "NodeNext",
+    "paths": {
+      "@fixture/*": ["../packages/*/index.js"]
+    },
+    "strict": true,
+    "types": []
+  }
+}

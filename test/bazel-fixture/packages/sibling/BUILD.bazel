@@ -1,0 +1,12 @@
+load("@unplugin_keywords//bazel:defs.bzl", "keyword_ts_library")
+
+keyword_ts_library(
+    name = "sibling",
+    srcs = ["index.ts"],
+    deps = ["//packages/core:core"],
+    tsconfig = "//config:shared",
+    tool = "//:tool",
+    declaration_map = True,
+    supports_workers = 0,
+    visibility = ["//visibility:public"],
+)

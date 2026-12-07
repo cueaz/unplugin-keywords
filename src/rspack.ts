@@ -5,7 +5,14 @@
  */
 
 import { createRspackPlugin } from 'unplugin';
-import { type Options, unpluginFactory } from './internal/plugin.js';
+import type { Options } from './internal/options.js';
+import { unpluginFactory } from './internal/plugin.js';
 
-export default createRspackPlugin(unpluginFactory);
+import type { ApplyPlugin } from './internal/registration.js';
+
+const keywords: (options: Options) => ApplyPlugin = createRspackPlugin<
+  Options,
+  false
+>(unpluginFactory);
+export default keywords;
 export type { Options };

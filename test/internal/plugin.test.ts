@@ -1,0 +1,353 @@
+/**
+ * @license
+ * Copyright 2026-present cueaz
+ * SPDX-License-Identifier: MIT
+ */
+
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { type RollupBuild, rollup } from 'rollup';
+import { createServer } from 'vite';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import keywords, { type Options } from '../../src/rollup.js';
+import viteKeywords from '../../src/vite.js';
+
+const directories: string[] = [];
+const project = async () => {
+  const root = await realpath(
+    await mkdtemp(join(tmpdir(), 'unplugin-keywords project ')),
+  );
+  directories.push(root);
+  return root;
+};
+
+afterEach(async () => {
+  await Promise.all(
+    directories
+      .splice(0)
+      .map((root) => rm(root, { recursive: true, force: true })),
+  );
+});
+
+it('refreshes real declaration modules during Vite dev, including erased TypeScript uses', async () => {
+  const root = await project();
+  const source = join(root, 'entry.ts');
+  const declarations = join(root, 'node_modules/~keywords/index.d.ts');
+  await writeFile(
+    source,
+    "import * as K from '~keywords'; export type Visible = typeof K.erasedType;",
+  );
+  const server = await createServer({
+    root,
+    configFile: false,
+    server: {
+      middlewareMode: true,
+      watch: null,
+      ws: false,
+      fs: { allow: [root] },
+    },
+    optimizeDeps: { noDiscovery: true },
+    plugins: [viteKeywords({ isDev: true, secret: 'test-only' })],
+  });
+  try {
+    await server.transformRequest('/entry.ts');
+    await expect
+      .poll(() => readFile(declarations, 'utf8').catch(() => ''))
+      .toContain('erasedType');
+    await rm(source);
+    await server.environments.client.pluginContainer.watchChange(source, {
+      event: 'delete',
+    });
+    await expect
+      .poll(() => readFile(declarations, 'utf8'))
+      .not.toContain('erasedType');
+  } finally {
+    await server.close();
+  }
+});
+
+it('includes a linked keywordified dependency by its installed name in Vite SSR', async () => {
+  const root = await project();
+  const library = join(root, 'published');
+  await mkdir(library);
+  await writeFile(
+    join(root, 'package.json'),
+    JSON.stringify({
+      type: 'module',
+      dependencies: { 'linked-fixture': '1.0.0' },
+    }),
+  );
+  await writeFile(
+    join(library, 'package.json'),
+    JSON.stringify({
+      name: 'upstream-name',
+      keywordified: true,
+      type: 'module',
+      exports: './index.js',
+    }),
+  );
+  await writeFile(
+    join(library, 'index.js'),
+    "import * as K from '~keywords'; export const state = {[K.linkedField]: 42};",
+  );
+  await mkdir(join(root, 'node_modules'));
+  await symlink(library, join(root, 'node_modules/linked-fixture'), 'junction');
+  await writeFile(
+    join(root, 'entry.js'),
+    "import * as K from '~keywords'; import { state } from 'linked-fixture'; export const value = state[K.linkedField];",
+  );
+  const server = await createServer({
+    root,
+    configFile: false,
+    logLevel: 'silent',
+    server: { middlewareMode: true, watch: null, ws: false },
+    optimizeDeps: { noDiscovery: true },
+    plugins: [viteKeywords({ isDev: false, secret: 'test-only' })],
+  });
+  try {
+    expect(server.config.optimizeDeps.exclude).toContain('linked-fixture');
+    expect(server.config.ssr.noExternal).toContain('linked-fixture');
+    expect((await server.ssrLoadModule('/entry.js')).value).toBe(42);
+  } finally {
+    await server.close();
+  }
+});
+
+const rollupKeywords = (root: string, options: Options) => {
+  const cwd = vi.spyOn(process, 'cwd').mockReturnValue(root);
+  try {
+    return keywords(options);
+  } finally {
+    cwd.mockRestore();
+  }
+};
+
+const execute = async (build: RollupBuild) => {
+  const { output } = await build.generate({ format: 'cjs' });
+  const first = output[0];
+  if (first.type !== 'chunk') throw new Error('Expected a JavaScript chunk.');
+  const exports: Record<string, unknown> = {};
+  new Function('exports', first.code)(exports);
+  return { exports, code: first.code };
+};
+
+describe('Rollup keyword integration', () => {
+  it('preserves separately emitted modules without publishing private keyword paths', async () => {
+    const root = await project();
+    const entry = join(root, 'entry.js');
+    await writeFile(
+      entry,
+      "import * as K from '~keywords'; export const field = K.privateField;",
+    );
+    const build = await rollup({
+      input: entry,
+      plugins: [rollupKeywords(root, { isDev: false, secret: 'test' })],
+    });
+    try {
+      const { output } = await build.generate({
+        format: 'es',
+        dir: root,
+        preserveModules: true,
+        entryFileNames: (chunk) => `custom/${chunk.name}.mjs`,
+      });
+      expect(output.map((chunk) => chunk.fileName)).toEqual([
+        'custom/entry.mjs',
+        expect.stringMatching(/^_keyword\/[\w-]+\.js$/),
+      ]);
+      expect(output[0].type === 'chunk' && output[0].code).not.toContain(
+        'privateField',
+      );
+    } finally {
+      await build.close();
+    }
+  });
+
+  it('rejects unresolved keyword routes when a configuration externalizes them', async () => {
+    const root = await project();
+    const entry = join(root, 'entry.js');
+    await writeFile(
+      entry,
+      "import * as K from '~keywords'; export const field = K.privateField;",
+    );
+    const build = await rollup({
+      input: entry,
+      external: [/^~keywords-internal\//],
+      plugins: [rollupKeywords(root, { isDev: false, secret: '' })],
+    });
+    try {
+      await expect(build.generate({ format: 'es' })).rejects.toThrow(
+        'unresolved keyword import reached an application bundle',
+      );
+    } finally {
+      await build.close();
+    }
+  });
+
+  it('discovers only actual modules, including generated modules, and shares one dictionary', async () => {
+    const root = await project();
+    const entry = join(root, 'entry.js');
+    await writeFile(
+      entry,
+      [
+        "import { object } from 'example:generated';",
+        "import * as K from '~keywords';",
+        'export const value = object[K.privateSourceKeyword];',
+      ].join('\n'),
+    );
+    await writeFile(
+      join(root, 'unreachable.js'),
+      "import * as K from '~keywords'; export const x = K.notInGraph;",
+    );
+    const build = await rollup({
+      input: entry,
+      plugins: [
+        {
+          name: 'generate-keyword-module',
+          resolveId(id) {
+            return id === 'example:generated' ? '\0example:generated' : null;
+          },
+          load(id) {
+            return id === '\0example:generated'
+              ? "import * as K from '~keywords'; export const object = {[K.privateSourceKeyword]: 42};"
+              : null;
+          },
+        },
+        rollupKeywords(root, { isDev: false, secret: 'test-seed' }),
+      ],
+    });
+    try {
+      const result = await execute(build);
+      expect(result.exports.value).toBe(42);
+      expect(result.code).not.toMatch(
+        /privateSourceKeyword|~keywords|test-seed/,
+      );
+      const declarations = await readFile(
+        join(root, 'node_modules/~keywords/index.d.ts'),
+        'utf8',
+      );
+      expect(declarations).toContain('privateSourceKeyword');
+      expect(declarations).not.toContain('notInGraph');
+    } finally {
+      await build.close();
+    }
+  });
+
+  it('loads from cached transform routes and drops declarations for disconnected modules', async () => {
+    const root = await project();
+    const entry = join(root, 'entry.js');
+    const child = join(root, 'child.js');
+    const declarations = join(root, 'node_modules/~keywords/index.d.ts');
+    await writeFile(entry, "export { first } from './child.js';");
+    await writeFile(
+      child,
+      "import * as K from '~keywords'; export const first = K.cached;",
+    );
+    const run = (cache?: RollupBuild['cache']) =>
+      rollup({
+        input: entry,
+        cache: cache ?? false,
+        plugins: [rollupKeywords(root, { isDev: false, secret: 'seed' })],
+      });
+
+    const initial = await run();
+    try {
+      expect((await execute(initial)).exports.first).toMatch(/^[a-zA-Z]$/);
+      expect(await readFile(declarations, 'utf8')).toContain('cached');
+      const mtime = (await stat(declarations)).mtimeMs;
+      const cached = await run(initial.cache);
+      try {
+        expect(await execute(cached)).toEqual(await execute(initial));
+        expect((await stat(declarations)).mtimeMs).toBe(mtime);
+        await writeFile(
+          entry,
+          "import * as K from '~keywords'; export const left = K.remaining;",
+        );
+        const changed = await run(cached.cache);
+        try {
+          expect((await execute(changed)).exports.left).toMatch(/^[a-zA-Z]$/);
+          const contents = await readFile(declarations, 'utf8');
+          expect(contents).toContain('remaining');
+          expect(contents).not.toContain('cached');
+        } finally {
+          await changed.close();
+        }
+      } finally {
+        await cached.close();
+      }
+    } finally {
+      await initial.close();
+    }
+  });
+
+  it('reloads public tokens when reusing a transform cache with a new seed and mode', async () => {
+    const root = await project();
+    const entry = join(root, 'entry.js');
+    await writeFile(
+      entry,
+      "import * as PK from '~keywords/public'; export const value = PK.cacheWire;",
+    );
+    const original = await rollup({
+      input: entry,
+      plugins: [rollupKeywords(root, { isDev: false, secret: 'one' })],
+    });
+    try {
+      const next = await rollup({
+        input: entry,
+        cache: original.cache ?? false,
+        plugins: [rollupKeywords(root, { isDev: true, secret: 'two' })],
+      });
+      try {
+        const oldToken = (await execute(original)).exports.value;
+        const nextToken = (await execute(next)).exports.value;
+        expect(oldToken).toMatch(/^[A-Za-z0-9]{7}$/);
+        expect(nextToken).toMatch(/^[A-Za-z0-9]{7}\.cacheWire$/);
+        expect(nextToken).not.toBe(`${oldToken}.cacheWire`);
+      } finally {
+        await next.close();
+      }
+    } finally {
+      await original.close();
+    }
+  });
+
+  it('reports a public/raw collision instead of silently changing a public contract', async () => {
+    const root = await project();
+    const entry = join(root, 'entry.js');
+    const plugin = () =>
+      rollupKeywords(root, { isDev: false, secret: 'collision-fixture' });
+    await writeFile(
+      entry,
+      "import * as PK from '~keywords/public'; export const value = PK.contract;",
+    );
+    const build = await rollup({ input: entry, plugins: [plugin()] });
+    let publicToken: unknown;
+    try {
+      publicToken = (await execute(build)).exports.value;
+    } finally {
+      await build.close();
+    }
+    expect(publicToken).toMatch(/^[a-zA-Z][a-zA-Z0-9]{6}$/);
+    await writeFile(
+      entry,
+      [
+        "import * as PK from '~keywords/public';",
+        "import * as R from '~keywords/raw';",
+        'export const publicToken = PK.contract;',
+        `export const raw = R[${JSON.stringify(publicToken)}];`,
+      ].join('\n'),
+    );
+    await expect(rollup({ input: entry, plugins: [plugin()] })).rejects.toThrow(
+      'Two keyword bindings produce the same property',
+    );
+  });
+});

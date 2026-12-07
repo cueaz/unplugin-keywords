@@ -4,19 +4,25 @@
  * SPDX-License-Identifier: MIT
  */
 
-import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { readdir } from 'node:fs/promises';
 import * as path from 'node:path';
 import ignore, { type Ignore } from 'ignore';
 import pLimit, { type LimitFunction } from 'p-limit';
 import { getKeywordifiedPackages } from './discovery.js';
+import { isMissing, readText, writeText } from './io.js';
 import {
-  extractKeywords,
+  assertKeyword,
+  emptyKeywords,
   type KeywordSet,
-  preprocessForExtract,
-} from './transform.js';
-import { generateTypeDeclaration } from './typegen.js';
+  limits,
+  mergeKeywords,
+  namespaces,
+} from './model.js';
+import { extractSourceKeywords } from './transform.js';
+import { declarationEntries, writeDeclarations } from './typegen.js';
 
-const EXTENSIONS = /\.(?:m?[jt]sx?|svelte)$/;
+const EXTENSIONS = /\.(?:[cm]?[jt]s|[jt]sx|svelte)$/;
+const DECLARATION = /\.d\.[cm]?ts$/;
 
 const getIgnorer = async (
   dir: string,
@@ -25,9 +31,11 @@ const getIgnorer = async (
   const ig = ignore().add(defaultIgnores);
   try {
     const gitignorePath = path.join(dir, '.gitignore');
-    const content = await readFile(gitignorePath, 'utf-8');
+    const content = await readText(gitignorePath);
     ig.add(content);
-  } catch {}
+  } catch (error) {
+    if (!isMissing(error)) throw error;
+  }
   return ig;
 };
 
@@ -62,7 +70,8 @@ const walkDir = async (
               files.push(fullPath);
             }
           }
-        } catch {
+        } catch (error) {
+          if (!isMissing(error)) reject(error);
         } finally {
           active--;
           if (active === 0) {
@@ -86,13 +95,9 @@ const collectKeywordsFromRoot = async (
   root: string,
   silent: boolean,
   ignorePatterns: string[] = [],
-  concurrency: number = 100,
+  concurrency: number = 16,
 ): Promise<KeywordSet> => {
-  const collectedKeywords: KeywordSet = {
-    local: new Set(),
-    public: new Set(),
-    raw: new Set(),
-  };
+  const collectedKeywords = emptyKeywords();
 
   const start = performance.now();
   if (!silent) {
@@ -115,16 +120,17 @@ const collectKeywordsFromRoot = async (
   await limit.map(allFiles, async (file) => {
     let code: string | null;
     try {
-      code = await readFile(file, 'utf-8');
-    } catch {
+      code = await readText(file);
+    } catch (error) {
+      if (!isMissing(error)) throw error;
       return;
     }
-    code = await preprocessForExtract(code, file);
-    if (!code) {
-      return;
-    }
-    const keywords = extractKeywords(code, file);
-    if (!keywords) {
+    const keywords = await extractSourceKeywords(
+      code,
+      file,
+      DECLARATION.test(file),
+    );
+    if (namespaces.every((ns) => !keywords[ns].size)) {
       return;
     }
     for (const keyword of keywords.local) {
@@ -153,26 +159,6 @@ const collectKeywordsFromRoot = async (
   return collectedKeywords;
 };
 
-const pkgJson = {
-  private: true,
-  type: 'module',
-  sideEffects: false,
-  exports: {
-    '.': {
-      types: './index.d.ts',
-      default: './dummy.js',
-    },
-    './public': {
-      types: './public.d.ts',
-      default: './dummy.js',
-    },
-    './raw': {
-      types: './raw.d.ts',
-      default: './dummy.js',
-    },
-  },
-};
-
 interface RunnerOptions {
   root: string;
   silent: boolean;
@@ -191,22 +177,7 @@ export const createRunner = (options?: Partial<RunnerOptions>) => {
     },
 
     async save(keywords: KeywordSet): Promise<void> {
-      const content = generateTypeDeclaration(keywords.local);
-      const publicContent = generateTypeDeclaration(keywords.public, 'public');
-      const rawContent = generateTypeDeclaration(keywords.raw, 'raw');
-      const outPath = path.join(root, outDir);
-      await mkdir(outPath, { recursive: true });
-      await writeFile(path.join(outPath, 'index.d.ts'), `${content.trim()}\n`);
-      await writeFile(
-        path.join(outPath, 'public.d.ts'),
-        `${publicContent.trim()}\n`,
-      );
-      await writeFile(path.join(outPath, 'raw.d.ts'), `${rawContent.trim()}\n`);
-      await writeFile(
-        path.join(outPath, 'package.json'),
-        `${JSON.stringify(pkgJson, null, 2)}\n`,
-      );
-      await writeFile(path.join(outPath, 'dummy.js'), 'export {};\n');
+      await writeDeclarations(path.resolve(root, outDir), keywords);
     },
 
     async run(): Promise<void> {
@@ -214,4 +185,159 @@ export const createRunner = (options?: Partial<RunnerOptions>) => {
       await this.save(keywords);
     },
   };
+};
+
+const extractFiles = async (files: readonly string[]): Promise<KeywordSet> => {
+  const limit = pLimit(16);
+  const sets = await limit.map(new Set(files), async (file) => {
+    if (!EXTENSIONS.test(file))
+      throw new Error(`Unsupported keyword source: ${file}`);
+    return extractSourceKeywords(
+      await readText(file),
+      file,
+      DECLARATION.test(file),
+    );
+  });
+  return mergeKeywords(sets);
+};
+
+export const writeTypesFromFiles = async (
+  files: readonly string[],
+  directory: string,
+): Promise<void> => writeDeclarations(directory, await extractFiles(files));
+
+const readManifest = async (file: string): Promise<KeywordSet> => {
+  const data: unknown = JSON.parse(await readText(file, limits.sourceSetBytes));
+  if (
+    typeof data !== 'object' ||
+    data === null ||
+    Array.isArray(data) ||
+    Object.keys(data).length !== namespaces.length
+  )
+    throw new Error(`Invalid keyword manifest: ${file}`);
+  const result = emptyKeywords();
+  for (const ns of namespaces) {
+    const keys = (data as Record<string, unknown>)[ns];
+    if (!Object.hasOwn(data, ns) || !Array.isArray(keys)) {
+      throw new Error(`Invalid keyword manifest: ${file}`);
+    }
+    for (const key of keys as unknown[]) {
+      assertKeyword(key);
+      result[ns].add(key);
+    }
+  }
+  return result;
+};
+
+interface CompilerPaths {
+  baseUrl?: string;
+  pathsBasePath?: string;
+  paths?: Record<string, string[]>;
+}
+
+const relativePath = (from: string, to: string): string => {
+  const pathname = path.relative(from, to).split(path.sep).join('/');
+  return pathname.startsWith('../') ? pathname : `./${pathname}`;
+};
+
+const writeBazelConfig = async (
+  output: string,
+  base: string,
+  metadata: string,
+  declaration: boolean,
+  readCompilerPaths: (file: string) => CompilerPaths,
+): Promise<void> => {
+  const outputRoot = path.dirname(path.resolve(output));
+  const baseFile = path.resolve(base);
+  const options = readCompilerPaths(baseFile);
+  // An explicit baseUrl remains inherited. Otherwise adding paths to this
+  // config changes the base to the generated file, so relocate old aliases.
+  const destination = options.baseUrl ?? outputRoot;
+  const source =
+    options.baseUrl ?? options.pathsBasePath ?? path.dirname(baseFile);
+  const paths = new Map(
+    Object.entries(options.paths ?? {}).map(([alias, entries]) => [
+      alias,
+      entries.map((entry) =>
+        relativePath(destination, path.resolve(source, entry)),
+      ),
+    ]),
+  );
+  for (const ns of namespaces) {
+    const name = ns === 'local' ? '~keywords' : `~keywords/${ns}`;
+    if (paths.has(name))
+      throw new Error(
+        `The Bazel library already defines the managed alias ${name}.`,
+      );
+    paths.set(name, [
+      relativePath(
+        destination,
+        path.resolve(path.dirname(metadata), declarationEntries[ns]),
+      ),
+    ]);
+  }
+  await writeText(
+    output,
+    `${JSON.stringify({
+      extends: relativePath(outputRoot, baseFile),
+      compilerOptions: { declaration, paths: Object.fromEntries(paths) },
+    })}\n`,
+  );
+};
+
+export const runCli = async (
+  input: readonly string[],
+  readCompilerPaths?: (file: string) => CompilerPaths,
+): Promise<void> => {
+  let args = [...input];
+  if (args.length === 1 && args[0]?.startsWith('@')) {
+    args = (await readText(args[0].slice(1), limits.sourceSetBytes)).split(
+      /\r?\n/,
+    );
+    if (args.at(-1) === '') args.pop();
+  }
+
+  const [command, output, separator, ...files] = args;
+  if (args.length === 0 && input.length === 0) {
+    await createRunner().run();
+  } else if (command === '--check' && args.length > 1) {
+    await pLimit(16).map(args.slice(1), async (file) => {
+      if (!DECLARATION.test(file))
+        throw new Error(`Expected a declaration file: ${file}`);
+      await extractSourceKeywords(await readText(file), file, true);
+    });
+  } else if (
+    command === '--bazel-config' &&
+    output &&
+    separator === '--' &&
+    files.length === 3 &&
+    (files[2] === 'true' || files[2] === 'false') &&
+    readCompilerPaths
+  ) {
+    await writeBazelConfig(
+      output,
+      files[0]!,
+      files[1]!,
+      files[2] === 'true',
+      readCompilerPaths,
+    );
+  } else if (command === '--bazel-extract' && output && separator === '--') {
+    const sets = await extractFiles(files);
+    await writeText(
+      output,
+      `${JSON.stringify(
+        Object.fromEntries(namespaces.map((ns) => [ns, [...sets[ns]].sort()])),
+      )}\n`,
+    );
+  } else if (
+    command === '--bazel-types' &&
+    output &&
+    separator === '--' &&
+    path.basename(output) === 'package.json'
+  ) {
+    const sets = await pLimit(16).map(new Set(files), readManifest);
+    await writeDeclarations(path.dirname(output), mergeKeywords(sets));
+  } else {
+    throw new Error('Usage: keywords [--check DECLARATION ...]');
+  }
 };

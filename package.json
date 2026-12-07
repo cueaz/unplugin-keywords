@@ -28,6 +28,7 @@
       "types": "./dist/api.d.ts",
       "default": "./dist/api.js"
     },
+    "./bazel/runner": "./bazel/runner.mjs",
     "./bun": {
       "types": "./dist/bun.d.ts",
       "default": "./dist/bun.js"
@@ -66,6 +67,8 @@
     "keywords": "./bin/cli.js"
   },
   "files": [
+    "MODULE.bazel",
+    "bazel",
     "bin",
     "dist"
   ],
@@ -77,6 +80,7 @@
     "build": "tsdown",
     "build:demo": "pnpm --filter \"./demo/*\" build",
     "test": "vitest run",
+    "test:bazel": "pnpm run build && node test/bazel.mjs",
     "test:demo": "pnpm --filter \"./demo/*\" test"
   },
   "dependencies": {
@@ -100,8 +104,13 @@
     "@types/node": "catalog:",
     "clean-pkg-json": "catalog:",
     "globals": "catalog:",
+    "rolldown": "catalog:",
+    "rollup": "catalog:",
     "tsdown": "catalog:",
     "typescript": "catalog:",
-    "vitest": "catalog:"
+    "typescript7": "catalog:",
+    "vite": "catalog:",
+    "vitest": "catalog:",
+    "esbuild": "catalog:"
   }
 }

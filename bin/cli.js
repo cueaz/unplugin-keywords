@@ -5,7 +5,11 @@
  * SPDX-License-Identifier: MIT
  */
 
-import { createRunner } from '../dist/api.js';
+import { runCli } from '../dist/api.js';
 
-const runner = createRunner();
-await runner.run();
+try {
+  await runCli(process.argv.slice(2));
+} catch (error) {
+  console.error(error instanceof Error ? error.message : String(error));
+  process.exitCode = 1;
+}

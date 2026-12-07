@@ -4,8 +4,13 @@
  * SPDX-License-Identifier: MIT
  */
 
-import { createRolldownPlugin } from 'unplugin';
-import { type Options, unpluginFactory } from './internal/plugin.js';
+import type { Plugin } from 'rolldown';
+import { createUnplugin } from 'unplugin';
+import type { Options } from './internal/options.js';
+import { unpluginFactory } from './internal/plugin.js';
 
-export default createRolldownPlugin(unpluginFactory);
+const keywords: (options: Options) => Plugin = createUnplugin<Options, false>(
+  unpluginFactory,
+).rolldown;
+export default keywords;
 export type { Options };

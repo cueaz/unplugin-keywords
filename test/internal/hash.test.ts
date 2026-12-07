@@ -9,6 +9,14 @@ import { describe, expect, it } from 'vitest';
 import { createCounter, createHasher } from '../../src/internal/hash.js';
 
 describe('internal/hash', () => {
+  it('preserves the 2.x wire protocol for UTF-16 lengths and HMAC digits', () => {
+    // Vectors calculated independently with Python hmac and integer divmod.
+    expect(createHasher('fixture-key')('field')).toBe('T4KnWYZ');
+    expect(createHasher('fixture-key')('a\0b')).toBe('D5ccfWp');
+    expect(createHasher('🔑')('🚀')).toBe('mRZoSxf');
+    expect(createHasher('')('')).toBe('wu7OEqV');
+  });
+
   describe('blacklist coverage', () => {
     it('contains dangerous Promise and Object serialization hooks', () => {
       const dangerousKeys = [

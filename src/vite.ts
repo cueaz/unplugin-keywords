@@ -4,8 +4,13 @@
  * SPDX-License-Identifier: MIT
  */
 
-import { createVitePlugin } from 'unplugin';
-import { type Options, unpluginFactory } from './internal/plugin.js';
+import { createUnplugin } from 'unplugin';
+import type { Plugin } from 'vite';
+import type { Options } from './internal/options.js';
+import { unpluginFactory } from './internal/plugin.js';
 
-export default createVitePlugin(unpluginFactory);
+const keywords: (options: Options) => Plugin = createUnplugin<Options, false>(
+  unpluginFactory,
+).vite;
+export default keywords;
 export type { Options };

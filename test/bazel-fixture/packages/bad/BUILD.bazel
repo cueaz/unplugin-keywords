@@ -1,0 +1,10 @@
+load("@unplugin_keywords//bazel:defs.bzl", "keyword_ts_library")
+
+keyword_ts_library(
+    name = "bad",
+    srcs = ["index.ts"],
+    tsconfig = "//config:shared",
+    tool = "//:tool",
+    declaration_map = True,
+    supports_workers = 0,
+)

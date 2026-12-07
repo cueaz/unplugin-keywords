@@ -1,0 +1,12 @@
+load("@unplugin_keywords//bazel:defs.bzl", "keyword_ts_library")
+
+keyword_ts_library(
+    name = "app",
+    srcs = ["index.ts"],
+    deps = ["//packages/ui:ui", "//packages/sibling:sibling"],
+    tsconfig = "//config:shared",
+    tool = "//:tool",
+    declaration_map = True,
+    supports_workers = 0,
+    visibility = ["//visibility:public"],
+)
