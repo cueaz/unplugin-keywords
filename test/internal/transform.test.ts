@@ -24,12 +24,12 @@ describe('internal/transform', () => {
         raw: new Set(),
       });
       expect(result?.code).toContain(
-        'import _keyword from "~keywords-internal/_/abc";',
+        'import _v from "~keywords-internal/_/abc";',
       );
       expect(result?.code).toContain(
-        'import _keyword2 from "~keywords-internal/_/kebab$002dcase";',
+        'import _v2 from "~keywords-internal/_/kebab$002dcase";',
       );
-      expect(result?.code).toContain('console.log(_keyword, _keyword2);');
+      expect(result?.code).toContain('console.log(_v, _v2);');
     });
 
     it('transforms default import', () => {
@@ -44,9 +44,9 @@ describe('internal/transform', () => {
         raw: new Set(),
       });
       expect(result?.code).toContain(
-        'import _keyword from "~keywords-internal/_/default";',
+        'import _v from "~keywords-internal/_/default";',
       );
-      expect(result?.code).toContain('console.log(_keyword);');
+      expect(result?.code).toContain('console.log(_v);');
     });
 
     it('transforms namespace imports and member accesses', () => {
@@ -62,13 +62,13 @@ describe('internal/transform', () => {
         raw: new Set(),
       });
       expect(result?.code).toContain(
-        'import _keyword from "~keywords-internal/_/abc";',
+        'import _v from "~keywords-internal/_/abc";',
       );
       expect(result?.code).toContain(
-        'import _keyword2 from "~keywords-internal/_/sec$002dwer";',
+        'import _v2 from "~keywords-internal/_/sec$002dwer";',
       );
-      expect(result?.code).toContain('console.log(_keyword);');
-      expect(result?.code).toContain('console.log(_keyword2);');
+      expect(result?.code).toContain('console.log(_v);');
+      expect(result?.code).toContain('console.log(_v2);');
       expect(result?.code).not.toContain('A.abc');
     });
 
@@ -84,9 +84,9 @@ describe('internal/transform', () => {
         raw: new Set(),
       });
       expect(result?.code).toContain(
-        'import _keyword from "~keywords-internal/_/sec$002dwer";',
+        'import _v from "~keywords-internal/_/sec$002dwer";',
       );
-      expect(result?.code).toContain('console.log(_keyword);');
+      expect(result?.code).toContain('console.log(_v);');
     });
 
     it('transforms JSX elements', () => {
@@ -101,9 +101,7 @@ describe('internal/transform', () => {
         public: new Set(),
         raw: new Set(),
       });
-      expect(result?.code).toContain(
-        '<_keyword><_keyword2 /><div /></_keyword>',
-      );
+      expect(result?.code).toContain('<_v><_v2 /><div /></_v>');
     });
 
     it('transforms TypeScript types (value space only)', () => {
@@ -136,16 +134,16 @@ describe('internal/transform', () => {
         raw: new Set(),
       });
       expect(result?.code).toContain('interface Abc {}');
-      expect(result?.code).toContain('let x: typeof _keyword;');
+      expect(result?.code).toContain('let x: typeof _v;');
       expect(result?.code).toContain('let y: A.myType;');
       expect(result?.code).toContain('type T0 = Abc;');
-      expect(result?.code).toContain('type T1 = typeof _keyword3;');
-      expect(result?.code).toContain('type T2 = typeof _keyword2;');
+      expect(result?.code).toContain('type T1 = typeof _v3;');
+      expect(result?.code).toContain('type T2 = typeof _v2;');
       expect(result?.code).toContain('type T3 = A.myType;');
-      expect(result?.code).toContain('type T4 = typeof _keyword4;');
-      expect(result?.code).toContain('[_keyword3]: typeof _keyword3;');
-      expect(result?.code).toContain('[_keyword]: A.myType;');
-      expect(result?.code).toContain("[_keyword2]: A['my-indexed-type'];");
+      expect(result?.code).toContain('type T4 = typeof _v4;');
+      expect(result?.code).toContain('[_v3]: typeof _v3;');
+      expect(result?.code).toContain('[_v]: A.myType;');
+      expect(result?.code).toContain("[_v2]: A['my-indexed-type'];");
     });
 
     it('parses generic arrow functions in pure TS correctly (TS vs TSX)', () => {
@@ -163,10 +161,10 @@ describe('internal/transform', () => {
         raw: new Set(),
       });
       expect(result?.code).toContain(
-        'import _keyword from "~keywords-internal/_/abc";',
+        'import _v from "~keywords-internal/_/abc";',
       );
       expect(result?.code).toContain('const func = <T = Element,>() => {');
-      expect(result?.code).toContain('return _keyword as T;');
+      expect(result?.code).toContain('return _v as T;');
     });
 
     it('transforms re-exports', () => {
@@ -207,15 +205,18 @@ describe('internal/transform', () => {
       expect(result?.code).toContain("console.log(A['sec-wer']);");
     });
 
-    it('protects against top-level identifier collision using Uids', () => {
+    it('avoids collisions with top-level and nested bindings', () => {
       const code = `
         import { abc } from '~keywords';
-        const _$abc = 'colliding var';
-        console.log(abc, _$abc);
+        const _v = 'top level';
+        function log(_v2) {
+          console.log(abc, _v, _v2);
+        }
+        log('nested');
       `;
       const result = transformCode(code, 'test.js');
-      expect(result?.code).not.toContain('import _$abc from');
-      expect(result?.code).toContain("const _$abc = 'colliding var';");
+      expect(result?.code).toContain('import _v3 from ');
+      expect(result?.code).toContain('console.log(_v3, _v, _v2);');
     });
 
     it('handles hoisted imports (usage before declaration)', () => {
@@ -230,12 +231,12 @@ describe('internal/transform', () => {
         public: new Set(),
         raw: new Set(),
       });
-      expect(result?.code).toContain('console.log(_keyword, _keyword2);');
+      expect(result?.code).toContain('console.log(_v, _v2);');
       expect(result?.code).toContain(
-        'import _keyword from "~keywords-internal/_/abc";',
+        'import _v from "~keywords-internal/_/abc";',
       );
       expect(result?.code).toContain(
-        'import _keyword2 from "~keywords-internal/_/kebab$002dcase";',
+        'import _v2 from "~keywords-internal/_/kebab$002dcase";',
       );
     });
     it('does not transform unrelated object properties or keys', () => {
@@ -246,7 +247,7 @@ describe('internal/transform', () => {
       `;
       const result = transformCode(code, 'test.js');
       expect(result?.code).toContain('abc: 1,');
-      expect(result?.code).toContain('c: _keyword');
+      expect(result?.code).toContain('c: _v');
       expect(result?.code).toContain('console.log(obj.abc);');
     });
 
@@ -262,9 +263,9 @@ describe('internal/transform', () => {
         raw: new Set(),
       });
       expect(result?.code).toContain(
-        'import _keyword from "~keywords-internal/public/_/_source";',
+        'import _v from "~keywords-internal/public/_/_source";',
       );
-      expect(result?.code).toContain('console.log(_keyword);');
+      expect(result?.code).toContain('console.log(_v);');
     });
 
     it('transforms raw imports', () => {
@@ -279,12 +280,12 @@ describe('internal/transform', () => {
         raw: new Set(['function', 'object']),
       });
       expect(result?.code).toContain(
-        'import _keyword from "~keywords-internal/raw/_/function";',
+        'import _v from "~keywords-internal/raw/_/function";',
       );
       expect(result?.code).toContain(
-        'import _keyword2 from "~keywords-internal/raw/_/object";',
+        'import _v2 from "~keywords-internal/raw/_/object";',
       );
-      expect(result?.code).toContain('console.log(_keyword, _keyword2);');
+      expect(result?.code).toContain('console.log(_v, _v2);');
     });
   });
 

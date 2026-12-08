@@ -6,4 +6,12 @@
 
 export * from './internal/cli.js';
 export * from './internal/hash.js';
-export * from './internal/transform.js';
+export {
+  extractKeywords,
+  extractSourceKeywords,
+  type KeywordSet,
+  keywordCandidate,
+  preprocessForExtract,
+  type TransformResult,
+  transformCode,
+} from './internal/transform.js';

@@ -110,6 +110,8 @@ export default defineConfig(({ mode }) => ({
 
 Development tokens, exported dictionaries, generated declarations, and source maps containing original source are debugging or build inputs. Keep them outside production publishing paths.
 
+Vite's development server preserves keyword imports and aliases in browser modules, so they are available by their authored names at a breakpoint. Bundled builds map transformed keyword references back to the original source when the bundler emits source maps.
+
 The bundler allocates runtime values as it loads keyword modules. It refreshes the declaration package under `node_modules/~keywords` from the modules it sees. For a clean checkout where TypeScript runs before the bundler, or for files outside the bundler graph, generate declarations with the CLI:
 
 ```bash

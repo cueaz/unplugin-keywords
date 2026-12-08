@@ -14,6 +14,7 @@ import {
   symlink,
   writeFile,
 } from 'node:fs/promises';
+import { SourceMap } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type RollupBuild, rollup } from 'rollup';
@@ -128,6 +129,58 @@ it('includes a linked keywordified dependency by its installed name in Vite SSR'
   }
 });
 
+it('preserves authored bindings in Vite client modules and evaluates the same imports in SSR', async () => {
+  const root = await project();
+  const longKey = 'x'.repeat(12_000);
+  await writeFile(
+    join(root, 'entry.js'),
+    [
+      "import * as RK from '~keywords/raw';",
+      "import { 'some-key' as authoredAlias } from '~keywords/raw';",
+      "import * as K from '~keywords';",
+      'export function read() {',
+      '  return [RK.function, RK.object, RK.__proto__, authoredAlias, K.field];',
+      '}',
+      `export const longValue = RK[${JSON.stringify(longKey)}];`,
+    ].join('\n'),
+  );
+  const server = await createServer({
+    root,
+    configFile: false,
+    logLevel: 'silent',
+    server: { middlewareMode: true, watch: null, ws: false },
+    optimizeDeps: { noDiscovery: true },
+    plugins: [viteKeywords({ isDev: true, secret: 'test-only' })],
+  });
+  try {
+    const client = await server.transformRequest('/entry.js');
+    expect(client?.code).toContain('import * as RK from');
+    expect(client?.code).toContain('import * as K from');
+    expect(client?.code).toMatch(/import \{ 'some-key' as authoredAlias \}/);
+    expect(client?.code).toContain(
+      '[RK.function, RK.object, RK.__proto__, authoredAlias, K.field]',
+    );
+    const url = client?.code.match(/import \* as RK from "([^"]+)"/)?.[1];
+    expect(url).toMatch(/^\/@id\/__x00__m\/v\d+$/);
+    const virtual = await server.transformRequest(
+      `\0${url!.slice('/@id/__x00__'.length)}`,
+    );
+    expect(virtual?.code).toContain(longKey);
+    const serverModule = await server.ssrLoadModule('/entry.js');
+    const values = serverModule.read();
+    expect(values.slice(0, 4)).toEqual([
+      'function',
+      'object',
+      '__proto__',
+      'some-key',
+    ]);
+    expect(values[4]).toMatch(/field$/);
+    expect(serverModule.longValue).toBe(longKey);
+  } finally {
+    await server.close();
+  }
+});
+
 it('hides keyword names in unminified Vite production output', async () => {
   const root = await project();
   const entry = join(root, 'entry.js');
@@ -146,7 +199,9 @@ it('hides keyword names in unminified Vite production output', async () => {
   if (!bundle || !('output' in bundle) || bundle.output[0]?.type !== 'chunk')
     throw new Error('Expected a JavaScript chunk.');
   const { code } = bundle.output[0];
-  expect(code).not.toMatch(/privateViteField|~keywords|vite-test-seed/);
+  expect(code).not.toMatch(
+    /privateViteField|~keywords|vite-test-seed|_keyword|keywords-virtual|unplugin-keywords/,
+  );
   const exports: Record<string, unknown> = {};
   new Function('exports', code)(exports);
   expect(exports.token).toMatch(/^[A-Za-z][A-Za-z0-9]*$/);
@@ -171,6 +226,56 @@ const execute = async (build: RollupBuild) => {
 };
 
 describe('Rollup keyword integration', () => {
+  it('maps each lowered use to its authored source position, including repeated bindings', async () => {
+    const root = await project();
+    const entry = join(root, 'entry.js');
+    await writeFile(
+      entry,
+      [
+        "import * as RK from '~keywords/raw';",
+        "import { object as authoredAlias } from '~keywords/raw';",
+        'console.log(',
+        '  RK.function,',
+        '  RK.object,',
+        '  RK.function,',
+        '  authoredAlias,',
+        ');',
+      ].join('\n'),
+    );
+    const build = await rollup({
+      input: entry,
+      plugins: [rollupKeywords(root, { isDev: false, secret: 'test' })],
+    });
+    try {
+      const { output } = await build.generate({
+        format: 'es',
+        sourcemap: true,
+      });
+      const chunk = output[0];
+      if (chunk.type !== 'chunk' || !chunk.map)
+        throw new Error('Expected a mapped chunk.');
+      const map = new SourceMap(JSON.parse(chunk.map.toString()));
+      const lines = chunk.code.split('\n');
+      const line = lines.findIndex((source) => source.includes('console.log('));
+      const uses = [...lines[line]!.matchAll(/\b_v\d*\b/g)];
+      expect(
+        uses.map(({ index }) => {
+          const position = map.findEntry(line, index);
+          return 'originalLine' in position
+            ? [position.originalLine, position.originalColumn, position.name]
+            : null;
+        }),
+      ).toEqual([
+        [3, 2, undefined],
+        [4, 2, undefined],
+        [5, 2, undefined],
+        [6, 2, 'authoredAlias'],
+      ]);
+    } finally {
+      await build.close();
+    }
+  });
+
   it('preserves separately emitted modules without publishing private keyword paths', async () => {
     const root = await project();
     const entry = join(root, 'entry.js');
@@ -191,7 +296,7 @@ describe('Rollup keyword integration', () => {
       });
       expect(output.map((chunk) => chunk.fileName)).toEqual([
         'custom/entry.mjs',
-        expect.stringMatching(/^_keyword\/[\w-]+\.js$/),
+        expect.stringMatching(/^custom\/_virtual\/v\d+\.mjs$/),
       ]);
       expect(output[0].type === 'chunk' && output[0].code).not.toContain(
         'privateField',
