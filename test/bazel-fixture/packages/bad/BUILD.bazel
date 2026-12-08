@@ -5,6 +5,5 @@ keyword_ts_project(
     srcs = ["index.ts"],
     declaration_map = True,
     supports_workers = 0,
-    tool = "//:tool",
     tsconfig = "//config:shared",
 )

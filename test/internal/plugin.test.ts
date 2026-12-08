@@ -19,6 +19,7 @@ import { join } from 'node:path';
 import { type RollupBuild, rollup } from 'rollup';
 import { createServer, build as viteBuild } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import adapters from '../../src/index.js';
 import keywords, { type Options } from '../../src/rollup.js';
 import viteKeywords from '../../src/vite.js';
 
@@ -37,6 +38,10 @@ afterEach(async () => {
       .splice(0)
       .map((root) => rm(root, { recursive: true, force: true })),
   );
+});
+
+it('omits Farm from the public adapter registry', () => {
+  expect(adapters).not.toHaveProperty('farm');
 });
 
 it('refreshes real declaration modules during Vite dev, including erased TypeScript uses', async () => {

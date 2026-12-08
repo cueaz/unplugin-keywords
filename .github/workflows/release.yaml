@@ -18,6 +18,8 @@ jobs:
         id: release
       - uses: actions/checkout@v7
         if: ${{ steps.release.outputs.release_created }}
+        with:
+          ref: ${{ steps.release.outputs.tag_name }}
       - uses: pnpm/action-setup@v6
         if: ${{ steps.release.outputs.release_created }}
       - uses: actions/setup-node@v7
@@ -29,5 +31,19 @@ jobs:
         if: ${{ steps.release.outputs.release_created }}
       - run: pnpm run build
         if: ${{ steps.release.outputs.release_created }}
+      - name: Package the Bazel module
+        if: ${{ steps.release.outputs.release_created }}
+        run: |
+          archive="$RUNNER_TEMP/unplugin-keywords-bazel.tar.gz"
+          node bazel/package.mjs "$archive"
+          printf 'sha256-%s\n' "$(openssl dgst -sha256 -binary "$archive" | openssl base64 -A)" > "$archive.integrity"
+      - name: Upload the Bazel module
+        if: ${{ steps.release.outputs.release_created }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.release.outputs.tag_name }}
+        run: |
+          archive="$RUNNER_TEMP/unplugin-keywords-bazel.tar.gz"
+          gh release upload "$RELEASE_TAG" "$archive" "$archive.integrity"
       - run: pnpm publish
         if: ${{ steps.release.outputs.release_created }}

@@ -84,7 +84,7 @@ Install the package:
 npm install -D unplugin-keywords
 ```
 
-The plugin is built on [unplugin](https://github.com/unjs/unplugin). Tested with Vite, Rollup, and Rolldown. Other unplugin-compatible bundlers (webpack, esbuild, Rspack, Farm, Bun) are supported via the common API.
+The plugin is built on [unplugin](https://github.com/unjs/unplugin). Tested with Vite, Rollup, and Rolldown. The common API also supports webpack, esbuild, Rspack, and Bun.
 
 Configure your bundler. Example for Vite:
 

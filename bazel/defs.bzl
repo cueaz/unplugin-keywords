@@ -4,6 +4,11 @@ load("@aspect_rules_js//js:libs.bzl", "js_binary_lib")
 load("@aspect_rules_js//js:providers.bzl", "JsInfo", "js_info")
 load("@aspect_rules_ts//ts:defs.bzl", "TsConfigInfo", "ts_config", "ts_project")
 
+_TSC = Label("@npm_typescript//:tsc")
+_TSC_WORKER = Label("@npm_typescript//:tsc_worker")
+_VALIDATOR = Label("@npm_typescript//:validator")
+_TYPESCRIPT = Label("@npm_typescript//:node_modules/typescript/dir")
+
 _KeywordPublicInfo = provider(
     doc = "The public keyword interface of a keyword-aware project.",
     fields = {"manifest": "Keywords referenced by the project's emitted declarations."},
@@ -30,21 +35,20 @@ _keyword_dependencies = aspect(
     attr_aspects = ["deps"],
 )
 
-def _run(ctx, command, output, files, outputs, mnemonic, extra_inputs = depset(), values = []):
+def _run(ctx, executable, output, files, outputs, mnemonic, extra_inputs = depset(), values = [], tools = []):
     args = ctx.actions.args()
     args.use_param_file("@%s", use_always = True)
     args.set_param_file_format("multiline")
-    args.add(command)
     args.add(output)
-    args.add("--")
     args.add_all(files)
-    args.add_all(values)
+    args.add_all(values, expand_directories = False)
     js_binary_lib.run_binary_action(
         ctx,
-        executable = ctx.attr.tool[DefaultInfo].files_to_run,
+        executable = executable,
         arguments = [args],
         inputs = depset(files, transitive = [extra_inputs]),
         outputs = outputs,
+        tools = tools,
         env = {"JS_BINARY__NO_CD_BINDIR": "1"},
         execution_requirements = {"no-remote": "1", "block-network": "1"},
         mnemonic = mnemonic,
@@ -57,7 +61,8 @@ def _context_impl(ctx):
         for f in ctx.files.srcs
         if f.extension in ("ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs", "svelte")
     ]
-    _run(ctx, "--bazel-extract", source_manifest, srcs, [source_manifest], "KeywordSource")
+    extractor = ctx.attr._extract_svelte if any([f.extension == "svelte" for f in srcs]) else ctx.attr._extract
+    _run(ctx, extractor[DefaultInfo].files_to_run, source_manifest, srcs, [source_manifest], "KeywordSource")
 
     directory = ctx.label.name
     types = [
@@ -66,20 +71,28 @@ def _context_impl(ctx):
     ]
     metadata = ctx.actions.declare_file(directory + "/package.json")
     manifests = depset([source_manifest], transitive = _dependency_manifests(ctx.attr.deps))
-    _run(ctx, "--bazel-types", metadata, manifests.to_list(), types + [metadata], "KeywordTypes")
+    _run(ctx, ctx.attr._types[DefaultInfo].files_to_run, metadata, manifests.to_list(), types + [metadata], "KeywordTypes")
 
     config = ctx.actions.declare_file(ctx.label.name + ".json")
     base_inputs = ctx.attr.base[TsConfigInfo].deps
+    compiler = ctx.attr.tsc
+
+    # A native TypeScript package resolves its platform binary from the tool's
+    # execroot data, which includes the links created by rules_ts.
+    compiler_data = depset()
+    if OutputGroupInfo in compiler:
+        compiler_data = getattr(compiler[OutputGroupInfo], "execroot_data_files", depset())
     _run(
         ctx,
-        "--bazel-config",
+        ctx.attr._config[DefaultInfo].files_to_run,
         config,
         [ctx.file.base],
         [config],
         "KeywordConfig",
-        base_inputs,
+        depset([ctx.file.typescript], transitive = [base_inputs, compiler_data]),
         # The config references this path. Only tsc needs the generated files as inputs.
-        [metadata.path, "true" if ctx.attr.declaration else "false"],
+        [metadata, "true" if ctx.attr.declaration else "false", ctx.file.typescript],
+        tools = [compiler[DefaultInfo].files_to_run],
     )
     return [
         DefaultInfo(files = depset([config])),
@@ -87,7 +100,9 @@ def _context_impl(ctx):
         js_info(target = ctx.label, types = depset(types), transitive_types = depset(types + [metadata])),
     ]
 
-_tool_attr = attr.label(executable = True, cfg = "exec", mandatory = True)
+def _executable(name):
+    return attr.label(executable = True, cfg = "exec", default = Label("//:" + name))
+
 _context = rule(
     implementation = _context_impl,
     attrs = {
@@ -95,7 +110,12 @@ _context = rule(
         "deps": attr.label_list(aspects = [_keyword_dependencies]),
         "base": attr.label(allow_single_file = [".json"], providers = [TsConfigInfo], mandatory = True),
         "declaration": attr.bool(mandatory = True),
-        "tool": _tool_attr,
+        "tsc": attr.label(executable = True, cfg = "exec", mandatory = True),
+        "typescript": attr.label(allow_single_file = True, cfg = "exec", mandatory = True),
+        "_config": _executable("keyword_config"),
+        "_extract": _executable("keyword_extract"),
+        "_extract_svelte": _executable("keyword_extract_svelte"),
+        "_types": _executable("keyword_types"),
     },
 )
 
@@ -116,7 +136,7 @@ def _library_impl(ctx):
         return providers + [library[OutputGroupInfo]]
 
     manifest = ctx.actions.declare_file(ctx.label.name + ".keyword-public.json")
-    _run(ctx, "--bazel-extract", manifest, declared_types, [manifest], "KeywordPublic")
+    _run(ctx, ctx.attr._extract[DefaultInfo].files_to_run, manifest, declared_types, [manifest], "KeywordPublic")
 
     # Validate emitted declarations even when the producer is built on its own.
     groups = {key: getattr(library[OutputGroupInfo], key) for key in dir(library[OutputGroupInfo])}
@@ -128,14 +148,13 @@ _library = rule(
     attrs = {
         "library": attr.label(mandatory = True, providers = [JsInfo, TsConfigInfo]),
         "deps": attr.label_list(),
-        "tool": _tool_attr,
+        "_extract": _executable("keyword_extract"),
     },
 )
 
 def keyword_ts_project(
         name,
         srcs,
-        tool,
         tsconfig = "tsconfig.json",
         deps = [],
         declaration = True,
@@ -145,13 +164,14 @@ def keyword_ts_project(
         declaration_transpiler = None,
         isolated_typecheck = False,
         extends = None,
+        tsc = None,
+        typescript = None,
         **kwargs):
     """Build a rules_ts project with keyword declarations and public type validation.
 
     Args:
         name: Name of the public library target.
         srcs: Labels of the inputs to the TypeScript project and keyword extractor.
-        tool: Label of the js_binary that runs the keyword actions.
         tsconfig: Label of a tsconfig file or rules_ts ts_config target. Defaults to the package tsconfig.json.
         deps: TypeScript dependencies of this target.
         declaration: Whether to emit TypeScript declarations.
@@ -161,6 +181,8 @@ def keyword_ts_project(
         declaration_transpiler: The declaration_transpiler passed to ts_project.
         isolated_typecheck: The isolated_typecheck attribute passed to ts_project.
         extends: Optional label for the config extended by the base config.
+        tsc: Optional custom compiler executable. Defaults to the selected rules_ts compiler.
+        typescript: TypeScript package directory belonging to a custom tsc executable.
         **kwargs: Additional ts_project attributes such as visibility or tags.
     """
     common = {
@@ -169,6 +191,22 @@ def keyword_ts_project(
         if key in kwargs
     }
     visibility = kwargs.pop("visibility", None)
+
+    if type(tsc) == "string":
+        tsc = native.package_relative_label(tsc)
+    if tsc == None or tsc == _TSC:
+        if typescript != None:
+            fail("typescript is only needed with a custom tsc.", attr = "typescript")
+        tsc = _TSC
+        typescript = _TYPESCRIPT
+    elif typescript == None:
+        fail("Set typescript to the package directory used by the custom tsc.", attr = "typescript")
+    elif kwargs.get("validate", True) and "validator" not in kwargs:
+        fail("Set validator to the validator for the custom tsc, or use validate = False.", attr = "validator")
+
+    kwargs.setdefault("tsc_worker", _TSC_WORKER)
+    kwargs.setdefault("validator", _VALIDATOR)
+    kwargs.setdefault("supports_workers", 0)
 
     # ts_config copies an ordinary source config to the output tree and propagates
     # the declared inputs of a preexisting ts_config used as the base.
@@ -185,7 +223,8 @@ def keyword_ts_project(
         deps = deps,
         base = ":" + name + "_keyword_base",
         declaration = declaration,
-        tool = tool,
+        tsc = tsc,
+        typescript = typescript,
         visibility = ["//visibility:private"],
         **common
     )
@@ -200,6 +239,7 @@ def keyword_ts_project(
         emit_declaration_only = emit_declaration_only,
         declaration_transpiler = declaration_transpiler,
         isolated_typecheck = isolated_typecheck,
+        tsc = tsc,
         visibility = ["//visibility:private"],
         **kwargs
     )
@@ -207,7 +247,6 @@ def keyword_ts_project(
         name = name,
         library = ":" + name + "_ts",
         deps = deps,
-        tool = tool,
         visibility = visibility,
         **common
     )

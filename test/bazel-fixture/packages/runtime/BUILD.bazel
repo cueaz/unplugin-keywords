@@ -6,7 +6,6 @@ keyword_ts_project(
     srcs = ["lib.mts"],
     declaration_map = True,
     supports_workers = 0,
-    tool = "//:tool",
     tsconfig = "//config:shared",
 )
 
@@ -15,7 +14,6 @@ keyword_ts_project(
     srcs = ["app.mts"],
     declaration_map = True,
     supports_workers = 0,
-    tool = "//:tool",
     tsconfig = "//config:shared",
     deps = [":lib"],
 )
