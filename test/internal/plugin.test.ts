@@ -17,7 +17,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type RollupBuild, rollup } from 'rollup';
-import { createServer } from 'vite';
+import { createServer, build as viteBuild } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import keywords, { type Options } from '../../src/rollup.js';
 import viteKeywords from '../../src/vite.js';
@@ -121,6 +121,30 @@ it('includes a linked keywordified dependency by its installed name in Vite SSR'
   } finally {
     await server.close();
   }
+});
+
+it('hides keyword names in unminified Vite production output', async () => {
+  const root = await project();
+  const entry = join(root, 'entry.js');
+  await writeFile(
+    entry,
+    "export { privateViteField as token } from '~keywords';",
+  );
+  const result = await viteBuild({
+    root,
+    configFile: false,
+    logLevel: 'silent',
+    build: { lib: { entry, formats: ['cjs'] }, write: false, minify: false },
+    plugins: [viteKeywords({ isDev: false, secret: 'vite-test-seed' })],
+  });
+  const bundle = Array.isArray(result) ? result[0] : result;
+  if (!bundle || !('output' in bundle) || bundle.output[0]?.type !== 'chunk')
+    throw new Error('Expected a JavaScript chunk.');
+  const { code } = bundle.output[0];
+  expect(code).not.toMatch(/privateViteField|~keywords|vite-test-seed/);
+  const exports: Record<string, unknown> = {};
+  new Function('exports', code)(exports);
+  expect(exports.token).toMatch(/^[A-Za-z][A-Za-z0-9]*$/);
 });
 
 const rollupKeywords = (root: string, options: Options) => {
