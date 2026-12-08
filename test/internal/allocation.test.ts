@@ -74,9 +74,9 @@ describe('allocation and semantic boundaries', () => {
       'entry.js',
     );
     expect(result?.code).toMatch(
-      /import _keyword from "~keywords-internal\/_\/privateContract"/,
+      /import _v from "~keywords-internal\/_\/privateContract"/,
     );
-    expect(result?.code).toContain('export default _keyword;');
+    expect(result?.code).toContain('export default _v;');
   });
 });
 

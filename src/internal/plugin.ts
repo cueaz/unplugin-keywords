@@ -5,7 +5,6 @@
  */
 
 import { isAbsolute, join, resolve } from 'node:path';
-import type { OutputOptions } from 'rollup';
 import type { UnpluginFactory } from 'unplugin';
 import { KeywordAllocation } from './allocation.js';
 import { PLUGIN_NAME, VIRTUAL_MODULE_ID } from './constants.js';
@@ -14,12 +13,13 @@ import { KeywordError } from './diagnostics.js';
 import { getKeywordifiedDependencies } from './discovery.js';
 import { isMissing, readText, writeText } from './io.js';
 import { type KeywordSet, mergeKeywords, namespaces } from './model.js';
-import { isKeywordModule, parseKeywordModule } from './modules.js';
+import { isKeywordModule, parseKeywordBinding } from './modules.js';
 import type { Options } from './options.js';
 import {
   extractSourceKeywords,
   keywordCandidate,
   transformCode,
+  transformDevelopmentCode,
 } from './transform.js';
 import { keywordVirtualId, VirtualKeywords } from './virtual-keywords.js';
 
@@ -30,9 +30,6 @@ const declarationId = /\.d\.[cm]?ts(?:$|\?)/;
 const typedId = /\.(?:[cm]?ts|tsx|svelte)$/;
 const nativeModule = /^~keywords(?:-internal)?(?:\/|$)/;
 const viteDevModule = /^\0~keywords-internal\//;
-
-const privateModuleId = (id: string | null): boolean =>
-  id !== null && keywordVirtualId.test(id);
 
 const verifyOutput = (
   _: unknown,
@@ -59,25 +56,9 @@ const verifyOutput = (
   }
 };
 
-const privateRollupFileNames = (
-  options: OutputOptions,
-): OutputOptions | null => {
-  if (!options.preserveModules) return null;
-  const pattern = options.entryFileNames ?? '[name].js';
-  return {
-    ...options,
-    entryFileNames: (chunk) =>
-      privateModuleId(chunk.facadeModuleId)
-        ? '_keyword/[hash].js'
-        : typeof pattern === 'function'
-          ? pattern(chunk)
-          : pattern,
-  };
-};
-
 type Scope = {
   meta?: object;
-  environment?: object;
+  environment?: { config?: { consumer?: string } };
   getNativeBuildContext?:
     | (() => {
         framework: string;
@@ -105,16 +86,20 @@ export const unpluginFactory: UnpluginFactory<Options, false> = (
   const virtualKeywords = new VirtualKeywords(esbuildSources ? '' : '\0');
   const restoreCachedRoutes = ({
     resolvedSources,
+    meta: cached,
   }: {
     resolvedSources: Record<string, { id: string; external: boolean | string }>;
+    meta: Record<string, unknown>;
   }): true | null => {
+    if (cached.keywordInventory && cached.keywordDevelopment !== isDev)
+      return true;
     for (const [specifier, { id, external }] of Object.entries(
       resolvedSources,
     )) {
       if (
         !external &&
         nativeModule.test(specifier) &&
-        !virtualKeywords.restore(specifier, id)
+        !virtualKeywords.restore(specifier, id, isDev)
       ) {
         return true;
       }
@@ -170,7 +155,11 @@ export const unpluginFactory: UnpluginFactory<Options, false> = (
       });
   };
   return {
-    name: PLUGIN_NAME,
+    // These hosts can include the unplugin name in their emitted namespace.
+    name:
+      !isDev && (meta.framework === 'esbuild' || meta.framework === 'bun')
+        ? 'virtual-modules'
+        : PLUGIN_NAME,
     enforce: 'post',
     buildStart() {
       if (esbuildSources) {
@@ -197,7 +186,6 @@ export const unpluginFactory: UnpluginFactory<Options, false> = (
     rollup: {
       moduleParsed: rememberParsed,
       shouldTransformCachedModule: restoreCachedRoutes,
-      outputOptions: privateRollupFileNames,
       generateBundle: verifyOutput,
       buildEnd(error) {
         return finish(this, error, this.getModuleIds());
@@ -334,17 +322,22 @@ export const unpluginFactory: UnpluginFactory<Options, false> = (
       filter: { id: { include: nativeModule } },
       handler(id) {
         try {
-          const route = parseKeywordModule(id);
-          if (route?.keyword === undefined) {
+          const route = parseKeywordBinding(id, serve || isDev);
+          if (!route) {
             throw new KeywordError(
               'INVALID_MODULE',
               'Keyword imports require a static source binding.',
             );
           }
-          // Vite's dev runner can reuse transformed modules across processes.
-          if (serve) return `\0${id}`;
+          // Server-side transforms can outlive this process in the runner cache.
+          // Browser modules use short URLs, even with large namespace imports.
+          if (
+            serve &&
+            (this as Scope).environment?.config?.consumer !== 'client'
+          )
+            return `\0${id}`;
           // Bundlers may derive generated names and comments from the resolved ID.
-          return virtualKeywords.resolve(id, route.namespace, route.keyword);
+          return virtualKeywords.resolve(id, route);
         } catch (error) {
           this.error(String(error));
           return null;
@@ -364,9 +357,9 @@ export const unpluginFactory: UnpluginFactory<Options, false> = (
         try {
           const route =
             serve && viteDevModule.test(id)
-              ? parseKeywordModule(id.slice(1))
+              ? parseKeywordBinding(id.slice(1), true)
               : virtualKeywords.get(id);
-          if (route?.keyword === undefined) {
+          if (!route) {
             throw new KeywordError(
               'INVALID_MODULE',
               'Cannot load an unresolved keyword binding.',
@@ -379,12 +372,17 @@ export const unpluginFactory: UnpluginFactory<Options, false> = (
           ) {
             native.loaderContext?.cacheable(false);
           }
+          const values = allocation(this);
+          if ('keyword' in route) {
+            return `export default ${JSON.stringify(values.value(route.namespace, route.keyword))};\n`;
+          }
           return (
-            'export default ' +
-            JSON.stringify(
-              allocation(this).value(route.namespace, route.keyword),
-            ) +
-            ';\n'
+            route.keys
+              .map(
+                (key, index) =>
+                  `const v${index} = ${JSON.stringify(values.value(route.namespace, key))};\nexport { v${index} as ${JSON.stringify(key)} };\n`,
+              )
+              .join('') || 'export {};\n'
           );
         } catch (error) {
           this.error(String(error));
@@ -398,7 +396,11 @@ export const unpluginFactory: UnpluginFactory<Options, false> = (
         esbuildSources?.add(id);
         const file = id.split('?')[0]!;
         try {
-          const result = transformCode(code, file);
+          const development = serve || isDev;
+          const transform = development
+            ? transformDevelopmentCode
+            : transformCode;
+          const result = transform(code, file);
           let keys = result?.keywords;
           if (
             meta.framework === 'vite' &&
@@ -441,6 +443,7 @@ export const unpluginFactory: UnpluginFactory<Options, false> = (
             map: result?.map,
             meta: keys
               ? {
+                  keywordDevelopment: development,
                   keywordInventory: Object.fromEntries(
                     namespaces.map((ns) => [ns, [...keys[ns]]]),
                   ),

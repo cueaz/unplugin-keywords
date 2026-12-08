@@ -34,6 +34,8 @@ it('keeps native esbuild IDs private through rebuilds and allocates a shared dic
       );
     };
     await write('firstPrivateKey');
+    const plugin = keywords({ secret: 'esbuild-fixture', isDev: false });
+    expect(plugin.name).toBe('unplugin-keywords');
     const compiler = await context({
       absWorkingDir: root,
       entryPoints: [entry],
@@ -41,14 +43,16 @@ it('keeps native esbuild IDs private through rebuilds and allocates a shared dic
       format: 'cjs',
       write: false,
       logLevel: 'silent',
-      plugins: [keywords({ secret: 'esbuild-fixture', isDev: false })],
+      plugins: [plugin],
     });
     try {
       const execute = async (privateName: string) => {
         const result = await compiler.rebuild();
         const source = result.outputFiles[0]!.text;
         expect(source).not.toContain(privateName);
-        expect(source).not.toMatch(/esbuild-fixture|~keywords-internal/);
+        expect(source).not.toMatch(
+          /esbuild-fixture|~keywords-internal|_keyword|keywords-virtual|unplugin-keywords/,
+        );
         const module: { exports: Record<string, unknown> } = { exports: {} };
         new Function('module', 'exports', source)(module, module.exports);
         expect(module.exports.value).toBe(42);

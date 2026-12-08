@@ -166,7 +166,7 @@ try {
     const code = await readFile(file, 'utf8');
     assert.doesNotMatch(
       code,
-      /privateRuntimeField|runtimeWireField|~keywords|bazel-fixture-seed/,
+      /privateRuntimeField|runtimeWireField|~keywords|bazel-fixture-seed|_keyword|keywords-virtual|unplugin-keywords/,
       backend,
     );
     assert.match(code, /explicitRuntimeField/, backend);

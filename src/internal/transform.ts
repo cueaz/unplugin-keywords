@@ -25,6 +25,7 @@ import {
   producerMarker,
 } from './model.js';
 import {
+  developmentRoute,
   isKeywordModule,
   keywordRoute,
   parseKeywordModule,
@@ -39,6 +40,7 @@ export interface TransformResult {
 }
 type Binding = NonNullable<ReturnType<NodePath['scope']['getBinding']>>;
 interface Imported {
+  readonly declaration: t.ImportDeclaration;
   readonly namespace: Namespace;
   readonly keyword?: string;
   readonly typeOnly: boolean;
@@ -231,6 +233,7 @@ const analyze = (program: NodePath<t.Program>, file: string) => {
             'Keyword bindings are read-only.',
           );
         bindings.set(binding, {
+          declaration: statement.node,
           namespace: route.namespace,
           ...(key !== undefined ? { keyword: key } : {}),
           typeOnly,
@@ -469,11 +472,70 @@ const analyze = (program: NodePath<t.Program>, file: string) => {
   return { keywords, relevant, imports, exports, occurrences, retainedTypes };
 };
 
+const atSource = <T extends t.Node>(replacement: T, original: t.Node): T => {
+  if (original.loc) replacement.loc = original.loc;
+  return replacement;
+};
+
+const preserveDevelopmentBindings = ({
+  imports,
+  exports,
+  occurrences,
+}: ReturnType<typeof analyze>): void => {
+  const runtimeKeys = new Map<t.ImportDeclaration, Set<string>>();
+  for (const { node } of imports) {
+    if (node.importKind === 'type') continue;
+    const keys = new Set<string>();
+    let hasValue = false;
+    for (const specifier of node.specifiers) {
+      if (t.isImportSpecifier(specifier)) {
+        if (specifier.importKind === 'type') continue;
+        const name = specifier.imported;
+        keys.add(t.isIdentifier(name) ? name.name : name.value);
+      } else if (t.isImportDefaultSpecifier(specifier)) keys.add('default');
+      hasValue = true;
+    }
+    if (hasValue) runtimeKeys.set(node, keys);
+  }
+  for (const { imported, key, kind } of occurrences) {
+    if (kind !== 'query') runtimeKeys.get(imported.declaration)?.add(key);
+  }
+  for (const { node } of imports) {
+    const keys = runtimeKeys.get(node);
+    if (!keys) continue;
+    const route = parseKeywordModule(node.source.value);
+    if (route && route.keyword === undefined) {
+      node.source = atSource(
+        t.stringLiteral(developmentRoute(route.namespace, keys)),
+        node.source,
+      );
+    }
+  }
+  for (const { path, namespace, keyword } of exports) {
+    const { node } = path;
+    if (keyword !== undefined || node.exportKind === 'type' || !node.source)
+      continue;
+    const keys = node.specifiers.flatMap((specifier) => {
+      if (!t.isExportSpecifier(specifier) || specifier.exportKind === 'type')
+        return [];
+      const local = specifier.local as t.Identifier | t.StringLiteral;
+      return [t.isIdentifier(local) ? local.name : local.value];
+    });
+    if (keys.length) {
+      node.source = atSource(
+        t.stringLiteral(developmentRoute(namespace, keys)),
+        node.source,
+      );
+    }
+  }
+};
+
 interface AnalysisContext {
   readonly inherited?: readonly t.ImportDeclaration[];
   readonly captureImports?: (imports: readonly t.ImportDeclaration[]) => void;
   readonly typescript?: boolean;
   readonly published?: boolean;
+  readonly preserveBindings?: boolean;
 }
 
 const compile = (
@@ -537,13 +599,17 @@ const compile = (
           current.imports.map((path) => t.cloneNode(path.node)),
         );
         if (!transform || !current.relevant) return;
+        if (context.preserveBindings) {
+          preserveDevelopmentBindings(current);
+          return;
+        }
         const identifiers = new Map<string, t.Identifier>(),
           declarations: t.ImportDeclaration[] = [];
         const identifier = (ns: Namespace, key: string): t.Identifier => {
           const route = keywordRoute(ns, key);
           let value = identifiers.get(route);
           if (!value) {
-            value = program.scope.generateUidIdentifier('keyword');
+            value = program.scope.generateUidIdentifier('v');
             identifiers.set(route, value);
             declarations.push(
               t.importDeclaration(
@@ -559,12 +625,14 @@ const compile = (
             occurrence.imported.namespace,
             occurrence.key,
           );
-          occurrence.path.replaceWith(
+          const replacement =
             occurrence.kind === 'jsx'
               ? t.jsxIdentifier(value.name)
               : occurrence.kind === 'query'
                 ? t.tsTypeQuery(value)
-                : value,
+                : value;
+          occurrence.path.replaceWith(
+            atSource(replacement, occurrence.path.node),
           );
         }
         for (const group of current.exports) {
@@ -664,6 +732,13 @@ export const transformCode = (
   id: string,
 ): TransformResult | null =>
   keywordCandidate.test(code) ? compile(code, id, true) : null;
+export const transformDevelopmentCode = (
+  code: string,
+  id: string,
+): TransformResult | null =>
+  keywordCandidate.test(code)
+    ? compile(code, id, true, { preserveBindings: true })
+    : null;
 export const extractKeywords = (code: string, id: string): KeywordSet | null =>
   compile(code, id, false)?.keywords ?? null;
 
