@@ -7,7 +7,7 @@
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { context } from 'esbuild';
+import { build, context } from 'esbuild';
 import { expect, it } from 'vitest';
 import keywords from '../../src/esbuild.js';
 
@@ -66,6 +66,32 @@ it('keeps native esbuild IDs private through rebuilds and allocates a shared dic
     } finally {
       await compiler.dispose();
     }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('rejects exact keyword externals before writing the bundle', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'keywords-esbuild-external-'));
+  try {
+    const entry = join(root, 'entry.js');
+    const outfile = join(root, 'bundle.js');
+    await writeFile(
+      entry,
+      "import * as K from '~keywords'; export const value = K.privateField;",
+    );
+    await expect(
+      build({
+        absWorkingDir: root,
+        entryPoints: [entry],
+        outfile,
+        bundle: true,
+        external: ['~keywords-internal/_/privateField'],
+        logLevel: 'silent',
+        plugins: [keywords({ secret: 'fixture', isDev: false })],
+      }),
+    ).rejects.toThrow('Keyword imports must be bundled');
+    await expect(readFile(outfile)).rejects.toMatchObject({ code: 'ENOENT' });
   } finally {
     await rm(root, { recursive: true, force: true });
   }

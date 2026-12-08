@@ -13,13 +13,7 @@ import { DeclarationInventory } from './declaration-inventory.js';
 import { KeywordError } from './diagnostics.js';
 import { getKeywordifiedDependencies } from './discovery.js';
 import { isMissing, readText, writeText } from './io.js';
-import {
-  type KeywordSet,
-  limits,
-  mergeKeywords,
-  type Namespace,
-  namespaces,
-} from './model.js';
+import { type KeywordSet, mergeKeywords, namespaces } from './model.js';
 import { isKeywordModule, parseKeywordModule } from './modules.js';
 import type { Options } from './options.js';
 import {
@@ -27,6 +21,7 @@ import {
   keywordCandidate,
   transformCode,
 } from './transform.js';
+import { keywordVirtualId, VirtualKeywords } from './virtual-keywords.js';
 
 export type { Options } from './options.js';
 
@@ -34,9 +29,10 @@ const runtimeId = /^\0|\.(?:[cm]?[jt]s|[jt]sx|svelte)(?:$|\?)/;
 const declarationId = /\.d\.[cm]?ts(?:$|\?)/;
 const typedId = /\.(?:[cm]?ts|tsx|svelte)$/;
 const nativeModule = /^~keywords(?:-internal)?(?:\/|$)/;
+const viteDevModule = /^\0~keywords-internal\//;
 
 const privateModuleId = (id: string | null): boolean =>
-  id?.startsWith('\0~keywords-internal/') ?? false;
+  id !== null && keywordVirtualId.test(id);
 
 const verifyOutput = (
   _: unknown,
@@ -46,8 +42,6 @@ const verifyOutput = (
       type: string;
       imports?: string[];
       dynamicImports?: string[];
-      facadeModuleId?: string | null;
-      fileName?: string;
     }
   >,
 ): void => {
@@ -55,9 +49,7 @@ const verifyOutput = (
     if (
       output.type === 'chunk' &&
       (output.imports?.some(isKeywordModule) ||
-        output.dynamicImports?.some(isKeywordModule) ||
-        (privateModuleId(output.facadeModuleId ?? null) &&
-          !output.fileName?.startsWith('_keyword/')))
+        output.dynamicImports?.some(isKeywordModule))
     ) {
       throw new KeywordError(
         'INVALID_MODULE',
@@ -108,17 +100,27 @@ export const unpluginFactory: UnpluginFactory<Options, false> = (
 ) => {
   let root = process.cwd();
   let serve = false;
-  const esbuildModules =
-    meta.framework === 'esbuild'
-      ? {
-          ids: new Map<string, string>(),
-          bindings: new Map<
-            string,
-            { namespace: Namespace; keyword: string }
-          >(),
-          sources: new Set<string>(),
-        }
-      : undefined;
+  const esbuildSources =
+    meta.framework === 'esbuild' ? new Set<string>() : undefined;
+  const virtualKeywords = new VirtualKeywords(esbuildSources ? '' : '\0');
+  const restoreCachedRoutes = ({
+    resolvedSources,
+  }: {
+    resolvedSources: Record<string, { id: string; external: boolean | string }>;
+  }): true | null => {
+    for (const [specifier, { id, external }] of Object.entries(
+      resolvedSources,
+    )) {
+      if (
+        !external &&
+        nativeModule.test(specifier) &&
+        !virtualKeywords.restore(specifier, id)
+      ) {
+        return true;
+      }
+    }
+    return null;
+  };
   const scopes = new WeakMap<object, KeywordAllocation>();
   let fallback = new KeywordAllocation(secret, isDev);
   const allocation = (context: Scope): KeywordAllocation => {
@@ -171,9 +173,10 @@ export const unpluginFactory: UnpluginFactory<Options, false> = (
     name: PLUGIN_NAME,
     enforce: 'post',
     buildStart() {
-      esbuildModules?.ids.clear();
-      esbuildModules?.bindings.clear();
-      esbuildModules?.sources.clear();
+      if (esbuildSources) {
+        esbuildSources.clear();
+        virtualKeywords.clear();
+      }
       const scope = buildScope(this);
       if (scope) scopes.set(scope, new KeywordAllocation(secret, isDev));
       else fallback = new KeywordAllocation(secret, isDev);
@@ -193,6 +196,7 @@ export const unpluginFactory: UnpluginFactory<Options, false> = (
     },
     rollup: {
       moduleParsed: rememberParsed,
+      shouldTransformCachedModule: restoreCachedRoutes,
       outputOptions: privateRollupFileNames,
       generateBundle: verifyOutput,
       buildEnd(error) {
@@ -208,6 +212,9 @@ export const unpluginFactory: UnpluginFactory<Options, false> = (
     },
     vite: {
       moduleParsed: rememberParsed,
+      shouldTransformCachedModule({ meta }) {
+        return !serve && meta.keywordInventory ? true : null;
+      },
       generateBundle: verifyOutput,
       async config(config) {
         const dependencies = [
@@ -271,13 +278,22 @@ export const unpluginFactory: UnpluginFactory<Options, false> = (
       },
     },
     esbuild: {
+      config({ external }) {
+        // unplugin skips resolveId for exact matches in esbuild's external list.
+        if (external?.some((id) => !id.includes('*') && isKeywordModule(id))) {
+          throw new KeywordError(
+            'INVALID_OPTIONS',
+            'Keyword imports must be bundled. Remove keyword modules from the esbuild external list.',
+          );
+        }
+      },
       setup(build) {
         build.onEnd(async (result: { errors: readonly unknown[] }) => {
           if (result.errors.length) return;
           await finish(
             { getNativeBuildContext: () => ({ framework: 'esbuild', build }) },
             undefined,
-            esbuildModules?.sources,
+            esbuildSources,
           );
         });
       },
@@ -325,23 +341,10 @@ export const unpluginFactory: UnpluginFactory<Options, false> = (
               'Keyword imports require a static source binding.',
             );
           }
-          if (!esbuildModules) return `\0${id}`;
-          // esbuild derives output comments and variable names from resolved IDs.
-          const reused = esbuildModules.ids.get(id);
-          if (reused) return reused;
-          if (esbuildModules.ids.size >= limits.keywordCount) {
-            throw new KeywordError(
-              'INPUT_LIMIT',
-              'Keyword inventory exceeds the limit.',
-            );
-          }
-          const opaque = `keywords-virtual/keyword${esbuildModules.ids.size}`;
-          esbuildModules.ids.set(id, opaque);
-          esbuildModules.bindings.set(opaque, {
-            namespace: route.namespace,
-            keyword: route.keyword,
-          });
-          return opaque;
+          // Vite's dev runner can reuse transformed modules across processes.
+          if (serve) return `\0${id}`;
+          // Bundlers may derive generated names and comments from the resolved ID.
+          return virtualKeywords.resolve(id, route.namespace, route.keyword);
         } catch (error) {
           this.error(String(error));
           return null;
@@ -350,14 +353,25 @@ export const unpluginFactory: UnpluginFactory<Options, false> = (
     },
     load: {
       filter: {
-        id: { include: /^(?:\0~keywords-internal|keywords-virtual)\// },
+        id: {
+          include:
+            meta.framework === 'vite'
+              ? [keywordVirtualId, viteDevModule]
+              : keywordVirtualId,
+        },
       },
       handler(id) {
         try {
-          const route = esbuildModules
-            ? esbuildModules.bindings.get(id)
-            : parseKeywordModule(id.slice(1));
-          if (route?.keyword === undefined) return null;
+          const route =
+            serve && viteDevModule.test(id)
+              ? parseKeywordModule(id.slice(1))
+              : virtualKeywords.get(id);
+          if (route?.keyword === undefined) {
+            throw new KeywordError(
+              'INVALID_MODULE',
+              'Cannot load an unresolved keyword binding.',
+            );
+          }
           const native = this.getNativeBuildContext?.();
           if (
             native?.framework === 'webpack' ||
@@ -381,7 +395,7 @@ export const unpluginFactory: UnpluginFactory<Options, false> = (
     transform: {
       filter: { id: { include: runtimeId, exclude: declarationId } },
       async handler(code, id) {
-        esbuildModules?.sources.add(id);
+        esbuildSources?.add(id);
         const file = id.split('?')[0]!;
         try {
           const result = transformCode(code, file);
