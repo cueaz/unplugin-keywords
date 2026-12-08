@@ -5,7 +5,6 @@ keyword_ts_project(
     name = "lib",
     srcs = ["lib.mts"],
     declaration_map = True,
-    supports_workers = 0,
     tsconfig = "//config:shared",
 )
 
@@ -13,7 +12,6 @@ keyword_ts_project(
     name = "app",
     srcs = ["app.mts"],
     declaration_map = True,
-    supports_workers = 0,
     tsconfig = "//config:shared",
     deps = [":lib"],
 )
@@ -26,14 +24,20 @@ js_run_binary(
     ],
     outs = [
         "esbuild.bundle.mjs",
+        "esbuild.keywords.json",
         "rolldown.bundle.mjs",
+        "rolldown.keywords.json",
         "rollup.bundle.mjs",
+        "rollup.keywords.json",
     ],
     args = [
         "$(execpath :app.mjs)",
         "$(execpath :esbuild.bundle.mjs)",
+        "$(execpath :esbuild.keywords.json)",
         "$(execpath :rolldown.bundle.mjs)",
+        "$(execpath :rolldown.keywords.json)",
         "$(execpath :rollup.bundle.mjs)",
+        "$(execpath :rollup.keywords.json)",
     ],
     env = {"JS_BINARY__NO_CD_BINDIR": "1"},
     execution_requirements = {

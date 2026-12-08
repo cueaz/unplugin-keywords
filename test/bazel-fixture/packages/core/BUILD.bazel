@@ -7,8 +7,6 @@ keyword_ts_project(
         "with space.ts",
     ],
     declaration_map = True,
-    supports_workers = 0,
     tsconfig = "//config:shared",
     visibility = ["//visibility:public"],
-    deps = [],
 )

@@ -8,9 +8,6 @@ import { KeywordError } from './diagnostics.js';
 import { encodeIdentifier } from './encode.js';
 import { assertKeyword, limits, type Namespace } from './model.js';
 
-export const keywordModule = (namespace: Namespace): string =>
-  namespace === 'local' ? '~keywords' : `~keywords/${namespace}`;
-
 export const keywordRoute = (namespace: Namespace, key: string): string =>
   `${namespace === 'local' ? '~keywords-internal' : `~keywords-internal/${namespace}`}/_/${encodeIdentifier(key)}`;
 

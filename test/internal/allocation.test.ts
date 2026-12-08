@@ -6,7 +6,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { KeywordAllocation } from '../../src/internal/allocation.js';
-import { createHasher } from '../../src/internal/hash.js';
+import { createCounter, createHasher } from '../../src/internal/hash.js';
 import {
   extractKeywords,
   extractSourceKeywords,
@@ -27,6 +27,18 @@ describe('allocation and semantic boundaries', () => {
     const reverse = new KeywordAllocation(seed, false);
     reverse.value('raw', expected);
     expect(() => reverse.value('public', 'wire')).toThrow('[COLLISION]');
+  });
+
+  it('rejects collisions between local and raw keys in either load order', () => {
+    const seed = 'shared';
+    const token = createCounter(seed)('localField');
+    const localFirst = new KeywordAllocation(seed, false);
+    const rawFirst = new KeywordAllocation(seed, false);
+
+    expect(localFirst.value('local', 'localField')).toBe(token);
+    expect(() => localFirst.value('raw', token)).toThrow('[COLLISION]');
+    expect(rawFirst.value('raw', token)).toBe(token);
+    expect(() => rawFirst.value('local', 'localField')).toThrow('[COLLISION]');
   });
 
   it('keeps debug suffixes URL safe and checks both base and debug collisions', () => {
@@ -55,6 +67,7 @@ describe('allocation and semantic boundaries', () => {
     "K[(console.log('effect'), 'key')]",
     "K[(function () { throw new Error('effect') })()]",
     'K.abc++',
+    '({target: K.abc} = {})',
     'consume(K)',
     "import('~' + 'keywords')",
   ])(
@@ -67,6 +80,20 @@ describe('allocation and semantic boundaries', () => {
       expect(() => transformCode(code, 'entry.js')).toThrow();
     },
   );
+
+  it('keeps computed reads and defaults in assignment patterns', () => {
+    const code = `
+      import * as K from '~keywords';
+      let value, fallback;
+      ({[K.field]: value, missing: fallback = K.defaultValue} = {});
+    `;
+    expect([...extractKeywords(code, 'entry.js')!.local]).toEqual([
+      'field',
+      'defaultValue',
+    ]);
+    expect(transformCode(code, 'entry.js')?.code).toContain('[_v]: value');
+    expect(transformCode(code, 'entry.js')?.code).toContain('fallback = _v2');
+  });
 
   it('sees escaped module specifiers and uses neutral generated bindings', () => {
     const result = transformCode(

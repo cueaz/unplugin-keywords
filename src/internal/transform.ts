@@ -121,8 +121,8 @@ const assertRead = (path: NodePath, file: string): void => {
       parent.isObjectPattern() ||
       parent.isArrayPattern() ||
       parent.isRestElement() ||
-      parent.isAssignmentPattern() ||
-      parent.isObjectProperty()
+      (parent.isAssignmentPattern() && current.key === 'left') ||
+      (parent.isObjectProperty() && current.key === 'value')
     ) {
       current = parent;
       continue;

@@ -15,11 +15,8 @@ import { emptyKeywords, type KeywordSet, limits, namespaces } from './model.js';
 import { extractSourceKeywords } from './transform.js';
 import { writeDeclarations } from './typegen.js';
 
-const getIgnorer = async (
-  dir: string,
-  defaultIgnores: string[] = [],
-): Promise<Ignore> => {
-  const ig = ignore().add(defaultIgnores);
+const getIgnorer = async (dir: string): Promise<Ignore> => {
+  const ig = ignore();
   try {
     const gitignorePath = path.join(dir, '.gitignore');
     const content = await readText(gitignorePath);
@@ -71,22 +68,13 @@ const walkDir = async (
         }
       });
     };
-    try {
-      enqueue(startDir);
-      if (active === 0) {
-        resolve();
-      }
-    } catch (err) {
-      reject(err);
-    }
+    enqueue(startDir);
   });
 };
 
 const collectKeywordsFromRoot = async (
   root: string,
   silent: boolean,
-  ignorePatterns: string[] = [],
-  concurrency: number = 16,
 ): Promise<KeywordSet> => {
   const collectedKeywords = emptyKeywords();
 
@@ -95,21 +83,21 @@ const collectKeywordsFromRoot = async (
     console.error('Scanning project files for keywords...');
   }
 
-  const limit = pLimit({ concurrency });
+  const limit = pLimit(16);
   const keywordifiedDirs = await getKeywordifiedPackages(root, limit);
   const targetDirs = [root, ...keywordifiedDirs];
 
   const allFiles: string[] = [];
   await Promise.all(
     targetDirs.map(async (dir) => {
-      const ig = await getIgnorer(dir, dir === root ? ignorePatterns : []);
+      const ig = await getIgnorer(dir);
       await walkDir(dir, dir, ig, allFiles, limit);
     }),
   );
 
   let processed = 0;
   await limit.map(allFiles, async (file) => {
-    let code: string | null;
+    let code: string;
     try {
       code = await readText(file);
     } catch (error) {

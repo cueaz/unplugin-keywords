@@ -33,7 +33,7 @@ export class KeywordAllocation {
     // Reserve the entire public width so a later public import cannot displace a local.
     this.#local = createCounter(
       secret,
-      (token) => token.length === HASH_LENGTH || this.#baseTokens.has(token),
+      (token) => token.length === HASH_LENGTH,
     );
     this.#public = createHasher(secret);
   }

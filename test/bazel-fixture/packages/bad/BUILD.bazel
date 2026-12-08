@@ -4,6 +4,5 @@ keyword_ts_project(
     name = "bad",
     srcs = ["index.ts"],
     declaration_map = True,
-    supports_workers = 0,
     tsconfig = "//config:shared",
 )
