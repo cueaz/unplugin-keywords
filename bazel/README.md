@@ -43,12 +43,12 @@ The default `tsc` transpiler checks types during compilation and emits declarati
 Link the module's adapters in the Bazel package that defines your bundler tool.
 
 ```starlark
-load("@unplugin_keywords//bazel:npm.bzl", "npm_link_keywords")
+load("@unplugin_keywords//bazel:npm.bzl", "npm_link_unplugin_keywords")
 
-npm_link_keywords()
+npm_link_unplugin_keywords()
 ```
 
-Add `:node_modules/unplugin-keywords` and the selected bundler to the tool's `js_binary.data`. The tool imports the same `unplugin-keywords/rollup`, `unplugin-keywords/rolldown`, or `unplugin-keywords/esbuild` entry point used outside Bazel. The workspace selects and supplies its own bundler.
+Add `:node_modules/unplugin-keywords` and the selected bundler to the tool's `js_binary.data`. The tool imports the same `unplugin-keywords/rollup`, `unplugin-keywords/rolldown`, or `unplugin-keywords/esbuild` entry point used outside Bazel. The module excludes optional npm dependencies from its own repository, including `unplugin`'s bundler peers. The consumer's npm repository supplies the chosen bundler and its platform-specific dependencies.
 
 Use the application `keyword_ts_project` as an input to a `js_run_binary` action that declares the final bundle as its output. Building the bundle target runs its TypeScript dependencies first. See the [runtime target](../test/bazel-fixture/packages/runtime/BUILD.bazel) and [bundler entry point](../test/bazel-fixture/bundle.mjs) for the tested setup.
 
