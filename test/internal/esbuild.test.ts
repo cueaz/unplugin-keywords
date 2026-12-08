@@ -100,3 +100,28 @@ it('rejects exact keyword externals before writing the bundle', async () => {
     await rm(root, { recursive: true, force: true });
   }
 });
+
+it('rejects transform-only builds before writing keyword specifiers', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'keywords-esbuild-transform-'));
+  try {
+    const entry = join(root, 'entry.js');
+    const outfile = join(root, 'bundle.js');
+    await writeFile(
+      entry,
+      "import * as K from '~keywords'; export const value = K.privateField;",
+    );
+    await expect(
+      build({
+        absWorkingDir: root,
+        entryPoints: [entry],
+        outfile,
+        bundle: false,
+        logLevel: 'silent',
+        plugins: [keywords({ secret: 'fixture', isDev: false })],
+      }),
+    ).rejects.toThrow('Keyword imports require esbuild to use bundle: true');
+    await expect(readFile(outfile)).rejects.toMatchObject({ code: 'ENOENT' });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

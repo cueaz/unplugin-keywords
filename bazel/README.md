@@ -13,6 +13,8 @@ archive_override(
 
 The module supplies its own action tools. It shares the TypeScript repository selected by the root workspace's `rules_ts` extension, including a selection made with `version_from`. With the module default, `rules_ts` reads the TypeScript version from the release lockfile. The config action and the compile both use that package. A custom `tsc` executable takes an explicit `typescript` package directory and a matching validator if validation is enabled.
 
+The default release configuration uses TypeScript 7.0.2. The Bazel integration also tests a consumer-selected TypeScript 6.0.3. Native TypeScript releases require a `rules_ts` version that links their platform packages.
+
 ## TypeScript targets
 
 Use `keyword_ts_project` for targets that import keyword modules or expose them through their declarations. Its default config is the package's `tsconfig.json`.
@@ -162,6 +164,20 @@ Build the final artifact with `bazel build //app:bundle`. The bundle is written 
 Rolldown and esbuild use the same Bazel target layout. Link the selected npm package and register `unplugin-keywords/rolldown` or `unplugin-keywords/esbuild` in that bundler's plugin list. The integration test builds all three bundles from the same TypeScript targets. See the [runtime target](../test/bazel-fixture/packages/runtime/BUILD.bazel) and [bundler entry point](../test/bazel-fixture/bundle.mjs).
 
 The keyword declaration actions and the bundle action above opt out of remote execution and caching and request network isolation from the build sandbox. If the workspace enables remote TypeScript execution, that compiler action sends its declared inputs, including the generated keyword declarations, to the configured executor. Debug mode, original source content in source maps, and the explicit mapping export can carry original names.
+
+### Export a private keyword map
+
+Add `"app.keywords.json"` to the bundle action's `outs` and append `"$(execpath :app.keywords.json)"` to its `args`. In `bundle.mjs`, read that third argument as an absolute path and pass it to the adapter.
+
+```js
+const [input, output, mapFile] = process.argv.slice(2).map((file) => resolve(file));
+const bundle = await rollup({
+  input,
+  plugins: [keywords({ isDev: false, secret: 'example-seed', exportMap: mapFile })],
+});
+```
+
+The same action writes the bundle and `bazel-bin/app/app.keywords.json`. The JSON records the original names and their values in `local`, `public`, and `raw`. Select the JavaScript output label `//app:app.bundle.mjs` when assembling public release artifacts. Keep the map in private storage.
 
 ## Aspect telemetry
 

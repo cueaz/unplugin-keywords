@@ -63,6 +63,11 @@ try {
     cwd: repository,
     stdio: 'inherit',
   });
+  const bazelFiles = execFileSync('tar', ['-tzf', bazelArchive], {
+    encoding: 'utf8',
+    env: { ...process.env, COPYFILE_DISABLE: '1' },
+  });
+  assert.doesNotMatch(bazelFiles, /(?:^|\/)\._[^/]*$/m);
   const integrity = `sha256-${createHash('sha256')
     .update(await readFile(bazelArchive))
     .digest('base64')}`;
@@ -166,14 +171,30 @@ try {
     const code = await readFile(file, 'utf8');
     assert.doesNotMatch(
       code,
-      /privateRuntimeField|runtimeWireField|~keywords|bazel-fixture-seed|_keyword|keywords-virtual|unplugin-keywords/,
+      /privateRuntimeField|secondPrivateRuntimeField|runtimeWireField|~keywords|bazel-fixture-seed|_keyword|keywords-virtual|unplugin-keywords/,
       backend,
     );
     assert.match(code, /explicitRuntimeField/, backend);
     const result = await import(pathToFileURL(file).href);
-    assert.deepEqual(result.values, [17, 23, 29], backend);
+    assert.deepEqual(result.values, [17, 31, 23, 29], backend);
     assert.match(result.localToken, /^[A-Za-z][A-Za-z0-9]*$/, backend);
+    assert.match(result.secondLocalToken, /^[A-Za-z][A-Za-z0-9]*$/, backend);
+    assert.notEqual(result.localToken, result.secondLocalToken, backend);
     assert.match(result.wireToken, /^[A-Za-z][A-Za-z0-9]{6}$/, backend);
+    assert.deepEqual(
+      JSON.parse(
+        await readFile(join(runtime, `${backend}.keywords.json`), 'utf8'),
+      ),
+      {
+        local: {
+          privateRuntimeField: result.localToken,
+          secondPrivateRuntimeField: result.secondLocalToken,
+        },
+        public: { runtimeWireField: result.wireToken },
+        raw: { explicitRuntimeField: 'explicitRuntimeField' },
+      },
+      backend,
+    );
     publicTokens.add(result.wireToken);
   }
   assert.equal(publicTokens.size, 1);

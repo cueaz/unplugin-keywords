@@ -5,9 +5,13 @@ import { state } from './lib.mjs';
 
 export const values: number[] = [
   state[K.privateRuntimeField],
+  state[K.secondPrivateRuntimeField],
   state[PK.runtimeWireField],
   state[RK.explicitRuntimeField],
 ];
 
-export { privateRuntimeField as localToken } from '~keywords';
+export {
+  privateRuntimeField as localToken,
+  secondPrivateRuntimeField as secondLocalToken,
+} from '~keywords';
 export { runtimeWireField as wireToken } from '~keywords/public';

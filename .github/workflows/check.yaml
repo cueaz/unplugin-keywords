@@ -9,18 +9,22 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   check:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v7
         with:
           node-version: 'lts/*'
           cache: 'pnpm'
       - run: pnpm ci
-      - run: pnpm run build
       - run: pnpm run check
       - run: node node_modules/typescript6/bin/tsc --build
       - run: pnpm run test

@@ -14,27 +14,21 @@ export const generateTypeDeclaration = (
   mode: 'local' | 'public' | 'raw' = 'local',
 ): string => {
   const sortedKeywords = Array.from(keywords).sort();
-  const content = [];
+  const declarations: string[] = [];
+  const exports: string[] = [];
 
   for (const keyword of sortedKeywords) {
-    const encoded = encodeIdentifier(keyword);
-    const safeName = toSafeVarName(encoded);
-    const value =
-      mode === 'raw' ? keyword : `${producerMarker}${mode}/${keyword}`;
-    content.push(`declare const ${safeName}: ${JSON.stringify(value)};`);
+    const safeName = toSafeVarName(encodeIdentifier(keyword));
+    const name = JSON.stringify(keyword);
+    const literal =
+      mode === 'raw'
+        ? name
+        : JSON.stringify(`${producerMarker}${mode}/${keyword}`);
+    declarations.push(`declare const ${safeName}: ${literal};`);
+    exports.push(`  ${safeName} as ${name},`);
   }
-  content.push('');
 
-  content.push('export {');
-  for (const keyword of sortedKeywords) {
-    const encoded = encodeIdentifier(keyword);
-    const safeName = toSafeVarName(encoded);
-    content.push(`  ${safeName} as ${JSON.stringify(keyword)},`);
-  }
-  content.push('};');
-  content.push('');
-
-  return content.join('\n');
+  return [...declarations, '', 'export {', ...exports, '};', ''].join('\n');
 };
 
 export const declarationEntries = {

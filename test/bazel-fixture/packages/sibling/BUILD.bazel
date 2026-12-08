@@ -6,8 +6,6 @@ keyword_ts_project(
     composite = True,
     declaration_map = True,
     extends = "//config:shared",
-    supports_workers = 0,
-    tsconfig = "tsconfig.json",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/core",

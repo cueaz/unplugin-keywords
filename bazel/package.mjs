@@ -28,6 +28,7 @@ if (!output || rest.length) {
 const destination = resolve(output);
 await mkdir(dirname(destination), { recursive: true });
 const scratch = await mkdtemp(join(dirname(destination), '.keywords-archive-'));
+const tarEnv = { ...process.env, COPYFILE_DISABLE: '1' };
 try {
   const npmArchive = join(scratch, 'npm.tgz');
   const stage = join(scratch, 'release');
@@ -36,14 +37,11 @@ try {
     cwd: root,
     stdio: 'inherit',
   });
-  execFileSync('tar', [
-    '-xf',
-    npmArchive,
-    '-C',
-    stage,
-    '--strip-components',
-    '1',
-  ]);
+  execFileSync(
+    'tar',
+    ['-xf', npmArchive, '-C', stage, '--strip-components', '1'],
+    { env: tarEnv },
+  );
 
   const { exports, version } = JSON.parse(
     await readFile(join(stage, 'package.json'), 'utf8'),
@@ -105,9 +103,12 @@ try {
     }),
   ]);
   const archive = join(scratch, 'module.tar.gz');
-  execFileSync('tar', ['-czf', archive, '-C', stage, '.'], {
-    stdio: 'inherit',
-  });
+  // Use portable entries without extended attributes, sidecars, or account names.
+  execFileSync(
+    'tar',
+    ['-czf', archive, '--format=ustar', '--numeric-owner', '-C', stage, '.'],
+    { env: tarEnv, stdio: 'inherit' },
+  );
   await rename(archive, destination);
 } finally {
   await rm(scratch, { recursive: true, force: true });

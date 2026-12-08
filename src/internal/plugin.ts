@@ -31,17 +31,16 @@ const typedId = /\.(?:[cm]?ts|tsx|svelte)$/;
 const nativeModule = /^~keywords(?:-internal)?(?:\/|$)/;
 const viteDevModule = /^\0~keywords-internal\//;
 
-const verifyOutput = (
-  _: unknown,
-  bundle: Record<
-    string,
-    {
-      type: string;
-      imports?: string[];
-      dynamicImports?: string[];
-    }
-  >,
-): void => {
+type OutputBundle = Record<
+  string,
+  {
+    type: string;
+    imports?: string[];
+    dynamicImports?: string[];
+  }
+>;
+
+const verifyOutput = (bundle: OutputBundle): void => {
   for (const output of Object.values(bundle)) {
     if (
       output.type === 'chunk' &&
@@ -57,8 +56,8 @@ const verifyOutput = (
 };
 
 type Scope = {
-  meta?: object;
   environment?: { config?: { consumer?: string } };
+  getModuleInfo?: (id: string) => unknown;
   getNativeBuildContext?:
     | (() => {
         framework: string;
@@ -66,13 +65,6 @@ type Scope = {
         build?: object | undefined;
       })
     | undefined;
-};
-
-const buildScope = (context: Scope): object | undefined => {
-  const native = context.getNativeBuildContext?.();
-  return (
-    native?.compilation ?? native?.build ?? context.environment ?? context.meta
-  );
 };
 
 export const unpluginFactory: UnpluginFactory<Options, false> = (
@@ -106,11 +98,22 @@ export const unpluginFactory: UnpluginFactory<Options, false> = (
     }
     return null;
   };
+  const buildScope = (context: Scope): object | undefined => {
+    const native = context.getNativeBuildContext?.();
+    return (
+      native?.compilation ??
+      native?.build ??
+      context.environment ??
+      // Rollup shares this function between the input and output contexts.
+      (meta.framework === 'rollup' ? context.getModuleInfo : undefined)
+    );
+  };
   const scopes = new WeakMap<object, KeywordAllocation>();
-  let fallback = new KeywordAllocation(secret, isDev);
+  // Rollup and Rolldown can supply different hook contexts for the same build.
+  let allocationForBuild = new KeywordAllocation(secret, isDev);
   const allocation = (context: Scope): KeywordAllocation => {
     const scope = buildScope(context);
-    if (!scope) return fallback;
+    if (!scope) return allocationForBuild;
     let current = scopes.get(scope);
     if (!current) {
       current = new KeywordAllocation(secret, isDev);
@@ -124,18 +127,27 @@ export const unpluginFactory: UnpluginFactory<Options, false> = (
   let onError = (error: unknown): void => {
     console.warn(error);
   };
-  const finish = async (
-    context: Scope,
+  const flushDeclarations = async (
     error?: unknown,
     ids?: Iterable<string>,
   ): Promise<void> => {
     if (error) return;
     if (ids && !serve) inventory.retain(ids);
     await inventory.flush();
+  };
+  const writeMap = async (context: Scope): Promise<void> => {
     if (exportMap && !serve) {
       const file = typeof exportMap === 'string' ? exportMap : 'keywords.json';
       await writeText(resolve(root, file), allocation(context).serialize());
     }
+  };
+  const generateBundle = async function (
+    this: Scope,
+    _: unknown,
+    bundle: OutputBundle,
+  ): Promise<void> {
+    verifyOutput(bundle);
+    await writeMap(this);
   };
   const rememberParsed = ({
     id,
@@ -168,7 +180,7 @@ export const unpluginFactory: UnpluginFactory<Options, false> = (
       }
       const scope = buildScope(this);
       if (scope) scopes.set(scope, new KeywordAllocation(secret, isDev));
-      else fallback = new KeywordAllocation(secret, isDev);
+      else allocationForBuild = new KeywordAllocation(secret, isDev);
       const native = this.getNativeBuildContext?.();
       if (native?.framework === 'webpack' || native?.framework === 'rspack') {
         root = resolve(native.compiler.context);
@@ -179,23 +191,24 @@ export const unpluginFactory: UnpluginFactory<Options, false> = (
         root = resolve(native.build.initialOptions.absWorkingDir);
       }
     },
-    buildEnd(error?: unknown) {
-      if (meta.framework === 'esbuild') return;
-      return finish(this, error);
+    async buildEnd(error?: unknown) {
+      if (esbuildSources || error) return;
+      await flushDeclarations();
+      await writeMap(this);
     },
     rollup: {
       moduleParsed: rememberParsed,
       shouldTransformCachedModule: restoreCachedRoutes,
-      generateBundle: verifyOutput,
+      generateBundle,
       buildEnd(error) {
-        return finish(this, error, this.getModuleIds());
+        return flushDeclarations(error, this.getModuleIds());
       },
     },
     rolldown: {
       moduleParsed: rememberParsed,
-      generateBundle: verifyOutput,
+      generateBundle,
       buildEnd(error) {
-        return finish(this, error, this.getModuleIds());
+        return flushDeclarations(error, this.getModuleIds());
       },
     },
     vite: {
@@ -203,7 +216,7 @@ export const unpluginFactory: UnpluginFactory<Options, false> = (
       shouldTransformCachedModule({ meta }) {
         return !serve && meta.keywordInventory ? true : null;
       },
-      generateBundle: verifyOutput,
+      generateBundle,
       async config(config) {
         const dependencies = [
           ...new Set(
@@ -262,7 +275,7 @@ export const unpluginFactory: UnpluginFactory<Options, false> = (
         onError = (error) => config.logger.error(String(error));
       },
       buildEnd(error) {
-        return finish(this, error);
+        return flushDeclarations(error);
       },
     },
     esbuild: {
@@ -278,11 +291,10 @@ export const unpluginFactory: UnpluginFactory<Options, false> = (
       setup(build) {
         build.onEnd(async (result: { errors: readonly unknown[] }) => {
           if (result.errors.length) return;
-          await finish(
-            { getNativeBuildContext: () => ({ framework: 'esbuild', build }) },
-            undefined,
-            esbuildSources,
-          );
+          await flushDeclarations(undefined, esbuildSources);
+          await writeMap({
+            getNativeBuildContext: () => ({ framework: 'esbuild', build }),
+          });
         });
       },
     },
@@ -432,6 +444,15 @@ export const unpluginFactory: UnpluginFactory<Options, false> = (
           if (serve) inventory.schedule(onError);
           if (!result && !keys) return null;
           const native = this.getNativeBuildContext?.();
+          if (
+            native?.framework === 'esbuild' &&
+            !native.build.initialOptions.bundle
+          ) {
+            throw new KeywordError(
+              'INVALID_OPTIONS',
+              'Keyword imports require esbuild to use bundle: true.',
+            );
+          }
           if (
             native?.framework === 'webpack' ||
             native?.framework === 'rspack'

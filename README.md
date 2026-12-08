@@ -78,13 +78,17 @@ const _="b";const a={a:_,c:data};
 
 ## Integration
 
+Use Node.js 22.18 or later in the 22.x series, or Node.js 24.11 or later.
+
 Install the package:
 
 ```bash
 npm install -D unplugin-keywords
 ```
 
-The plugin is built on [unplugin](https://github.com/unjs/unplugin). Tested with Vite, Rollup, and Rolldown. The common API also supports webpack, esbuild, Rspack, and Bun.
+The plugin is built on [unplugin](https://github.com/unjs/unplugin). The integration tests cover Vite, Rollup, Rolldown, and esbuild. The package also exposes webpack, Rspack, and Bun adapters.
+
+Use `bundle: true` for esbuild builds that import keywords.
 
 Configure your bundler. Example for Vite:
 
@@ -106,7 +110,7 @@ export default defineConfig(({ mode }) => ({
 
 - **`isDev`** _(boolean)_: When `true`, preserves the original keyword as a suffix in the generated identifier (e.g., `"zXpL21k.SET_USER"` instead of `"zXpL21k"`). The suffix is URL-safe and exposes the original name for debugging. Use the same mode on both sides of a shared contract.
 - **`secret`** _(string)_: Seed for the hashing and counter algorithms. Changing the secret rotates all generated identifiers globally—both the sequential counters (`~keywords`) and the deterministic hashes (`~keywords/public`).
-- **`exportMap`** _(boolean | string)_: Exports a JSON file containing the generated keyword mappings for each namespace. When `true`, defaults to `keywords.json` in the project root. When a `string` is provided, it uses that as the file path. Default is `false`.
+- **`exportMap`** _(boolean | string)_: Writes the keyword values loaded during a bundle build to a private JSON file. Pass a path or use `true` for `keywords.json` in the project root. The default is `false`.
 
 Development tokens, exported dictionaries, generated declarations, and source maps containing original source are debugging or build inputs. Keep them outside production publishing paths.
 
@@ -146,7 +150,7 @@ When depending on a library that has `"keywordified": true` (where `import * as 
   Generates deterministic, key-derived hashes (e.g., `"z2pL21k"`). Reserved for contracts between **independently built applications** where dictionary synchronization is impossible—such as RPC schemas between separately deployed services, or `globalThis` variable sharing between isolated bundles. If both sides can pass through the same bundler, prefer `~keywords` instead.\
   _Convention:_ `import * as PK from '~keywords/public';`
 
-Public tokens retain the 2.x format and derivation. A detected collision fails the build so that separate applications cannot silently derive different values for a shared key. Use the same seed and mode across deployments.
+Public tokens retain the 2.x format and derivation. Use the same seed and mode across deployments that share a contract. A collision among values loaded in one build fails that build.
 
 - **`~keywords/raw` (Literal String):**
   Yields the exact, unobfuscated string literal (e.g., `"function"`, `"click"`). Provided for completeness. In practice, modern minifiers and gzip compression already handle string deduplication effectively, making this module unnecessary for most codebases.\
@@ -168,7 +172,7 @@ Publish your `dist` code (.js & .d.ts) with the `import * as K from '~keywords'`
 }
 ```
 
-During the final app build, the consumer's bundler will automatically include your library and process both their app and your library simultaneously. This syncs the lexical dictionary across package boundaries without requiring stable hashes (`~keywords/public`).
+During the final app build, include the library in the same bundler graph as the application so both use one local dictionary. The Vite adapter uses the `keywordified` marker to keep these dependencies available for transformation during dependency optimization and server-side resolution. For other bundlers, configure the application resolver to include the library in the bundle.
 
 > [!NOTE]
 > **Declaration emit.** A computed property in an inferred export can become a producer-only literal in the emitted declaration. Use an [explicit type annotation](https://github.com/cueaz/keywordify/blob/72db77cd4f0dd6aa4e291a168e054b708aba1d30/keywordify/html/src/directive-helpers.ts#L57-L66) that refers to `[K.HTML]` or `typeof K.HTML`, and keep the keyword modules external in both the JavaScript and declaration bundlers. Run `keywords --check dist/index.d.ts` with the actual declaration files you publish. Older literals such as `"==.HTML"` lack reliable provenance. Re-emit those declarations from the annotated source.

@@ -184,6 +184,7 @@ it('preserves authored bindings in Vite client modules and evaluates the same im
 it('hides keyword names in unminified Vite production output', async () => {
   const root = await project();
   const entry = join(root, 'entry.js');
+  const map = join(root, 'private', 'keywords.json');
   await writeFile(
     entry,
     "export { privateViteField as token } from '~keywords';",
@@ -193,7 +194,9 @@ it('hides keyword names in unminified Vite production output', async () => {
     configFile: false,
     logLevel: 'silent',
     build: { lib: { entry, formats: ['cjs'] }, write: false, minify: false },
-    plugins: [viteKeywords({ isDev: false, secret: 'vite-test-seed' })],
+    plugins: [
+      viteKeywords({ isDev: false, secret: 'vite-test-seed', exportMap: map }),
+    ],
   });
   const bundle = Array.isArray(result) ? result[0] : result;
   if (!bundle || !('output' in bundle) || bundle.output[0]?.type !== 'chunk')
@@ -205,6 +208,11 @@ it('hides keyword names in unminified Vite production output', async () => {
   const exports: Record<string, unknown> = {};
   new Function('exports', code)(exports);
   expect(exports.token).toMatch(/^[A-Za-z][A-Za-z0-9]*$/);
+  expect(JSON.parse(await readFile(map, 'utf8'))).toEqual({
+    local: { privateViteField: exports.token },
+    public: {},
+    raw: {},
+  });
 });
 
 const rollupKeywords = (root: string, options: Options) => {
@@ -262,7 +270,11 @@ describe('Rollup keyword integration', () => {
         uses.map(({ index }) => {
           const position = map.findEntry(line, index);
           return 'originalLine' in position
-            ? [position.originalLine, position.originalColumn, position.name]
+            ? [
+                position.originalLine,
+                position.originalColumn,
+                'name' in position ? position.name : undefined,
+              ]
             : null;
         }),
       ).toEqual([
@@ -309,6 +321,7 @@ describe('Rollup keyword integration', () => {
   it('rejects unresolved keyword routes when a configuration externalizes them', async () => {
     const root = await project();
     const entry = join(root, 'entry.js');
+    const map = join(root, 'keywords.json');
     await writeFile(
       entry,
       "import * as K from '~keywords'; export const field = K.privateField;",
@@ -316,12 +329,15 @@ describe('Rollup keyword integration', () => {
     const build = await rollup({
       input: entry,
       external: [/^~keywords-internal\//],
-      plugins: [rollupKeywords(root, { isDev: false, secret: '' })],
+      plugins: [
+        rollupKeywords(root, { isDev: false, secret: '', exportMap: map }),
+      ],
     });
     try {
       await expect(build.generate({ format: 'es' })).rejects.toThrow(
         'unresolved keyword import reached an application bundle',
       );
+      await expect(readFile(map)).rejects.toMatchObject({ code: 'ENOENT' });
     } finally {
       await build.close();
     }
