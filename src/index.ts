@@ -9,8 +9,19 @@ import type { Options } from './internal/options.js';
 import { unpluginFactory } from './internal/plugin.js';
 import type { KeywordPlugins } from './internal/registration.js';
 
-const keywords: KeywordPlugins = createUnplugin<Options, false>(
-  unpluginFactory,
-);
+const adapters = createUnplugin<Options, false>(unpluginFactory);
+const keywords: KeywordPlugins = {
+  esbuild: adapters.esbuild,
+  rollup: adapters.rollup,
+  vite: adapters.vite,
+  rolldown: adapters.rolldown,
+  webpack: adapters.webpack,
+  rspack: adapters.rspack,
+  rsbuild: adapters.rsbuild,
+  unloader: adapters.unloader,
+  bun: adapters.bun,
+  raw: adapters.raw,
+};
+
 export default keywords;
 export type { Options };

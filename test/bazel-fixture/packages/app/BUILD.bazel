@@ -16,7 +16,6 @@ keyword_ts_project(
     extends = "//config:shared",
     isolated_typecheck = True,
     supports_workers = 0,
-    tool = "//:tool",
     visibility = ["//visibility:public"],
     deps = [":facade"],
 )

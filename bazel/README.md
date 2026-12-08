@@ -1,47 +1,26 @@
 # Bazel integration
 
-Bazel loads `keyword_ts_project` from the source repository. Pin a release commit with `git_override`, or use `archive_override` with the source archive and its integrity hash. The npm package supplies the action runner and bundler plugins. Use the npm release that corresponds to the source revision.
+Use the `unplugin-keywords-bazel.tar.gz` asset from a GitHub release. It includes the Bazel rules, compiled action tools, bundler adapters, and the pinned npm dependency graph. Use the matching `.integrity` asset for the integrity value.
 
 ```starlark
-bazel_dep(name = "unplugin_keywords")
-git_override(
+bazel_dep(name = "unplugin_keywords", version = "<version>")
+archive_override(
     module_name = "unplugin_keywords",
-    remote = "https://github.com/cueaz/unplugin-keywords.git",
-    commit = "<release commit>",
+    urls = ["https://github.com/cueaz/unplugin-keywords/releases/download/v<version>/unplugin-keywords-bazel.tar.gz"],
+    integrity = "sha256-<value>",
 )
 ```
 
-Install `unplugin-keywords` in the workspace's npm dependencies and link it with `npm_translate_lock` and `npm_link_all_packages()`. Create one `js_binary` for type generation with the linked package and the TypeScript config reader as its `data`. The TypeScript 7.1 entry point uses its synchronous API and filesystem callbacks.
-
-```js
-import { serverFS } from 'typescript/fs';
-import { API } from 'typescript/sync';
-import { runBazel } from 'unplugin-keywords/bazel/runner';
-
-await runBazel({ API, serverFS }, process.argv.slice(2));
-```
-
-With TypeScript 6, pass the classic `typescript` default export to `runBazel`. In a workspace that uses TypeScript 7.0, an npm alias such as `typescript6` can supply the classic API. The compiler that runs `ts_project` is selected separately by the `rules_ts` extension. The [integration fixture](../test/bazel-fixture/BUILD.bazel) pairs the TypeScript 7.1 RC reader with the stable 7.0 compiler.
+The module supplies its own action tools. It shares the TypeScript repository selected by the root workspace's `rules_ts` extension, including a selection made with `version_from`. With the module default, `rules_ts` reads the TypeScript version from the release lockfile. The config action and the compile both use that package. A custom `tsc` executable takes an explicit `typescript` package directory and a matching validator if validation is enabled.
 
 ## TypeScript targets
 
-Use `keyword_ts_project` for targets that import keyword modules or expose them through their declarations. A workspace macro can supply the shared tool and configuration.
+Use `keyword_ts_project` for targets that import keyword modules or expose them through their declarations. Its default config is the package's `tsconfig.json`.
 
 ```starlark
 load("@unplugin_keywords//bazel:defs.bzl", "keyword_ts_project")
 
-def ts_library(tsconfig = "//config:tsconfig", **kwargs):
-    keyword_ts_project(
-        tool = "//tools:keywords",
-        tsconfig = tsconfig,
-        **kwargs
-    )
-```
-
-```starlark
-load("//tools:typescript.bzl", "ts_library")
-
-ts_library(
+keyword_ts_project(
     name = "ui",
     srcs = ["index.ts"],
     deps = ["//core:core"],
@@ -49,7 +28,7 @@ ts_library(
 )
 ```
 
-List each target's own sources in `srcs` and declare dependencies through `deps`. Keyword-aware dependencies carry their public keyword metadata through ordinary `ts_project` or `js_library` targets on those dependency paths. The macro preserves the base config's TypeScript aliases and adds the three keyword aliases for the current target. Pass a `ts_config` target when multiple configuration files must be supplied to the sandbox.
+List each target's own sources in `srcs` and declare dependencies through `deps`. Keyword-aware dependencies carry their public keyword metadata through ordinary `ts_project` or `js_library` targets on those dependency paths. The macro preserves the base config's TypeScript aliases and adds the three keyword aliases for the current target. The `tsconfig` parameter takes a file label or a `ts_config` target. Use `ts_config` to supply an inheritance chain to the sandbox.
 
 Use Bazel `deps` for dependencies between keyword-aware projects. TypeScript project references to ordinary composite targets are preserved. A TypeScript reference resolves declarations with the referenced project's own compiler options, so a referenced config must provide its own module resolution.
 
@@ -57,11 +36,21 @@ Use `bazel build :ui_types` to build the validated declarations. The wrapper als
 
 Each TypeScript target extracts keywords from its own declared sources and merges those with the public manifests reachable through `deps`. The manifest is extracted from the producer's emitted declarations. A flattened placeholder fails validation on the producer and its declaration output target. Annotate computed keys at the public type boundary.
 
-The default `tsc` transpiler checks types during compilation. With `isolated_typecheck = True`, explicitly build the `_typecheck` target or run the generated typecheck test.
+The default `tsc` transpiler checks types during compilation and emits declarations. Use `declaration = False` for a target whose compiler settings and consumers allow it. Persistent compiler workers are off by default. With `isolated_typecheck = True`, explicitly build the `_typecheck` target or run the generated typecheck test.
 
 ## Application bundles
 
-Use a workspace bundling action such as `js_run_binary` with the application `keyword_ts_project` as an input. The action declares the final bundle as its output. Its `js_binary` imports the selected bundler and the matching `unplugin-keywords/rollup`, `unplugin-keywords/rolldown`, or `unplugin-keywords/esbuild` adapter. Building the bundle target runs its TypeScript dependencies first. See the [runtime target](../test/bazel-fixture/packages/runtime/BUILD.bazel) and [bundler entry point](../test/bazel-fixture/bundle.mjs) for the tested setup.
+Link the module's adapters in the Bazel package that defines your bundler tool.
+
+```starlark
+load("@unplugin_keywords//bazel:npm.bzl", "npm_link_keywords")
+
+npm_link_keywords()
+```
+
+Add `:node_modules/unplugin-keywords` and the selected bundler to the tool's `js_binary.data`. The tool imports the same `unplugin-keywords/rollup`, `unplugin-keywords/rolldown`, or `unplugin-keywords/esbuild` entry point used outside Bazel. The workspace selects and supplies its own bundler.
+
+Use the application `keyword_ts_project` as an input to a `js_run_binary` action that declares the final bundle as its output. Building the bundle target runs its TypeScript dependencies first. See the [runtime target](../test/bazel-fixture/packages/runtime/BUILD.bazel) and [bundler entry point](../test/bazel-fixture/bundle.mjs) for the tested setup.
 
 Emit ESM for the bundler to consume, for example by using `.mts` with `NodeNext`. The bundler can select its final output format independently. Configure a bundler resolver for any application aliases that remain in emitted JavaScript. Reusable libraries can ship the intermediate ESM and validated declarations with their keyword imports intact.
 

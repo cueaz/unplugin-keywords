@@ -22,15 +22,24 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = await mkdtemp(join(tmpdir(), 'keyword-bazel-'));
 const repository = fileURLToPath(new URL('..', import.meta.url));
-const bazelStartup = [
-  '--batch',
-  '--nosystem_rc',
-  '--nohome_rc',
-  `--output_base=${join(root, '.output')}`,
-];
+const standalone = join(root, 'standalone');
+const bazelStartup = ['--batch', '--nosystem_rc', '--nohome_rc'];
 let started = false;
+let standaloneStarted = false;
 const copy = (source, destination = source) =>
   cp(join(repository, source), join(root, destination), { recursive: true });
+const runBazel = (cwd, [command, ...args], stdio = 'inherit', options = []) =>
+  execFileSync(
+    'bazelisk',
+    [
+      ...bazelStartup,
+      `--output_base=${join(cwd, '.output')}`,
+      command,
+      ...options,
+      ...args,
+    ],
+    { cwd, stdio, encoding: 'utf8', timeout: 240_000 },
+  );
 
 try {
   await copy('test/bazel-fixture', '.');
@@ -47,31 +56,41 @@ try {
     stdio: 'inherit',
   });
   const files = execFileSync('tar', ['-tzf', npmTarball], { encoding: 'utf8' });
-  assert.match(files, /^package\/bazel\/runner\.mjs$/m);
-  assert.doesNotMatch(files, /(?:^|\/)(?:BUILD|MODULE)\.bazel$|\.bzl$/m);
+  assert.doesNotMatch(files, /^package\/bazel\/|(?:^|\/)farm\.[^/]+$/m);
 
   const bazelArchive = join(root, 'unplugin-keywords-bazel.tar.gz');
-  execFileSync(
-    'tar',
-    [
-      '-czf',
-      bazelArchive,
-      'MODULE.bazel',
-      'bazel/BUILD.bazel',
-      'bazel/defs.bzl',
-      'bazel/telemetry_disabled',
-    ],
-    { cwd: repository },
-  );
-  const integrity = createHash('sha256')
+  execFileSync(process.execPath, ['bazel/package.mjs', bazelArchive], {
+    cwd: repository,
+    stdio: 'inherit',
+  });
+  const integrity = `sha256-${createHash('sha256')
     .update(await readFile(bazelArchive))
-    .digest('base64');
+    .digest('base64')}`;
+  const archiveSource = pathToFileURL(bazelArchive).href;
+  const archiveEntry = (file) =>
+    execFileSync('tar', ['-xOf', bazelArchive, `./${file}`], {
+      encoding: 'utf8',
+    });
+  const moduleContents = archiveEntry('MODULE.bazel');
+  const version = JSON.parse(archiveEntry('package.json')).version;
+  assert.match(
+    moduleContents,
+    /^module\(name = "unplugin_keywords", version = /,
+  );
+  assert.doesNotMatch(
+    archiveEntry('bazel-runtime/config.mjs'),
+    /from "(?:ignore|p-limit|unplugin|@babel\/core|svelte)/,
+  );
+  assert.doesNotMatch(
+    archiveEntry('bazel-runtime/types.mjs'),
+    /from "(?:ignore|unplugin|@babel\/core|svelte)/,
+  );
   await writeFile(
     join(root, 'plugin.MODULE.bazel'),
     `archive_override(
     module_name = "unplugin_keywords",
-    urls = [${JSON.stringify(pathToFileURL(bazelArchive).href)}],
-    integrity = "sha256-${integrity}",
+    urls = [${JSON.stringify(archiveSource)}],
+    integrity = ${JSON.stringify(integrity)},
 )\n`,
   );
   execFileSync(
@@ -81,13 +100,7 @@ try {
   );
 
   started = true;
-  const bazel = (args, stdio = 'inherit') =>
-    execFileSync('bazelisk', [...bazelStartup, ...args], {
-      cwd: root,
-      encoding: 'utf8',
-      stdio,
-      timeout: 240_000,
-    });
+  const bazel = (args, stdio) => runBazel(root, args, stdio);
   const expectBuildFailure = (target, diagnostic) => {
     assert.throws(
       () => bazel(['build', target], 'pipe'),
@@ -193,13 +206,121 @@ try {
     `${await readFile(runtimeSource, 'utf8')}\nconst invalid: string = 42;\n`,
   );
   expectBuildFailure('//packages/runtime:bundles', /error TS2322:/);
+
+  const localRegistry = join(root, 'registry');
+  const registryModule = join(
+    localRegistry,
+    'modules/unplugin_keywords',
+    version,
+  );
+  await mkdir(registryModule, { recursive: true });
+  await mkdir(standalone);
+  const writeStandalone = (file, content) =>
+    writeFile(join(standalone, file), content);
+  const moduleFile = `module(name = "standalone")
+bazel_dep(name = "unplugin_keywords", version = ${JSON.stringify(version)})
+local_path_override(
+    module_name = "aspect_tools_telemetry",
+    path = "third_party/telemetry_disabled",
+)
+`;
+  await Promise.all([
+    writeFile(join(localRegistry, 'bazel_registry.json'), '{}\n'),
+    writeFile(join(registryModule, 'MODULE.bazel'), moduleContents),
+    writeFile(
+      join(registryModule, 'source.json'),
+      JSON.stringify({ url: archiveSource, integrity }),
+    ),
+    copy('.bazelrc', 'standalone/.bazelrc'),
+    copy('.bazelversion', 'standalone/.bazelversion'),
+    copy(
+      'bazel/telemetry_disabled',
+      'standalone/third_party/telemetry_disabled',
+    ),
+    writeStandalone('MODULE.bazel', moduleFile),
+    writeStandalone(
+      'BUILD.bazel',
+      `load("@unplugin_keywords//bazel:defs.bzl", "keyword_ts_project")
+keyword_ts_project(
+    name = "lib",
+    srcs = ["Component.svelte", "library.mts"],
+)
+`,
+    ),
+    writeStandalone(
+      'Component.svelte',
+      `<script lang="ts">
+  import * as K from '~keywords';
+  type SvelteOnly = typeof K.componentField;
+</script>
+<p>Component</p>
+`,
+    ),
+    writeStandalone(
+      'tsconfig.json',
+      '{"compilerOptions":{"module":"NodeNext"}}\n',
+    ),
+    writeStandalone(
+      'library.mts',
+      `import * as K from "~keywords";
+export interface Value { [K.declaredInput]: number }
+`,
+    ),
+    writeStandalone(
+      'unlisted.mts',
+      `import * as K from "~keywords";
+export const invalid = K[process.env.DYNAMIC!];
+`,
+    ),
+  ]);
+
+  const standaloneBazel = (args, stdio) =>
+    runBazel(standalone, args, stdio, [
+      `--registry=${pathToFileURL(localRegistry).href}`,
+      '--registry=https://bcr.bazel.build',
+    ]);
+  standaloneStarted = true;
+  standaloneBazel(['build', '//:lib_types']);
+  assert.match(
+    await readFile(join(standalone, 'bazel-bin/library.d.mts'), 'utf8'),
+    /\[K\.declaredInput\]/,
+  );
+  assert.match(
+    await readFile(
+      join(standalone, 'bazel-bin/lib_keyword_config/index.d.ts'),
+      'utf8',
+    ),
+    /componentField/,
+  );
+
+  await writeStandalone(
+    'MODULE.bazel',
+    `${moduleFile}
+bazel_dep(name = "aspect_rules_ts", version = "3.10.1")
+typescript = use_extension("@aspect_rules_ts//ts:extensions.bzl", "typescript")
+typescript.deps(version = "6.0.3")
+use_repo(typescript, "npm_typescript")
+`,
+  );
+  standaloneBazel(['build', '//:lib_types']);
+  const readVersion = standaloneBazel(
+    ['run', '@npm_typescript//:tsc', '--', '--version'],
+    'pipe',
+  );
+  assert.match(readVersion, /Version 6\.0\.3/);
+  await writeStandalone(
+    'tsconfig.json',
+    '{"compilerOptions":{"notACompilerOption":true}}\n',
+  );
+  assert.throws(
+    () => standaloneBazel(['build', '//:lib_keyword_config'], 'pipe'),
+    (error) => error.status !== 0 && /TS5023/.test(error.stderr),
+  );
 } finally {
+  if (standaloneStarted) runBazel(standalone, ['clean', '--expunge'], 'pipe');
   if (started) {
     // Bazel owns read-only directories in the output tree.
-    execFileSync('bazelisk', [...bazelStartup, 'clean', '--expunge'], {
-      cwd: root,
-      timeout: 60_000,
-    });
+    runBazel(root, ['clean', '--expunge'], 'pipe');
   }
   await rm(root, { recursive: true, force: true });
 }

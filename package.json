@@ -28,7 +28,6 @@
       "types": "./dist/api.d.ts",
       "default": "./dist/api.js"
     },
-    "./bazel/runner": "./bazel/runner.mjs",
     "./bun": {
       "types": "./dist/bun.d.ts",
       "default": "./dist/bun.js"
@@ -36,10 +35,6 @@
     "./esbuild": {
       "types": "./dist/esbuild.d.ts",
       "default": "./dist/esbuild.js"
-    },
-    "./farm": {
-      "types": "./dist/farm.d.ts",
-      "default": "./dist/farm.js"
     },
     "./rolldown": {
       "types": "./dist/rolldown.d.ts",
@@ -67,7 +62,6 @@
     "keywords": "./bin/cli.js"
   },
   "files": [
-    "bazel/runner.mjs",
     "bin",
     "dist"
   ],

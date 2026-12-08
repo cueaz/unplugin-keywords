@@ -27,7 +27,6 @@ export interface KeywordPlugins {
   rspack(options: Options): ApplyPlugin;
   esbuild(options: Options): SetupPlugin;
   bun(options: Options): SetupPlugin;
-  farm(options: Options): NamedPlugin;
   unloader(options: Options): NamedPlugin;
   rsbuild(options: Options): NamedPlugin;
   raw(options: Options, context: { framework: string }): NamedPlugin;
