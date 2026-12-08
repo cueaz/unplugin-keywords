@@ -40,21 +40,128 @@ The default `tsc` transpiler checks types during compilation and emits declarati
 
 ## Application bundles
 
-Link the module's adapters in the Bazel package that defines your bundler tool.
+`keyword_ts_project` emits JavaScript with its keyword imports intact. A final bundler action runs the keyword adapter over the application's module graph, including its libraries, and writes the deployable bundle. The example below runs Rollup through `rules_js`.
 
-```starlark
-load("@unplugin_keywords//bazel:npm.bzl", "npm_link_unplugin_keywords")
+Add Rollup to the root `package.json` and update `pnpm-lock.yaml`. Use the consumer's existing npm repository if it already has one. For a new npm repository, add `node_modules` to `.bazelignore` and set the lifecycle hook policy in `pnpm-workspace.yaml`.
 
-npm_link_unplugin_keywords()
+```yaml
+allowBuilds: {}
 ```
 
-Add `:node_modules/unplugin-keywords` and the selected bundler to the tool's `js_binary.data`. The tool imports the same `unplugin-keywords/rollup`, `unplugin-keywords/rolldown`, or `unplugin-keywords/esbuild` entry point used outside Bazel. The module excludes optional npm dependencies from its own repository, including `unplugin`'s bundler peers. The consumer's npm repository supplies the chosen bundler and its platform-specific dependencies.
+Add the npm repository to `MODULE.bazel` alongside the `unplugin_keywords` dependency.
 
-Use the application `keyword_ts_project` as an input to a `js_run_binary` action that declares the final bundle as its output. Building the bundle target runs its TypeScript dependencies first. See the [runtime target](../test/bazel-fixture/packages/runtime/BUILD.bazel) and [bundler entry point](../test/bazel-fixture/bundle.mjs) for the tested setup.
+```starlark
+bazel_dep(name = "aspect_rules_js", version = "3.5.1")
 
-Emit ESM for the bundler to consume, for example by using `.mts` with `NodeNext`. The bundler can select its final output format independently. Configure a bundler resolver for any application aliases that remain in emitted JavaScript. Reusable libraries can ship the intermediate ESM and validated declarations with their keyword imports intact.
+npm = use_extension("@aspect_rules_js//npm:extensions.bzl", "npm")
+npm.npm_translate_lock(
+    name = "npm",
+    data = ["//:pnpm-workspace.yaml"],
+    pnpm_lock = "//:pnpm-lock.yaml",
+    run_lifecycle_hooks = False,
+    verify_node_modules_ignored = "//:.bazelignore",
+)
+use_repo(npm, "npm")
+```
 
-The keyword actions opt out of remote execution and caching and request network isolation from the build sandbox. If the workspace enables remote TypeScript execution, that compiler action sends its declared inputs, including the generated keyword declarations, to the configured executor. The application bundler allocates runtime tokens when it loads virtual modules. Debug mode, original source content in source maps, and the explicit mapping export can carry original names.
+Define the bundler tool in the root `BUILD.bazel`. The consumer's npm repository supplies Rollup and its platform packages. `npm_link_unplugin_keywords()` supplies the adapter from the Bazel release module.
+
+```starlark
+load("@aspect_rules_js//js:defs.bzl", "js_binary")
+load("@npm//:defs.bzl", "npm_link_all_packages")
+load("@unplugin_keywords//bazel:npm.bzl", "npm_link_unplugin_keywords")
+
+npm_link_all_packages(name = "node_modules")
+npm_link_unplugin_keywords()
+
+js_binary(
+    name = "bundle_tool",
+    data = [
+        ":node_modules/rollup",
+        ":node_modules/unplugin-keywords",
+    ],
+    entry_point = "bundle.mjs",
+    visibility = ["//app:__pkg__"],
+)
+```
+
+In `bundle.mjs`, register the adapter in Rollup's `plugins` list. Keep keyword imports within the application bundle so the adapter can resolve them.
+
+```js
+import { resolve } from 'node:path';
+import { rollup } from 'rollup';
+import keywords from 'unplugin-keywords/rollup';
+
+const [input, output] = process.argv.slice(2).map((file) => resolve(file));
+const bundle = await rollup({
+  input,
+  plugins: [keywords({ isDev: false, secret: 'example-seed' })],
+});
+try {
+  await bundle.write({ file: output, format: 'es' });
+} finally {
+  await bundle.close();
+}
+```
+
+Create an entry point at `app/app.mts`.
+
+```ts
+import * as K from '~keywords';
+
+const state = { [K.privateField]: 42 };
+export const value: number = state[K.privateField];
+```
+
+Set `"module": "NodeNext"` in `app/tsconfig.json` so TypeScript emits `app.mjs`.
+
+```json
+{
+  "compilerOptions": {
+    "module": "NodeNext",
+    "strict": true
+  }
+}
+```
+
+In `app/BUILD.bazel`, put the compiled entry point and its TypeScript target in the action inputs.
+
+```starlark
+load("@aspect_rules_js//js:defs.bzl", "js_run_binary")
+load("@unplugin_keywords//bazel:defs.bzl", "keyword_ts_project")
+
+keyword_ts_project(
+    name = "app",
+    srcs = ["app.mts"],
+)
+
+js_run_binary(
+    name = "bundle",
+    srcs = [
+        ":app",
+        ":app.mjs",
+    ],
+    outs = ["app.bundle.mjs"],
+    args = [
+        "$(execpath :app.mjs)",
+        "$(execpath :app.bundle.mjs)",
+    ],
+    env = {"JS_BINARY__NO_CD_BINDIR": "1"},
+    execution_requirements = {
+        "block-network": "1",
+        "no-remote": "1",
+    },
+    tool = "//:bundle_tool",
+)
+```
+
+The action passes paths relative to Bazel's execution root with `$(execpath ...)`. `JS_BINARY__NO_CD_BINDIR` keeps the tool's working directory at that root so it can open those paths directly.
+
+Build the final artifact with `bazel build //app:bundle`. The bundle is written to `bazel-bin/app/app.bundle.mjs`. Add application libraries to `keyword_ts_project.deps` so their emitted JavaScript is available to the action. Configure the bundler to resolve any application aliases that remain in the emitted JavaScript. Reusable libraries can ship the intermediate ESM and validated declarations with their keyword imports intact.
+
+Rolldown and esbuild use the same Bazel target layout. Link the selected npm package and register `unplugin-keywords/rolldown` or `unplugin-keywords/esbuild` in that bundler's plugin list. The integration test builds all three bundles from the same TypeScript targets. See the [runtime target](../test/bazel-fixture/packages/runtime/BUILD.bazel) and [bundler entry point](../test/bazel-fixture/bundle.mjs).
+
+The keyword declaration actions and the bundle action above opt out of remote execution and caching and request network isolation from the build sandbox. If the workspace enables remote TypeScript execution, that compiler action sends its declared inputs, including the generated keyword declarations, to the configured executor. Debug mode, original source content in source maps, and the explicit mapping export can carry original names.
 
 ## Aspect telemetry
 
