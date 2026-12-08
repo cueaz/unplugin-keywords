@@ -12,14 +12,23 @@ import { DeclarationInventory } from './declaration-inventory.js';
 import { KeywordError } from './diagnostics.js';
 import { getKeywordifiedDependencies } from './discovery.js';
 import { isMissing, readText, writeText } from './io.js';
-import { type KeywordSet, mergeKeywords, namespaces } from './model.js';
-import { isKeywordModule, parseKeywordBinding } from './modules.js';
+import {
+  type KeywordSet,
+  mergeKeywords,
+  type Namespace,
+  namespaces,
+} from './model.js';
+import {
+  isKeywordModule,
+  keywordRoute,
+  parseKeywordBinding,
+} from './modules.js';
 import type { Options } from './options.js';
 import {
   extractSourceKeywords,
   keywordCandidate,
-  transformCode,
   transformDevelopmentCode,
+  transformWithBindings,
 } from './transform.js';
 import { keywordVirtualId, VirtualKeywords } from './virtual-keywords.js';
 
@@ -29,7 +38,60 @@ const runtimeId = /^\0|\.(?:[cm]?[jt]s|[jt]sx|svelte)(?:$|\?)/;
 const declarationId = /\.d\.[cm]?ts(?:$|\?)/;
 const typedId = /\.(?:[cm]?ts|tsx|svelte)$/;
 const nativeModule = /^~keywords(?:-internal)?(?:\/|$)/;
+const nativeRequest = /^\0m\/v\d+$/;
 const viteDevModule = /^\0~keywords-internal\//;
+
+const isKeywordRequest = (id: string): boolean =>
+  isKeywordModule(id) || nativeRequest.test(id);
+
+const externalKeyword = (): KeywordError =>
+  new KeywordError(
+    'INVALID_MODULE',
+    'An unresolved keyword import reached an application bundle. Check external settings and plugin order.',
+  );
+
+interface NativeCompilation {
+  errors: Error[];
+  hooks: {
+    finishModules: {
+      tap(name: string, callback: (modules: Iterable<object>) => void): void;
+    };
+  };
+}
+
+interface NativeCompiler {
+  webpack: {
+    ExternalModule: abstract new (...args: never[]) => { userRequest?: string };
+    NoEmitOnErrorsPlugin: new () => { apply(compiler: NativeCompiler): void };
+  };
+  hooks: {
+    thisCompilation: {
+      tap(
+        name: string,
+        callback: (compilation: NativeCompilation) => void,
+      ): void;
+    };
+  };
+}
+
+const guardNativeExternals = (compiler: NativeCompiler): void => {
+  const { ExternalModule, NoEmitOnErrorsPlugin } = compiler.webpack;
+  new NoEmitOnErrorsPlugin().apply(compiler);
+  compiler.hooks.thisCompilation.tap(PLUGIN_NAME, (compilation) => {
+    compilation.hooks.finishModules.tap(PLUGIN_NAME, (modules) => {
+      for (const module of modules) {
+        if (
+          module instanceof ExternalModule &&
+          typeof module.userRequest === 'string' &&
+          isKeywordRequest(module.userRequest)
+        ) {
+          compilation.errors.push(externalKeyword());
+          return;
+        }
+      }
+    });
+  });
+};
 
 type OutputBundle = Record<
   string,
@@ -47,10 +109,7 @@ const verifyOutput = (bundle: OutputBundle): void => {
       (output.imports?.some(isKeywordModule) ||
         output.dynamicImports?.some(isKeywordModule))
     ) {
-      throw new KeywordError(
-        'INVALID_MODULE',
-        'An unresolved keyword import reached an application bundle. Check external settings and plugin order.',
-      );
+      throw externalKeyword();
     }
   }
 };
@@ -76,6 +135,14 @@ export const unpluginFactory: UnpluginFactory<Options, false> = (
   const esbuildSources =
     meta.framework === 'esbuild' ? new Set<string>() : undefined;
   const virtualKeywords = new VirtualKeywords(esbuildSources ? '' : '\0');
+  const nativeBindingRoute =
+    meta.framework === 'webpack' || meta.framework === 'rspack'
+      ? (namespace: Namespace, keyword: string) =>
+          virtualKeywords.resolve(keywordRoute(namespace, keyword), {
+            namespace,
+            keyword,
+          })
+      : undefined;
   const restoreCachedRoutes = ({
     resolvedSources,
     meta: cached,
@@ -299,7 +366,7 @@ export const unpluginFactory: UnpluginFactory<Options, false> = (
       },
     },
     webpack(compiler) {
-      new compiler.webpack.NoEmitOnErrorsPlugin().apply(compiler);
+      guardNativeExternals(compiler);
       compiler.hooks.normalModuleFactory.tap(
         PLUGIN_NAME,
         (factory: {
@@ -317,7 +384,7 @@ export const unpluginFactory: UnpluginFactory<Options, false> = (
           };
         }) => {
           factory.hooks.beforeResolve.tap(PLUGIN_NAME, (request) => {
-            if (!isKeywordModule(request.request)) return;
+            if (!isKeywordRequest(request.request)) return;
             request.cacheable = false;
             request.resolveOptions = {
               ...request.resolveOptions,
@@ -327,13 +394,24 @@ export const unpluginFactory: UnpluginFactory<Options, false> = (
         },
       );
     },
-    rspack(compiler) {
-      new compiler.webpack.NoEmitOnErrorsPlugin().apply(compiler);
-    },
+    rspack: guardNativeExternals,
     resolveId: {
-      filter: { id: { include: nativeModule } },
+      filter: {
+        id: {
+          include: nativeBindingRoute
+            ? [nativeModule, nativeRequest]
+            : nativeModule,
+        },
+      },
       handler(id) {
         try {
+          if (nativeBindingRoute && nativeRequest.test(id)) {
+            if (virtualKeywords.get(id)) return id;
+            throw new KeywordError(
+              'INVALID_MODULE',
+              'Unknown keyword binding.',
+            );
+          }
           const route = parseKeywordBinding(id, serve || isDev);
           if (!route) {
             throw new KeywordError(
@@ -409,10 +487,9 @@ export const unpluginFactory: UnpluginFactory<Options, false> = (
         const file = id.split('?')[0]!;
         try {
           const development = serve || isDev;
-          const transform = development
-            ? transformDevelopmentCode
-            : transformCode;
-          const result = transform(code, file);
+          const result = development
+            ? transformDevelopmentCode(code, file)
+            : transformWithBindings(code, file, nativeBindingRoute);
           let keys = result?.keywords;
           if (
             meta.framework === 'vite' &&

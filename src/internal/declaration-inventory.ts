@@ -56,7 +56,7 @@ export class DeclarationInventory {
     this.#timer.unref();
   }
 
-  flush(): Promise<void> {
+  async flush(): Promise<void> {
     if (this.#timer) clearTimeout(this.#timer);
     this.#timer = undefined;
     if (!this.#dirty) return this.#pending;

@@ -15,6 +15,7 @@ import {
   stat,
   writeFile,
 } from 'node:fs/promises';
+import { availableParallelism } from 'node:os';
 import { dirname, join } from 'node:path';
 import { KeywordError } from './diagnostics.js';
 import { limits } from './model.js';
@@ -24,6 +25,50 @@ export const isMissing = (error: unknown): boolean =>
     ? (error.cause as NodeJS.ErrnoException)
     : (error as NodeJS.ErrnoException)
   )?.code === 'ENOENT';
+
+/** Each worker pulls its next input only after processing the current one. */
+export async function forEachInput<T>(
+  inputs: Iterable<T> | AsyncIterable<T>,
+  visit: (input: T) => Promise<void>,
+  concurrency = availableParallelism(),
+): Promise<void> {
+  const iterator = (async function* () {
+    yield* inputs;
+  })();
+  let failure: { reason: unknown } | undefined;
+  const work = async () => {
+    while (!failure) {
+      try {
+        const next = await iterator.next();
+        if (next.done || failure) return;
+        await visit(next.value);
+      } catch (reason) {
+        failure ??= { reason };
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: concurrency }, work));
+  if (failure) {
+    await iterator.return(undefined).catch(() => {});
+    throw failure.reason;
+  }
+}
+
+let readingBytes = 0;
+const readersWaiting = new Set<() => void>();
+
+const reserveReadBytes = async (bytes: number): Promise<void> => {
+  while (readingBytes + bytes > limits.sourceSetBytes) {
+    await new Promise<void>((resume) => readersWaiting.add(resume));
+  }
+  readingBytes += bytes;
+};
+
+const releaseReadBytes = (bytes: number): void => {
+  readingBytes -= bytes;
+  for (const resume of readersWaiting) resume();
+  readersWaiting.clear();
+};
 
 export const readText = async (
   file: string,
@@ -50,24 +95,31 @@ export const readText = async (
           'Input changed or exceeds the byte limit.',
           { location: { file } },
         );
-      const chunks: Buffer[] = [];
-      let size = 0;
-      while (size <= limit) {
-        const chunk = Buffer.alloc(Math.min(65536, limit + 1 - size));
-        const { bytesRead } = await handle.read(chunk, 0, chunk.length, null);
-        if (!bytesRead) break;
-        size += bytesRead;
-        chunks.push(chunk.subarray(0, bytesRead));
+      await reserveReadBytes(current.size);
+      try {
+        const data = Buffer.allocUnsafe(current.size + 1);
+        let size = 0;
+        while (size < data.length) {
+          const { bytesRead } = await handle.read(
+            data,
+            size,
+            data.length - size,
+            null,
+          );
+          if (!bytesRead) break;
+          size += bytesRead;
+        }
+        if (size > current.size)
+          throw new KeywordError('IO_ERROR', 'Input grew while reading.', {
+            location: { file },
+          });
+        return new TextDecoder('utf-8', {
+          fatal: true,
+          ignoreBOM: true,
+        }).decode(data.subarray(0, size));
+      } finally {
+        releaseReadBytes(current.size);
       }
-      if (size > limit)
-        throw new KeywordError(
-          'INPUT_LIMIT',
-          'Input grew beyond the byte limit.',
-          { location: { file } },
-        );
-      return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(
-        Buffer.concat(chunks, size),
-      );
     } finally {
       await handle.close();
     }

@@ -28,6 +28,6 @@ export interface KeywordPlugins {
   esbuild(options: Options): SetupPlugin;
   bun(options: Options): SetupPlugin;
   unloader(options: Options): NamedPlugin;
-  rsbuild(options: Options): NamedPlugin;
+  rsbuild(options: Options): SetupPlugin;
   raw(options: Options, context: { framework: string }): NamedPlugin;
 }

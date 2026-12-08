@@ -77,12 +77,12 @@
     "build:demo": "pnpm --filter \"./demo/*\" build",
     "test": "vitest run",
     "test:bazel": "pnpm run build && node test/bazel.mjs",
+    "test:compilers": "node --test test/native-compilers/bundle.test.mjs",
     "test:demo": "pnpm --filter \"./demo/*\" test"
   },
   "dependencies": {
     "@babel/core": "catalog:",
     "ignore": "catalog:",
-    "p-limit": "catalog:",
     "unplugin": "catalog:"
   },
   "peerDependencies": {

@@ -21,6 +21,8 @@ import { type RollupBuild, rollup } from 'rollup';
 import { createServer, build as viteBuild } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import adapters from '../../src/index.js';
+import { DeclarationInventory } from '../../src/internal/declaration-inventory.js';
+import { emptyKeywords, limits } from '../../src/internal/model.js';
 import keywords, { type Options } from '../../src/rollup.js';
 import viteKeywords from '../../src/vite.js';
 
@@ -43,6 +45,33 @@ afterEach(async () => {
 
 it('omits Farm from the public adapter registry', () => {
   expect(adapters).not.toHaveProperty('farm');
+});
+
+it('reports an over-limit declaration refresh through the dev logger', async () => {
+  const root = await project();
+  const inventory = new DeclarationInventory(() => join(root, 'types'));
+  const keys = emptyKeywords();
+  keys.local.add('one').add('two');
+  inventory.update('entry.js', keys);
+  const onError = vi.fn();
+  const countLimit = limits.keywordCount;
+  vi.useFakeTimers();
+  try {
+    limits.keywordCount = 1;
+    inventory.schedule(onError);
+    await vi.runAllTimersAsync();
+    expect(onError).toHaveBeenCalledWith(
+      expect.objectContaining({ code: 'INPUT_LIMIT' }),
+    );
+    await expect(
+      readFile(join(root, 'types/index.d.ts')),
+    ).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+  } finally {
+    limits.keywordCount = countLimit;
+    vi.useRealTimers();
+  }
 });
 
 it('refreshes real declaration modules during Vite dev, including erased TypeScript uses', async () => {

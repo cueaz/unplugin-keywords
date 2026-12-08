@@ -28,6 +28,8 @@ jobs:
       - run: pnpm run check
       - run: node node_modules/typescript6/bin/tsc --build
       - run: pnpm run test
+      - run: pnpm --dir test/native-compilers ci
+      - run: pnpm run test:compilers
       - run: pnpm run test:demo
       - run: pnpm run build:demo
       - name: Check Bazel formatting and lint

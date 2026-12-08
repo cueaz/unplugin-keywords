@@ -14,7 +14,6 @@ js_binary(
     name = "keyword_extract",
     data = [
         ":node_modules/@babel/core",
-        ":node_modules/p-limit",
     ],
     entry_point = "bazel-runtime/extract.mjs",
 )
@@ -23,7 +22,6 @@ js_binary(
     name = "keyword_extract_svelte",
     data = [
         ":node_modules/@babel/core",
-        ":node_modules/p-limit",
         ":node_modules/svelte",
     ],
     entry_point = "bazel-runtime/extract.mjs",
@@ -31,7 +29,6 @@ js_binary(
 
 js_binary(
     name = "keyword_types",
-    data = [":node_modules/p-limit"],
     entry_point = "bazel-runtime/types.mjs",
 )
 
@@ -47,7 +44,6 @@ js_library(
     deps = [
         ":node_modules/@babel/core",
         ":node_modules/ignore",
-        ":node_modules/p-limit",
         ":node_modules/svelte",
         ":node_modules/unplugin",
     ],

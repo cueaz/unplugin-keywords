@@ -5,20 +5,15 @@
  */
 
 import * as path from 'node:path';
-import pLimit from 'p-limit';
-import { readText } from '../io.js';
-import {
-  assertKeyword,
-  emptyKeywords,
-  type KeywordSet,
-  limits,
-  mergeKeywords,
-  namespaces,
-} from '../model.js';
+import { forEachInput, readText } from '../io.js';
+import { KeywordInventory, limits, namespaces } from '../model.js';
 import { writeDeclarations } from '../typegen.js';
 import { runAction } from './args.js';
 
-const readManifest = async (file: string): Promise<KeywordSet> => {
+const mergeManifest = async (
+  file: string,
+  inventory: KeywordInventory,
+): Promise<void> => {
   const data: unknown = JSON.parse(await readText(file, limits.sourceSetBytes));
   if (
     typeof data !== 'object' ||
@@ -27,24 +22,20 @@ const readManifest = async (file: string): Promise<KeywordSet> => {
     Object.keys(data).length !== namespaces.length
   )
     throw new Error(`Invalid keyword manifest: ${file}`);
-  const result = emptyKeywords();
   for (const ns of namespaces) {
     const keys = (data as Record<string, unknown>)[ns];
     if (!Object.hasOwn(data, ns) || !Array.isArray(keys)) {
       throw new Error(`Invalid keyword manifest: ${file}`);
     }
-    for (const key of keys as unknown[]) {
-      assertKeyword(key);
-      result[ns].add(key);
-    }
+    for (const key of keys as unknown[]) inventory.add(ns, key);
   }
-  return result;
 };
 
 await runAction(async ([output, ...files]) => {
   if (!output || path.basename(output) !== 'package.json') {
     throw new Error('Expected the generated declaration package.json.');
   }
-  const sets = await pLimit(16).map(new Set(files), readManifest);
-  await writeDeclarations(path.dirname(output), mergeKeywords(sets));
+  const inventory = new KeywordInventory();
+  await forEachInput(new Set(files), (file) => mergeManifest(file, inventory));
+  await writeDeclarations(path.dirname(output), inventory.keywords);
 });

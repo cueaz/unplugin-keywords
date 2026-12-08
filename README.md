@@ -86,7 +86,7 @@ Install the package:
 npm install -D unplugin-keywords
 ```
 
-The plugin is built on [unplugin](https://github.com/unjs/unplugin). The integration tests cover Vite, Rollup, Rolldown, and esbuild. The package also exposes webpack, Rspack, and Bun adapters.
+The plugin is built on [unplugin](https://github.com/unjs/unplugin). The integration tests cover Vite, Rollup, Rolldown, esbuild, webpack, Rspack, and Rsbuild. The package also exposes a Bun adapter.
 
 Use `bundle: true` for esbuild builds that import keywords.
 
@@ -125,7 +125,7 @@ npx keywords
 > [!TIP]
 > The declarations describe keywords symbolically. They contain no seed or runtime dictionary.
 
-When depending on a library that has `"keywordified": true` (where `import * as K from '~keywords'` remains intact), configure `paths` in your `tsconfig.json` to enable proper module resolution:
+TypeScript resolves the generated package through its exports with `moduleResolution: "NodeNext"` or `"Bundler"`. When using a resolver that needs explicit aliases, point it at the declaration files:
 
 ```json
 {
@@ -137,6 +137,8 @@ When depending on a library that has `"keywordified": true` (where `import * as 
   }
 }
 ```
+
+The CLI processes files as it discovers them. Concurrent reads share a 64 MiB budget for raw file buffers. Bazel applies the same read budget within each action and supplies the input files through the target graph.
 
 ## Tri-Module System
 
