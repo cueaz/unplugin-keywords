@@ -1,15 +1,22 @@
-load("@unplugin_keywords//bazel:defs.bzl", "keyword_ts_library")
+load("@aspect_rules_js//js:defs.bzl", "js_library")
+load("@unplugin_keywords//bazel:defs.bzl", "keyword_ts_project")
 
-keyword_ts_library(
-    name = "app",
-    srcs = ["index.ts"],
-    declaration_map = True,
-    supports_workers = 0,
-    tool = "//:tool",
-    tsconfig = "//config:shared",
-    visibility = ["//visibility:public"],
+js_library(
+    name = "facade",
     deps = [
         "//packages/sibling",
         "//packages/ui",
     ],
+)
+
+keyword_ts_project(
+    name = "app",
+    srcs = ["index.ts"],
+    declaration_map = True,
+    extends = "//config:shared",
+    isolated_typecheck = True,
+    supports_workers = 0,
+    tool = "//:tool",
+    visibility = ["//visibility:public"],
+    deps = [":facade"],
 )

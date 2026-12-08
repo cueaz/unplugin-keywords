@@ -2,3 +2,8 @@ module(name = "unplugin_keywords")
 
 bazel_dep(name = "aspect_rules_js", version = "3.5.1")
 bazel_dep(name = "aspect_rules_ts", version = "3.10.1")
+
+local_path_override(
+    module_name = "aspect_tools_telemetry",
+    path = "bazel/telemetry_disabled",
+)
