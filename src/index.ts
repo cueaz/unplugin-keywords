@@ -7,9 +7,12 @@
 import { createUnplugin } from 'unplugin';
 import bun from './bun.js';
 import esbuild from './esbuild.js';
+import { PLUGIN_NAME } from './internal/constants.js';
 import type { Options } from './internal/options.js';
 import { unpluginFactory } from './internal/plugin.js';
-import type { KeywordPlugins } from './internal/registration.js';
+import type { ApplyPlugin, KeywordPlugins } from './internal/registration.js';
+import rspack from './rspack.js';
+import webpack from './webpack.js';
 
 const adapters = createUnplugin<Options, false>(unpluginFactory);
 const keywords: KeywordPlugins = {
@@ -17,9 +20,22 @@ const keywords: KeywordPlugins = {
   rollup: adapters.rollup,
   vite: adapters.vite,
   rolldown: adapters.rolldown,
-  webpack: adapters.webpack,
-  rspack: adapters.rspack,
-  rsbuild: adapters.rsbuild,
+  webpack,
+  rspack,
+  rsbuild: (options) => ({
+    name: PLUGIN_NAME,
+    enforce: 'post',
+    setup(context) {
+      const api = context as {
+        modifyRspackConfig(
+          callback: (config: { plugins: ApplyPlugin[] }) => void,
+        ): void;
+      };
+      api.modifyRspackConfig((config) => {
+        config.plugins.push(rspack(options));
+      });
+    },
+  }),
   unloader: adapters.unloader,
   bun,
   raw: adapters.raw,

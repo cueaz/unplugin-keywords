@@ -44,27 +44,36 @@ export const emptyKeywords = (): KeywordSet => ({
   raw: new Set(),
 });
 
-export const mergeKeywords = (sets: Iterable<KeywordSet>): KeywordSet => {
-  const result = emptyKeywords();
-  let count = 0;
-  let units = 0;
-  for (const keys of sets) {
+export class KeywordInventory {
+  readonly keywords = emptyKeywords();
+  #count = 0;
+  #units = 0;
+
+  add(namespace: Namespace, key: unknown): void {
+    assertKeyword(key);
+    const target = this.keywords[namespace];
+    if (target.has(key)) return;
+    const units = this.#units + key.length;
+    if (this.#count >= limits.keywordCount || units > limits.keywordTextUnits) {
+      throw new KeywordError(
+        'INPUT_LIMIT',
+        'Keyword inventory exceeds the limit.',
+      );
+    }
+    this.#count++;
+    this.#units = units;
+    target.add(key);
+  }
+
+  merge(keys: KeywordSet): void {
     for (const namespace of namespaces) {
-      const target = result[namespace];
-      for (const key of keys[namespace]) {
-        assertKeyword(key);
-        if (target.has(key)) continue;
-        count++;
-        units += key.length;
-        if (count > limits.keywordCount || units > limits.keywordTextUnits) {
-          throw new KeywordError(
-            'INPUT_LIMIT',
-            'Keyword inventory exceeds the limit.',
-          );
-        }
-        target.add(key);
-      }
+      for (const key of keys[namespace]) this.add(namespace, key);
     }
   }
-  return result;
+}
+
+export const mergeKeywords = (sets: Iterable<KeywordSet>): KeywordSet => {
+  const inventory = new KeywordInventory();
+  for (const keys of sets) inventory.merge(keys);
+  return inventory.keywords;
 };

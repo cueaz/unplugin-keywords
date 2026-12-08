@@ -4,14 +4,18 @@
  * SPDX-License-Identifier: MIT
  */
 
-import { readdir } from 'node:fs/promises';
+import { opendir } from 'node:fs/promises';
 import * as path from 'node:path';
 import ignore, { type Ignore } from 'ignore';
-import pLimit, { type LimitFunction } from 'p-limit';
 import { getKeywordifiedPackages } from './discovery.js';
 import { DECLARATION, EXTENSIONS, extractFiles } from './extract-files.js';
-import { isMissing, readText } from './io.js';
-import { emptyKeywords, type KeywordSet, limits, namespaces } from './model.js';
+import { forEachInput, isMissing, readText } from './io.js';
+import {
+  KeywordInventory,
+  type KeywordSet,
+  limits,
+  namespaces,
+} from './model.js';
 import { extractSourceKeywords } from './transform.js';
 import { writeDeclarations } from './typegen.js';
 
@@ -27,76 +31,50 @@ const getIgnorer = async (dir: string): Promise<Ignore> => {
   return ig;
 };
 
-const walkDir = async (
-  startDir: string,
-  baseDir: string,
-  ig: Ignore,
-  files: string[],
-  limit: LimitFunction,
-): Promise<void> => {
-  let active = 0;
-  return new Promise((resolve, reject) => {
-    const enqueue = (dir: string) => {
-      active++;
-      limit(async () => {
-        try {
-          const entries = await readdir(dir, { withFileTypes: true });
-          for (const entry of entries) {
-            if (entry.name === '.git' || entry.name === 'node_modules') {
-              continue;
-            }
-            const fullPath = path.join(dir, entry.name);
-            const relPath = path
-              .relative(baseDir, fullPath)
-              .replace(/\\/g, '/');
-            if (ig.ignores(relPath)) {
-              continue;
-            }
-            if (entry.isDirectory()) {
-              enqueue(fullPath);
-            } else if (entry.isFile() && EXTENSIONS.test(entry.name)) {
-              files.push(fullPath);
-            }
-          }
-        } catch (error) {
-          if (!isMissing(error)) reject(error);
-        } finally {
-          active--;
-          if (active === 0) {
-            resolve();
+async function* sourceFiles(roots: Iterable<string>): AsyncGenerator<string> {
+  for (const root of roots) {
+    const ignore = await getIgnorer(root);
+    const directories = [root];
+    while (directories.length) {
+      const dir = directories.pop()!;
+      try {
+        for await (const entry of await opendir(dir)) {
+          if (entry.name === '.git' || entry.name === 'node_modules') continue;
+          const file = path.join(dir, entry.name);
+          const relative = path.relative(root, file).split(path.sep).join('/');
+          if (entry.isDirectory()) {
+            if (!ignore.ignores(`${relative}/`)) directories.push(file);
+          } else if (
+            entry.isFile() &&
+            EXTENSIONS.test(entry.name) &&
+            !ignore.ignores(relative)
+          ) {
+            yield file;
           }
         }
-      });
-    };
-    enqueue(startDir);
-  });
-};
+      } catch (error) {
+        if (!isMissing(error)) throw error;
+      }
+    }
+  }
+}
 
 const collectKeywordsFromRoot = async (
   root: string,
   silent: boolean,
 ): Promise<KeywordSet> => {
-  const collectedKeywords = emptyKeywords();
+  const inventory = new KeywordInventory();
 
   const start = performance.now();
   if (!silent) {
     console.error('Scanning project files for keywords...');
   }
 
-  const limit = pLimit(16);
-  const keywordifiedDirs = await getKeywordifiedPackages(root, limit);
-  const targetDirs = [root, ...keywordifiedDirs];
-
-  const allFiles: string[] = [];
-  await Promise.all(
-    targetDirs.map(async (dir) => {
-      const ig = await getIgnorer(dir);
-      await walkDir(dir, dir, ig, allFiles, limit);
-    }),
-  );
-
+  const keywordifiedDirs = await getKeywordifiedPackages(root);
+  let scanned = 0;
   let processed = 0;
-  await limit.map(allFiles, async (file) => {
+  await forEachInput(sourceFiles([root, ...keywordifiedDirs]), async (file) => {
+    scanned++;
     let code: string;
     try {
       code = await readText(file);
@@ -112,22 +90,15 @@ const collectKeywordsFromRoot = async (
     if (namespaces.every((ns) => !keywords[ns].size)) {
       return;
     }
-    for (const keyword of keywords.local) {
-      collectedKeywords.local.add(keyword);
-    }
-    for (const keyword of keywords.public) {
-      collectedKeywords.public.add(keyword);
-    }
-    for (const keyword of keywords.raw) {
-      collectedKeywords.raw.add(keyword);
-    }
+    inventory.merge(keywords);
     processed++;
   });
 
+  const collectedKeywords = inventory.keywords;
   const elapsed = performance.now() - start;
   if (!silent) {
     console.error(
-      `Scan complete: ${processed}/${allFiles.length} files, ` +
+      `Scan complete: ${processed}/${scanned} files, ` +
         `${collectedKeywords.local.size} local, ` +
         `${collectedKeywords.public.size} public, ` +
         `${collectedKeywords.raw.size} raw keywords ` +
@@ -184,7 +155,7 @@ export const runCli = async (input: readonly string[]): Promise<void> => {
   if (args.length === 0 && input.length === 0) {
     await createRunner().run();
   } else if (command === '--check' && args.length > 1) {
-    await pLimit(16).map(files, async (file) => {
+    await forEachInput(files, async (file) => {
       if (!DECLARATION.test(file))
         throw new Error(`Expected a declaration file: ${file}`);
       await extractSourceKeywords(await readText(file), file, true);

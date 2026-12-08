@@ -16,8 +16,8 @@ import {
   sourceError,
 } from './diagnostics.js';
 import {
-  assertKeyword,
   emptyKeywords,
+  KeywordInventory,
   type KeywordSet,
   limits,
   mergeKeywords,
@@ -132,7 +132,7 @@ const assertRead = (path: NodePath, file: string): void => {
 };
 
 const analyze = (program: NodePath<t.Program>, file: string) => {
-  const keywords = emptyKeywords(),
+  const inventory = new KeywordInventory(),
     bindings = new Map<Binding, Imported>(),
     occurrences: Occurrence[] = [],
     imports: NodePath<t.ImportDeclaration>[] = [],
@@ -143,29 +143,14 @@ const analyze = (program: NodePath<t.Program>, file: string) => {
       keyword?: string;
     }[] = [],
     seen = new Set<t.Node>();
-  let relevant = false,
-    count = 0,
-    units = 0;
-  const add = (ns: Namespace, key: string): void => {
-    assertKeyword(key);
-    const target = keywords[ns];
-    if (target.has(key)) return;
-    count++;
-    units += key.length;
-    if (count > limits.keywordCount || units > limits.keywordTextUnits)
-      throw new KeywordError(
-        'INPUT_LIMIT',
-        'Keyword inventory exceeds the limit.',
-      );
-    target.add(key);
-  };
+  let relevant = false;
   const occurrence = (
     path: NodePath,
     imported: Imported,
     key: string,
     kind: Occurrence['kind'],
   ): void => {
-    add(imported.namespace, key);
+    inventory.add(imported.namespace, key);
     if (!imported.typeOnly && !seen.has(path.node)) {
       seen.add(path.node);
       occurrences.push({ path, imported, key, kind });
@@ -216,7 +201,7 @@ const analyze = (program: NodePath<t.Program>, file: string) => {
             'UNSUPPORTED_SYNTAX',
             'A deferred route cannot be imported as a namespace.',
           );
-        if (key !== undefined) add(route.namespace, key);
+        if (key !== undefined) inventory.add(route.namespace, key);
         const binding = statement.scope.getBinding(specifier.node.local.name);
         if (!binding)
           fail(
@@ -270,7 +255,7 @@ const analyze = (program: NodePath<t.Program>, file: string) => {
             'UNSUPPORTED_SYNTAX',
             'A deferred route exports only its default value.',
           );
-        add(route.namespace, route.keyword ?? key);
+        inventory.add(route.namespace, route.keyword ?? key);
       }
       exports.push({
         path: statement,
@@ -382,7 +367,8 @@ const analyze = (program: NodePath<t.Program>, file: string) => {
         !path.node.options &&
         !path.node.typeArguments
       ) {
-        if (route.keyword !== undefined) add(route.namespace, route.keyword);
+        if (route.keyword !== undefined)
+          inventory.add(route.namespace, route.keyword);
         return;
       }
       if (
@@ -405,7 +391,7 @@ const analyze = (program: NodePath<t.Program>, file: string) => {
           'UNSUPPORTED_SYNTAX',
           'A deferred route exports only its default value.',
         );
-      add(route.namespace, route.keyword ?? name);
+      inventory.add(route.namespace, route.keyword ?? name);
     },
     TSTypeQuery(path) {
       const expr = path.node.exprName,
@@ -469,7 +455,14 @@ const analyze = (program: NodePath<t.Program>, file: string) => {
         );
     },
   });
-  return { keywords, relevant, imports, exports, occurrences, retainedTypes };
+  return {
+    keywords: inventory.keywords,
+    relevant,
+    imports,
+    exports,
+    occurrences,
+    retainedTypes,
+  };
 };
 
 const atSource = <T extends t.Node>(replacement: T, original: t.Node): T => {
@@ -536,6 +529,7 @@ interface AnalysisContext {
   readonly typescript?: boolean;
   readonly published?: boolean;
   readonly preserveBindings?: boolean;
+  readonly bindingRoute?: typeof keywordRoute;
 }
 
 const compile = (
@@ -605,8 +599,9 @@ const compile = (
         }
         const identifiers = new Map<string, t.Identifier>(),
           declarations: t.ImportDeclaration[] = [];
+        const routeFor = context.bindingRoute ?? keywordRoute;
         const identifier = (ns: Namespace, key: string): t.Identifier => {
-          const route = keywordRoute(ns, key);
+          const route = routeFor(ns, key);
           let value = identifiers.get(route);
           if (!value) {
             value = program.scope.generateUidIdentifier('v');
@@ -662,7 +657,7 @@ const compile = (
                       t.cloneNode(specifier.exported),
                     ),
                   ],
-                  t.stringLiteral(keywordRoute(group.namespace, key)),
+                  t.stringLiteral(routeFor(group.namespace, key)),
                 ),
               );
             }
@@ -727,11 +722,18 @@ const compile = (
 export const keywordCandidate =
   /~(?:k|['"\x60\\])|\\(?:x7[eE]|u007[eE]|u\{0*7[eE]\}|176)/;
 
+export const transformWithBindings = (
+  code: string,
+  id: string,
+  bindingRoute?: typeof keywordRoute,
+): TransformResult | null =>
+  keywordCandidate.test(code)
+    ? compile(code, id, true, bindingRoute ? { bindingRoute } : {})
+    : null;
 export const transformCode = (
   code: string,
   id: string,
-): TransformResult | null =>
-  keywordCandidate.test(code) ? compile(code, id, true) : null;
+): TransformResult | null => transformWithBindings(code, id);
 export const transformDevelopmentCode = (
   code: string,
   id: string,

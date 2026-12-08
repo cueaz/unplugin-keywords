@@ -5,9 +5,8 @@
  */
 import { realpath, stat } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
-import pLimit, { type LimitFunction } from 'p-limit';
 import { KeywordError } from './diagnostics.js';
-import { isMissing, readText } from './io.js';
+import { forEachInput, isMissing, readText } from './io.js';
 import { limits } from './model.js';
 
 const packageName = /^(?:@[A-Za-z0-9_.-]+\/)?[A-Za-z0-9_.-]+$/;
@@ -76,7 +75,6 @@ export interface KeywordifiedDependency {
 /** Read installed metadata directly: exports conditions do not control build-time inventory. */
 export const getKeywordifiedDependencies = async (
   root: string,
-  limit: LimitFunction = pLimit(32),
 ): Promise<KeywordifiedDependency[]> => {
   const project = await realpath(resolve(root)),
     visited = new Set<string>(),
@@ -131,13 +129,10 @@ export const getKeywordifiedDependencies = async (
       }
       for (const name of Object.keys(values)) dependencies.add(name);
     }
-    const resolved = await limit.map(dependencies, async (name) => ({
-      name,
-      root: await dependencyRoot(name, dir),
-    }));
-    for (const target of resolved) {
-      if (target.root) queue.push({ name: target.name, root: target.root });
-    }
+    await forEachInput(dependencies, async (name) => {
+      const root = await dependencyRoot(name, dir);
+      if (root) queue.push({ name, root });
+    });
   }
   return [...found]
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
@@ -146,8 +141,7 @@ export const getKeywordifiedDependencies = async (
 
 export const getKeywordifiedPackages = async (
   root: string,
-  limit?: LimitFunction,
 ): Promise<string[]> =>
-  (await getKeywordifiedDependencies(root, limit)).map(
+  (await getKeywordifiedDependencies(root)).map(
     (dependency) => dependency.root,
   );
