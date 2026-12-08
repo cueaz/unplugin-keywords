@@ -26,10 +26,10 @@ ts_library(
 
 Ordinary `deps` also accept other `rules_ts` and npm targets. Import keyword-aware libraries through the labels built with `keyword_ts_library` so their public keyword metadata travels with their declarations. The macro preserves the base config's TypeScript aliases and adds the three keyword aliases for the current target. A `ts_config` target supplies files referenced by `extends`.
 
-Create `//tools:keywords` as a `rules_js` `js_binary` with the linked `unplugin-keywords` and TypeScript JavaScript API packages in its `data`. You can use TypeScript 6 for the config reader and a different supported compiler for `ts_project`.
+Create `//tools:keywords` as a `rules_js` `js_binary` with the linked `unplugin-keywords` package and a `typescript6` npm alias for `typescript@6` in its `data`. The configuration reader uses the classic TypeScript JavaScript API. The `ts_project` compiler is selected separately by `rules_ts`.
 
 ```js
-import ts from 'typescript';
+import ts from 'typescript6';
 import { runBazel } from 'unplugin-keywords/bazel/runner';
 
 await runBazel(ts, process.argv.slice(2));

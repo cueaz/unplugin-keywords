@@ -19,7 +19,7 @@ jobs:
       - run: pnpm ci
       - run: pnpm run build
       - run: pnpm run check
-      - run: node node_modules/typescript7/bin/tsc --build
+      - run: node node_modules/typescript6/bin/tsc --build
       - run: pnpm run test
       - run: pnpm run test:demo
       - run: pnpm run build:demo

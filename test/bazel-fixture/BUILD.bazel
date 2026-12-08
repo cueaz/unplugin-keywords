@@ -11,7 +11,7 @@ js_binary(
         ":node_modules/ignore",
         ":node_modules/p-limit",
         ":node_modules/svelte",
-        ":node_modules/typescript",
+        ":node_modules/typescript6",
     ],
     visibility = ["//visibility:public"],
 )
