@@ -1,6 +1,18 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": ["config:recommended"],
+  "packageRules": [
+    {
+      "matchManagers": ["npm"],
+      "matchDepTypes": ["pnpm.catalog.*"],
+      "rangeStrategy": "bump"
+    },
+    {
+      "matchManagers": ["npm"],
+      "matchDepNames": ["typescript6"],
+      "allowedVersions": "^6.0.0"
+    }
+  ],
   "automerge": true,
   "automergeStrategy": "squash",
   "automergeType": "pr"

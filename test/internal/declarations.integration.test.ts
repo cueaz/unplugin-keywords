@@ -33,7 +33,10 @@ it('rejects producer markers embedded in emitted literal and template types', as
   ).rejects.toThrow('producer placeholder');
 });
 
-const compiler = (packageName: 'typescript' | 'typescript7'): string =>
+const compilers = ['typescript6', 'typescript'] as const;
+type Compiler = (typeof compilers)[number];
+
+const compiler = (packageName: Compiler): string =>
   join(
     dirname(fileURLToPath(import.meta.resolve(`${packageName}/package.json`))),
     'bin/tsc',
@@ -76,7 +79,7 @@ it('preserves symbolic library types through declaration bundling and TS 6/7 con
       files: ['index.ts'],
     };
     await json(join(producer, 'tsconfig.json'), config);
-    const emit = (tool: 'typescript' | 'typescript7') => {
+    const emit = (tool: Compiler) => {
       execFileSync(
         process.execPath,
         [
@@ -90,7 +93,6 @@ it('preserves symbolic library types through declaration bundling and TS 6/7 con
       );
       return join(producer, tool, 'index.d.ts');
     };
-    const compilers = ['typescript', 'typescript7'] as const;
     for (const tool of compilers) {
       await expect(runCli(['--check', emit(tool)])).rejects.toThrow(
         'producer placeholder',
@@ -107,7 +109,7 @@ it('preserves symbolic library types through declaration bundling and TS 6/7 con
           dts: { neverBundle: virtualImports },
         },
         fixedExtension: false,
-        dts: { tsc: { newContext: true } },
+        dts: true,
         logLevel: 'silent',
       });
     await bundle();
