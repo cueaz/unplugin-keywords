@@ -4,7 +4,10 @@ load("@aspect_rules_js//js:libs.bzl", "js_binary_lib")
 load("@aspect_rules_js//js:providers.bzl", "JsInfo", "js_info")
 load("@aspect_rules_ts//ts:defs.bzl", "TsConfigInfo", "ts_config", "ts_project")
 
-_KeywordPublicInfo = provider(fields = {"manifests": "Public declaration manifests from this target and its dependencies."})
+_KeywordPublicInfo = provider(
+    doc = "Keyword references discovered in emitted public declarations.",
+    fields = {"manifests": "Public declaration manifests from this target and its dependencies."},
+)
 
 def _dependency_manifests(deps):
     return [dep[_KeywordPublicInfo].manifests for dep in deps if _KeywordPublicInfo in dep]
@@ -106,13 +109,25 @@ _library = rule(
 )
 
 def keyword_ts_library(name, srcs, tsconfig, tool, deps = [], declaration = True, transpiler = "tsc", **kwargs):
-    """Build a library from the usual srcs, deps, and rules_ts ts_config target."""
+    """Build a TypeScript library with generated keyword declarations.
+
+    Args:
+        name: Name of the public library target.
+        srcs: Labels of the inputs to the TypeScript project and keyword extractor.
+        tsconfig: Label of the base tsconfig.json or a rules_ts ts_config target.
+        tool: Label of the js_binary that runs the keyword actions.
+        deps: TypeScript dependencies of this target.
+        declaration: Whether to emit TypeScript declarations.
+        transpiler: The transpiler passed to ts_project.
+        **kwargs: Additional ts_project attributes such as visibility or tags.
+    """
     common = {
         key: kwargs[key]
         for key in ("testonly", "tags", "target_compatible_with")
         if key in kwargs
     }
     visibility = kwargs.pop("visibility", None)
+
     # ts_config copies an ordinary source config to the output tree and propagates
     # the declared inputs of a preexisting ts_config used as the base.
     ts_config(

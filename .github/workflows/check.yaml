@@ -23,4 +23,11 @@ jobs:
       - run: pnpm run test
       - run: pnpm run test:demo
       - run: pnpm run build:demo
+      - name: Check Bazel formatting and lint
+        env:
+          GOTOOLCHAIN: go1.26.7
+        run: >-
+          git ls-files -z -- '*.bazel' '*.bzl' |
+          xargs -0 go run github.com/bazel-contrib/buildtools/v10/buildifier@v10.2.0
+          -mode=check -lint=warn
       - run: node test/bazel.mjs

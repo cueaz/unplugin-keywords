@@ -5,13 +5,16 @@ npm_link_all_packages(name = "node_modules")
 
 js_binary(
     name = "tool",
-    entry_point = "tool.mjs",
-    data = ["bazel/runner.mjs", "package.json"] + glob(["dist/*.js"]) + [
+    data = [
+        "bazel/runner.mjs",
+        "package.json",
+    ] + glob(["dist/*.js"]) + [
         ":node_modules/@babel/core",
         ":node_modules/ignore",
         ":node_modules/p-limit",
         ":node_modules/svelte",
         ":node_modules/typescript6",
     ],
+    entry_point = "tool.mjs",
     visibility = ["//visibility:public"],
 )

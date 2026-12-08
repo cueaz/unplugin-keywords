@@ -7,15 +7,19 @@
 import { KeywordError } from './diagnostics.js';
 import { encodeIdentifier } from './encode.js';
 import { assertKeyword, type Namespace } from './model.js';
+
 export const keywordModule = (namespace: Namespace): string =>
   namespace === 'local' ? '~keywords' : `~keywords/${namespace}`;
+
 export const keywordRoute = (namespace: Namespace, key: string): string =>
   `${namespace === 'local' ? '~keywords-internal' : `~keywords-internal/${namespace}`}/_/${encodeIdentifier(key)}`;
+
 export const isKeywordModule = (id: string): boolean =>
   id === '~keywords' ||
   id.startsWith('~keywords/') ||
   id === '~keywords-internal' ||
   id.startsWith('~keywords-internal/');
+
 export const parseKeywordModule = (
   id: string,
 ): { namespace: Namespace; keyword?: string } | null => {

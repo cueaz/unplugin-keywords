@@ -3,6 +3,7 @@
  * Copyright 2026-present cueaz
  * SPDX-License-Identifier: MIT
  */
+
 import {
   type NodePath,
   type PluginObject,
@@ -30,6 +31,7 @@ import {
 } from './modules.js';
 
 export type { KeywordSet } from './model.js';
+
 export interface TransformResult {
   readonly code: string;
   readonly map: string | null;
@@ -41,12 +43,14 @@ interface Imported {
   readonly keyword?: string;
   readonly typeOnly: boolean;
 }
+
 interface Occurrence {
   readonly path: NodePath;
   readonly imported: Imported;
   readonly key: string;
   readonly kind: 'value' | 'query' | 'jsx';
 }
+
 function fail(
   path: NodePath,
   file: string,
@@ -62,6 +66,7 @@ function fail(
     frame: path.buildCodeFrameError(message).message,
   });
 }
+
 const staticString = (node: t.Node, depth = 0): string | undefined => {
   if (depth > limits.staticDepth) return undefined;
   if (t.isStringLiteral(node)) return node.value;
@@ -79,6 +84,7 @@ const staticString = (node: t.Node, depth = 0): string | undefined => {
   }
   return undefined;
 };
+
 const typeSpace = (path: NodePath): boolean => {
   let current = path;
   while (current.parentPath) {
@@ -96,6 +102,7 @@ const typeSpace = (path: NodePath): boolean => {
   }
   return false;
 };
+
 const assertRead = (path: NodePath, file: string): void => {
   let current = path;
   while (current.parentPath) {
@@ -121,6 +128,7 @@ const assertRead = (path: NodePath, file: string): void => {
     break;
   }
 };
+
 const analyze = (program: NodePath<t.Program>, file: string) => {
   const keywords = emptyKeywords(),
     bindings = new Map<Binding, Imported>(),
@@ -460,12 +468,14 @@ const analyze = (program: NodePath<t.Program>, file: string) => {
   });
   return { keywords, relevant, imports, exports, occurrences, retainedTypes };
 };
+
 interface AnalysisContext {
   readonly inherited?: readonly t.ImportDeclaration[];
   readonly captureImports?: (imports: readonly t.ImportDeclaration[]) => void;
   readonly typescript?: boolean;
   readonly published?: boolean;
 }
+
 const compile = (
   code: string,
   id: string,
@@ -656,6 +666,7 @@ export const transformCode = (
   keywordCandidate.test(code) ? compile(code, id, true) : null;
 export const extractKeywords = (code: string, id: string): KeywordSet | null =>
   compile(code, id, false)?.keywords ?? null;
+
 export const preprocessForExtract = async (
   code: string,
   id: string,
