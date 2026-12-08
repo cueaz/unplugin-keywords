@@ -67,8 +67,7 @@
     "keywords": "./bin/cli.js"
   },
   "files": [
-    "MODULE.bazel",
-    "bazel",
+    "bazel/runner.mjs",
     "bin",
     "dist"
   ],

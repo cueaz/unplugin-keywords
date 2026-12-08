@@ -289,8 +289,8 @@ const writeBazelConfig = async (
       references: options.projectReferences?.map(
         ({ path: reference, circular, prepend }) => ({
           path: relativePath(outputRoot, reference),
-          circular,
-          prepend,
+          circular: circular || undefined,
+          prepend: prepend || undefined,
         }),
       ),
     })}\n`,
