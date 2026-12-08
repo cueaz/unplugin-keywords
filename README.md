@@ -173,7 +173,7 @@ During the final app build, the consumer's bundler will automatically include yo
 
 _For a real-world example, see [keywordify](https://github.com/cueaz/keywordify)._
 
-Bazel users can [integrate with their TypeScript target graph](bazel/README.md).
+Bazel users can [integrate with their TypeScript target graph](https://github.com/cueaz/unplugin-keywords/blob/main/bazel/README.md).
 
 ## Example: Class-Based Architectures
 

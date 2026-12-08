@@ -1,4 +1,5 @@
-import ts from 'typescript6';
-import { runBazel } from './bazel/runner.mjs';
+import { serverFS } from 'typescript/fs';
+import { API } from 'typescript/sync';
+import { runBazel } from 'unplugin-keywords/bazel/runner';
 
-await runBazel(ts, process.argv.slice(2));
+await runBazel({ API, serverFS }, process.argv.slice(2));

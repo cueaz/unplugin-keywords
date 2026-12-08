@@ -14,15 +14,21 @@ genrule(
 js_binary(
     name = "tool",
     data = [
-        "bazel/runner.mjs",
-        "package.json",
-    ] + glob(["dist/*.js"]) + [
-        ":node_modules/@babel/core",
-        ":node_modules/ignore",
-        ":node_modules/p-limit",
-        ":node_modules/svelte",
-        ":node_modules/typescript6",
+        ":node_modules/typescript",
+        ":node_modules/unplugin-keywords",
     ],
     entry_point = "tool.mjs",
+    visibility = ["//visibility:public"],
+)
+
+js_binary(
+    name = "bundle_tool",
+    data = [
+        ":node_modules/esbuild",
+        ":node_modules/rolldown",
+        ":node_modules/rollup",
+        ":node_modules/unplugin-keywords",
+    ],
+    entry_point = "bundle.mjs",
     visibility = ["//visibility:public"],
 )

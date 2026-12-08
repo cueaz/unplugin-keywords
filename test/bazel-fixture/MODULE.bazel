@@ -1,10 +1,8 @@
 module(name = "keywords_fixture")
 
 bazel_dep(name = "unplugin_keywords")
-local_path_override(
-    module_name = "unplugin_keywords",
-    path = "plugin",
-)
+
+include("//:plugin.MODULE.bazel")
 
 bazel_dep(name = "aspect_rules_js", version = "3.5.1")
 bazel_dep(name = "aspect_rules_ts", version = "3.10.1")
@@ -13,7 +11,7 @@ bazel_dep(name = "rules_nodejs", version = "6.7.6")
 
 local_path_override(
     module_name = "aspect_tools_telemetry",
-    path = "plugin/bazel/telemetry_disabled",
+    path = "third_party/telemetry_disabled",
 )
 
 telemetry = use_extension("@aspect_tools_telemetry//:extension.bzl", "telemetry")
@@ -26,6 +24,7 @@ use_repo(node, "nodejs_toolchains")
 npm = use_extension("@aspect_rules_js//npm:extensions.bzl", "npm")
 npm.npm_translate_lock(
     name = "npm",
+    data = ["//:unplugin-keywords.tgz"],
     pnpm_lock = "//:pnpm-lock.yaml",
     run_lifecycle_hooks = False,
     verify_node_modules_ignored = "//:.bazelignore",
@@ -33,5 +32,5 @@ npm.npm_translate_lock(
 use_repo(npm, "npm")
 
 typescript = use_extension("@aspect_rules_ts//ts:extensions.bzl", "typescript")
-typescript.deps(version = "6.0.3")
+typescript.deps(version = "7.0.2")
 use_repo(typescript, "npm_typescript")

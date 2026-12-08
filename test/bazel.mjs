@@ -6,8 +6,8 @@
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
-  appendFile,
   cp,
   mkdir,
   mkdtemp,
@@ -17,9 +17,11 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = await mkdtemp(join(tmpdir(), 'keyword-bazel-'));
+const repository = fileURLToPath(new URL('..', import.meta.url));
 const bazelStartup = [
   '--batch',
   '--nosystem_rc',
@@ -27,43 +29,80 @@ const bazelStartup = [
   `--output_base=${join(root, '.output')}`,
 ];
 let started = false;
-const copy = async (source, destination = source) => {
-  const output = join(root, destination);
-  await mkdir(dirname(output), { recursive: true });
-  await cp(new URL(`../${source}`, import.meta.url), output, {
-    recursive: true,
-  });
-};
+const copy = (source, destination = source) =>
+  cp(join(repository, source), join(root, destination), { recursive: true });
 
 try {
   await copy('test/bazel-fixture', '.');
+  await mkdir(join(root, 'third_party'));
   await Promise.all([
-    copy('MODULE.bazel', 'plugin/MODULE.bazel'),
-    copy('bazel', 'plugin/bazel'),
+    copy('bazel/telemetry_disabled', 'third_party/telemetry_disabled'),
     copy('.bazelrc'),
     copy('.bazelversion'),
-    copy('package.json'),
-    copy('pnpm-lock.yaml'),
-    copy('pnpm-workspace.yaml'),
-    copy('demo/signals/package.json'),
-    copy('bazel/runner.mjs'),
-    copy('dist'),
   ]);
-  // rules_js requires an explicit lifecycle policy even with hooks disabled.
-  await appendFile(join(root, 'pnpm-workspace.yaml'), '\nallowBuilds: {}\n');
+
+  const npmTarball = join(root, 'unplugin-keywords.tgz');
+  execFileSync('pnpm', ['pack', '--ignore-scripts', '--out', npmTarball], {
+    cwd: repository,
+    stdio: 'inherit',
+  });
+  const files = execFileSync('tar', ['-tzf', npmTarball], { encoding: 'utf8' });
+  assert.match(files, /^package\/bazel\/runner\.mjs$/m);
+  assert.doesNotMatch(files, /(?:^|\/)(?:BUILD|MODULE)\.bazel$|\.bzl$/m);
+
+  const bazelArchive = join(root, 'unplugin-keywords-bazel.tar.gz');
+  execFileSync(
+    'tar',
+    [
+      '-czf',
+      bazelArchive,
+      'MODULE.bazel',
+      'bazel/BUILD.bazel',
+      'bazel/defs.bzl',
+      'bazel/telemetry_disabled',
+    ],
+    { cwd: repository },
+  );
+  const integrity = createHash('sha256')
+    .update(await readFile(bazelArchive))
+    .digest('base64');
+  await writeFile(
+    join(root, 'plugin.MODULE.bazel'),
+    `archive_override(
+    module_name = "unplugin_keywords",
+    urls = [${JSON.stringify(pathToFileURL(bazelArchive).href)}],
+    integrity = "sha256-${integrity}",
+)\n`,
+  );
+  execFileSync(
+    'pnpm',
+    ['install', '--lockfile-only', '--ignore-scripts', '--prefer-offline'],
+    { cwd: root, stdio: 'inherit', timeout: 120_000 },
+  );
+
   started = true;
   const bazel = (args, stdio = 'inherit') =>
     execFileSync('bazelisk', [...bazelStartup, ...args], {
       cwd: root,
+      encoding: 'utf8',
       stdio,
       timeout: 240_000,
     });
+  const expectBuildFailure = (target, diagnostic) => {
+    assert.throws(
+      () => bazel(['build', target], 'pipe'),
+      (error) =>
+        error.status !== 0 &&
+        diagnostic.test(`${error.stdout}\n${error.stderr}`),
+    );
+  };
   bazel([
     'build',
     '//:telemetry_contract',
     '//packages/app:app',
     '//packages/app:app_types',
     '//packages/app:app_typecheck',
+    '//packages/runtime:bundles',
   ]);
   assert.deepEqual(
     JSON.parse(
@@ -97,6 +136,26 @@ try {
     ).references,
     [{ path: '../reference' }],
   );
+
+  const runtime = join(root, 'bazel-bin/packages/runtime');
+  const publicTokens = new Set();
+  for (const backend of ['rollup', 'rolldown', 'esbuild']) {
+    const file = join(runtime, `${backend}.bundle.mjs`);
+    const code = await readFile(file, 'utf8');
+    assert.doesNotMatch(
+      code,
+      /privateRuntimeField|runtimeWireField|~keywords|bazel-fixture-seed/,
+      backend,
+    );
+    assert.match(code, /explicitRuntimeField/, backend);
+    const result = await import(pathToFileURL(file).href);
+    assert.deepEqual(result.values, [17, 23, 29], backend);
+    assert.match(result.localToken, /^[A-Za-z][A-Za-z0-9]*$/, backend);
+    assert.match(result.wireToken, /^[A-Za-z][A-Za-z0-9]{6}$/, backend);
+    publicTokens.add(result.wireToken);
+  }
+  assert.equal(publicTokens.size, 1);
+
   bazel(['test', '--build_tests_only', '//packages/app:app_typecheck_test']);
 
   const before = await stat(typesPath, { bigint: true });
@@ -125,13 +184,15 @@ try {
   );
 
   for (const target of ['bad', 'bad_types']) {
-    assert.throws(
-      () => bazel(['build', `//packages/bad:${target}`], 'pipe'),
-      (error) =>
-        error.status !== 0 &&
-        /producer placeholder/.test(error.stderr.toString()),
-    );
+    expectBuildFailure(`//packages/bad:${target}`, /producer placeholder/);
   }
+
+  const runtimeSource = join(root, 'packages/runtime/app.mts');
+  await writeFile(
+    runtimeSource,
+    `${await readFile(runtimeSource, 'utf8')}\nconst invalid: string = 42;\n`,
+  );
+  expectBuildFailure('//packages/runtime:bundles', /error TS2322:/);
 } finally {
   if (started) {
     // Bazel owns read-only directories in the output tree.
