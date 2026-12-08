@@ -5,10 +5,10 @@ Use `keyword_ts_library` wherever you would use a `ts_project` that consumes the
 ```starlark
 load("@unplugin_keywords//bazel:defs.bzl", "keyword_ts_library")
 
-def ts_library(**kwargs):
+def ts_library(tsconfig = "//config:tsconfig", **kwargs):
     keyword_ts_library(
         tool = "//tools:keywords",
-        tsconfig = "//config:tsconfig",
+        tsconfig = tsconfig,
         **kwargs
     )
 ```

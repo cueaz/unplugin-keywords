@@ -16,6 +16,7 @@ const record = (value: unknown): value is Record<string, unknown> =>
 interface DiscoveryBudget {
   bytes: number;
 }
+
 const metadata = async (
   file: string,
   budget: DiscoveryBudget,
@@ -41,6 +42,7 @@ const metadata = async (
     });
   }
 };
+
 const dependencyRoot = async (
   name: string,
   start: string,
@@ -66,6 +68,7 @@ const dependencyRoot = async (
     dir = parent;
   }
 };
+
 export interface KeywordifiedDependency {
   readonly root: string;
   readonly names: readonly string[];

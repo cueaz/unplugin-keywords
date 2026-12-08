@@ -3,6 +3,7 @@
  * Copyright 2026-present cueaz
  * SPDX-License-Identifier: MIT
  */
+
 export const diagnosticDefinitions = Object.freeze({
   INVALID_OPTIONS: 'input',
   INVALID_KEYWORD: 'input',
@@ -16,12 +17,15 @@ export const diagnosticDefinitions = Object.freeze({
   INPUT_LIMIT: 'resource',
   IO_ERROR: 'io',
 } as const);
+
 export type DiagnosticCode = keyof typeof diagnosticDefinitions;
+
 export interface SourceLocation {
   readonly file: string;
   readonly line?: number;
   readonly column?: number;
 }
+
 export class KeywordError extends Error {
   readonly category: (typeof diagnosticDefinitions)[DiagnosticCode];
   readonly location: SourceLocation | undefined;
@@ -51,6 +55,7 @@ export class KeywordError extends Error {
     this.frame = frame;
   }
 }
+
 export const sourceError = (cause: unknown, file: string): KeywordError => {
   if (cause instanceof KeywordError)
     return new KeywordError(cause.code, cause.detail, {

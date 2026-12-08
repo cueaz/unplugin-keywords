@@ -3,6 +3,7 @@
  * Copyright 2026-present cueaz
  * SPDX-License-Identifier: MIT
  */
+
 import { constants } from 'node:fs';
 import {
   lstat,
@@ -17,11 +18,13 @@ import {
 import { dirname, join } from 'node:path';
 import { KeywordError } from './diagnostics.js';
 import { limits } from './model.js';
+
 export const isMissing = (error: unknown): boolean =>
   (error instanceof KeywordError
     ? (error.cause as NodeJS.ErrnoException)
     : (error as NodeJS.ErrnoException)
   )?.code === 'ENOENT';
+
 export const readText = async (
   file: string,
   limit = limits.sourceBytes,
@@ -76,6 +79,7 @@ export const readText = async (
     });
   }
 };
+
 /** A stable file path and atomic replacement let the language service observe complete declarations. */
 export const writeText = async (file: string, text: string): Promise<void> => {
   if (Buffer.byteLength(text) > limits.sourceSetBytes)

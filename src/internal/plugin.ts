@@ -94,6 +94,7 @@ type Scope = {
       })
     | undefined;
 };
+
 const buildScope = (context: Scope): object | undefined => {
   const native = context.getNativeBuildContext?.();
   return (
