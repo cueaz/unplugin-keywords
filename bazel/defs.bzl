@@ -243,16 +243,3 @@ def keyword_ts_project(
                 visibility = visibility,
                 tags = tags,
             )
-
-def keyword_ts_library(name, srcs, tsconfig, tool, deps = [], declaration = True, transpiler = "tsc", **kwargs):
-    """Compatibility entry point for keyword_ts_project."""
-    keyword_ts_project(
-        name = name,
-        srcs = srcs,
-        tsconfig = tsconfig,
-        tool = tool,
-        deps = deps,
-        declaration = declaration,
-        transpiler = transpiler,
-        **kwargs
-    )
