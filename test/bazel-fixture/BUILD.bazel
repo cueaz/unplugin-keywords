@@ -1,7 +1,7 @@
 load("@aspect_rules_js//js:defs.bzl", "js_binary")
 load("@aspect_tools_telemetry_report//:defs.bzl", "TELEMETRY")
 load("@npm//:defs.bzl", "npm_link_all_packages")
-load("@unplugin_keywords//bazel:npm.bzl", "npm_link_keywords")
+load("@unplugin_keywords//bazel:npm.bzl", "npm_link_unplugin_keywords")
 
 npm_link_all_packages(name = "node_modules")
 
@@ -12,7 +12,7 @@ genrule(
     cmd = "cp $(SRCS) $@" if TELEMETRY == 0 else "exit 1",
 )
 
-npm_link_keywords()
+npm_link_unplugin_keywords()
 
 js_binary(
     name = "bundle_tool",

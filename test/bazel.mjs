@@ -117,6 +117,15 @@ try {
     '//packages/app:app_typecheck',
     '//packages/runtime:bundles',
   ]);
+  const adapterDeps = bazel(
+    ['cquery', 'deps(@unplugin_keywords//:adapters)', '--output=label'],
+    'pipe',
+  );
+  assert.match(adapterDeps, /:node_modules\/unplugin\s/);
+  assert.doesNotMatch(
+    adapterDeps,
+    /:node_modules\/(?:\.aspect_rules_js\/)?(?:esbuild|rolldown|rollup|vite)(?:@|\s)/,
+  );
   assert.deepEqual(
     JSON.parse(
       await readFile(
