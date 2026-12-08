@@ -1,2 +1,4 @@
 import type { Core } from '@fixture/core';
-export type Sibling = Readonly<Core>;
+import type { Data } from '@fixture/reference';
+
+export type Sibling = Readonly<Core & Data>;

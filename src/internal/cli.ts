@@ -229,10 +229,15 @@ const readManifest = async (file: string): Promise<KeywordSet> => {
   return result;
 };
 
-interface CompilerPaths {
+interface BazelCompilerConfig {
   baseUrl?: string;
   pathsBasePath?: string;
   paths?: Record<string, string[]>;
+  projectReferences?: readonly {
+    path: string;
+    circular?: boolean;
+    prepend?: boolean;
+  }[];
 }
 
 const relativePath = (from: string, to: string): string => {
@@ -245,11 +250,11 @@ const writeBazelConfig = async (
   base: string,
   metadata: string,
   declaration: boolean,
-  readCompilerPaths: (file: string) => CompilerPaths,
+  readCompilerConfig: (file: string) => BazelCompilerConfig,
 ): Promise<void> => {
   const outputRoot = path.dirname(path.resolve(output));
   const baseFile = path.resolve(base);
-  const options = readCompilerPaths(baseFile);
+  const options = readCompilerConfig(baseFile);
   // An explicit baseUrl remains inherited. Otherwise adding paths to this
   // config changes the base to the generated file, so relocate old aliases.
   const destination = options.baseUrl ?? outputRoot;
@@ -281,13 +286,20 @@ const writeBazelConfig = async (
     `${JSON.stringify({
       extends: relativePath(outputRoot, baseFile),
       compilerOptions: { declaration, paths: Object.fromEntries(paths) },
+      references: options.projectReferences?.map(
+        ({ path: reference, circular, prepend }) => ({
+          path: relativePath(outputRoot, reference),
+          circular,
+          prepend,
+        }),
+      ),
     })}\n`,
   );
 };
 
 export const runCli = async (
   input: readonly string[],
-  readCompilerPaths?: (file: string) => CompilerPaths,
+  readCompilerConfig?: (file: string) => BazelCompilerConfig,
 ): Promise<void> => {
   let args = [...input];
   if (args.length === 1 && args[0]?.startsWith('@')) {
@@ -312,14 +324,14 @@ export const runCli = async (
     separator === '--' &&
     files.length === 3 &&
     (files[2] === 'true' || files[2] === 'false') &&
-    readCompilerPaths
+    readCompilerConfig
   ) {
     await writeBazelConfig(
       output,
       files[0]!,
       files[1]!,
       files[2] === 'true',
-      readCompilerPaths,
+      readCompilerConfig,
     );
   } else if (command === '--bazel-extract' && output && separator === '--') {
     const sets = await extractFiles(files);

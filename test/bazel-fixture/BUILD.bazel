@@ -1,7 +1,15 @@
 load("@aspect_rules_js//js:defs.bzl", "js_binary")
+load("@aspect_tools_telemetry_report//:defs.bzl", "TELEMETRY")
 load("@npm//:defs.bzl", "npm_link_all_packages")
 
 npm_link_all_packages(name = "node_modules")
+
+genrule(
+    name = "telemetry_contract",
+    srcs = ["@aspect_tools_telemetry_report//:report.json"],
+    outs = ["aspect_telemetry_report.json"],
+    cmd = "cp $(SRCS) $@" if TELEMETRY == 0 else "exit 1",
+)
 
 js_binary(
     name = "tool",

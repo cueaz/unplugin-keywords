@@ -1,0 +1,10 @@
+{
+  "compilerOptions": {
+    "composite": true,
+    "declaration": true,
+    "module": "NodeNext",
+    "strict": true,
+    "types": []
+  },
+  "files": ["index.ts"]
+}

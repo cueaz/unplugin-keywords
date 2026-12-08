@@ -6,7 +6,7 @@
 
 import { runCli } from '../dist/api.js';
 
-/** Use the workspace's TypeScript JavaScript API to resolve existing aliases. */
+/** Use the workspace's TypeScript JavaScript API to resolve the base config. */
 export const runBazel = (ts, argv) =>
   runCli(argv, (file) => {
     const diagnostics = [];
@@ -32,5 +32,5 @@ export const runBazel = (ts, argv) =>
         }),
       );
     }
-    return config.options;
+    return { ...config.options, projectReferences: config.projectReferences };
   });

@@ -5,12 +5,30 @@ load("@aspect_rules_js//js:providers.bzl", "JsInfo", "js_info")
 load("@aspect_rules_ts//ts:defs.bzl", "TsConfigInfo", "ts_config", "ts_project")
 
 _KeywordPublicInfo = provider(
-    doc = "Keyword references discovered in emitted public declarations.",
-    fields = {"manifests": "Public declaration manifests from this target and its dependencies."},
+    doc = "The public keyword interface of a keyword-aware project.",
+    fields = {"manifest": "Keywords referenced by the project's emitted declarations."},
+)
+_KeywordDependenciesInfo = provider(
+    doc = "Public keyword interfaces reachable through deps.",
+    fields = {"manifests": "A depset of public keyword manifests."},
 )
 
 def _dependency_manifests(deps):
-    return [dep[_KeywordPublicInfo].manifests for dep in deps if _KeywordPublicInfo in dep]
+    return [dep[_KeywordDependenciesInfo].manifests for dep in deps if _KeywordDependenciesInfo in dep]
+
+def _keyword_dependencies_impl(target, ctx):
+    # Plain rules can forward manifests through deps without running an action.
+    deps = getattr(ctx.rule.attr, "deps", []) if ctx.rule else []
+    manifests = depset(
+        [target[_KeywordPublicInfo].manifest] if _KeywordPublicInfo in target else [],
+        transitive = _dependency_manifests(deps) if type(deps) == "list" else [],
+    )
+    return [_KeywordDependenciesInfo(manifests = manifests)]
+
+_keyword_dependencies = aspect(
+    implementation = _keyword_dependencies_impl,
+    attr_aspects = ["deps"],
+)
 
 def _run(ctx, command, output, files, outputs, mnemonic, extra_inputs = depset(), values = []):
     args = ctx.actions.args()
@@ -56,11 +74,12 @@ def _context_impl(ctx):
         ctx,
         "--bazel-config",
         config,
-        [ctx.file.base, metadata],
+        [ctx.file.base],
         [config],
         "KeywordConfig",
         base_inputs,
-        ["true" if ctx.attr.declaration else "false"],
+        # The config references this path. Only tsc needs the generated files as inputs.
+        [metadata.path, "true" if ctx.attr.declaration else "false"],
     )
     return [
         DefaultInfo(files = depset([config])),
@@ -73,7 +92,7 @@ _context = rule(
     implementation = _context_impl,
     attrs = {
         "srcs": attr.label_list(allow_files = True),
-        "deps": attr.label_list(),
+        "deps": attr.label_list(aspects = [_keyword_dependencies]),
         "base": attr.label(allow_single_file = [".json"], providers = [TsConfigInfo], mandatory = True),
         "declaration": attr.bool(mandatory = True),
         "tool": _tool_attr,
@@ -87,17 +106,22 @@ def _library_impl(ctx):
         for f in library[JsInfo].types.to_list()
         if f.basename.endswith(".d.ts") or f.basename.endswith(".d.mts") or f.basename.endswith(".d.cts")
     ]
-    manifest = ctx.actions.declare_file(ctx.label.name + ".keyword-public.json")
-    _run(ctx, "--bazel-extract", manifest, declared_types, [manifest], "KeywordPublic")
-    groups = {key: getattr(library[OutputGroupInfo], key) for key in dir(library[OutputGroupInfo])}
-    groups["_validation"] = depset([manifest], transitive = [groups.get("_validation", depset())])
-    return [
+    providers = [
         library[DefaultInfo],
         library[JsInfo],
         library[TsConfigInfo],
-        OutputGroupInfo(**groups),
-        _KeywordPublicInfo(manifests = depset([manifest], transitive = _dependency_manifests(ctx.attr.deps))),
+        library[InstrumentedFilesInfo],
     ]
+    if not declared_types:
+        return providers + [library[OutputGroupInfo]]
+
+    manifest = ctx.actions.declare_file(ctx.label.name + ".keyword-public.json")
+    _run(ctx, "--bazel-extract", manifest, declared_types, [manifest], "KeywordPublic")
+
+    # Validate emitted declarations even when the producer is built on its own.
+    groups = {key: getattr(library[OutputGroupInfo], key) for key in dir(library[OutputGroupInfo])}
+    groups["_validation"] = depset([manifest], transitive = [groups.get("_validation", depset())])
+    return providers + [OutputGroupInfo(**groups), _KeywordPublicInfo(manifest = manifest)]
 
 _library = rule(
     implementation = _library_impl,
@@ -108,17 +132,35 @@ _library = rule(
     },
 )
 
-def keyword_ts_library(name, srcs, tsconfig, tool, deps = [], declaration = True, transpiler = "tsc", **kwargs):
-    """Build a TypeScript library with generated keyword declarations.
+def keyword_ts_project(
+        name,
+        srcs,
+        tool,
+        tsconfig = "tsconfig.json",
+        deps = [],
+        declaration = True,
+        transpiler = "tsc",
+        no_emit = False,
+        emit_declaration_only = False,
+        declaration_transpiler = None,
+        isolated_typecheck = False,
+        extends = None,
+        **kwargs):
+    """Build a rules_ts project with keyword declarations and public type validation.
 
     Args:
         name: Name of the public library target.
         srcs: Labels of the inputs to the TypeScript project and keyword extractor.
-        tsconfig: Label of the base tsconfig.json or a rules_ts ts_config target.
         tool: Label of the js_binary that runs the keyword actions.
+        tsconfig: Label of a tsconfig file or rules_ts ts_config target. Defaults to the package tsconfig.json.
         deps: TypeScript dependencies of this target.
         declaration: Whether to emit TypeScript declarations.
         transpiler: The transpiler passed to ts_project.
+        no_emit: The no_emit attribute passed to ts_project.
+        emit_declaration_only: The emit_declaration_only attribute passed to ts_project.
+        declaration_transpiler: The declaration_transpiler passed to ts_project.
+        isolated_typecheck: The isolated_typecheck attribute passed to ts_project.
+        extends: Optional label for the config extended by the base config.
         **kwargs: Additional ts_project attributes such as visibility or tags.
     """
     common = {
@@ -133,7 +175,7 @@ def keyword_ts_library(name, srcs, tsconfig, tool, deps = [], declaration = True
     ts_config(
         name = name + "_keyword_base",
         src = tsconfig,
-        deps = [tsconfig],
+        deps = [tsconfig] + ([extends] if extends != None else []),
         visibility = ["//visibility:private"],
         **common
     )
@@ -154,6 +196,10 @@ def keyword_ts_library(name, srcs, tsconfig, tool, deps = [], declaration = True
         tsconfig = ":" + name + "_keyword_config",
         declaration = declaration,
         transpiler = transpiler,
+        no_emit = no_emit,
+        emit_declaration_only = emit_declaration_only,
+        declaration_transpiler = declaration_transpiler,
+        isolated_typecheck = isolated_typecheck,
         visibility = ["//visibility:private"],
         **kwargs
     )
@@ -164,4 +210,49 @@ def keyword_ts_library(name, srcs, tsconfig, tool, deps = [], declaration = True
         tool = tool,
         visibility = visibility,
         **common
+    )
+
+    if not no_emit:
+        native.filegroup(
+            name = name + "_types",
+            srcs = [":" + name],
+            output_group = "types",
+            visibility = visibility,
+            **common
+        )
+
+    # Use the same conditions as rules_ts for its separate typecheck targets.
+    tsc_emits_js = not no_emit and not emit_declaration_only and (not transpiler or transpiler == "tsc")
+    tsc_emits_types = not no_emit and (declaration or emit_declaration_only) and not declaration_transpiler
+    if not tsc_emits_js or not tsc_emits_types or isolated_typecheck:
+        for group in ("typecheck", "transitive_typecheck"):
+            tags = common.get("tags", []) + (["manual"] if group == "transitive_typecheck" else [])
+            target_name = name + "_" + group
+            native.filegroup(
+                name = target_name,
+                srcs = [":" + name],
+                output_group = group,
+                visibility = visibility,
+                testonly = common.get("testonly"),
+                target_compatible_with = common.get("target_compatible_with"),
+                tags = tags,
+            )
+            native.test_suite(
+                name = target_name + "_test",
+                tests = [":" + name + "_ts_" + group + "_test"],
+                visibility = visibility,
+                tags = tags,
+            )
+
+def keyword_ts_library(name, srcs, tsconfig, tool, deps = [], declaration = True, transpiler = "tsc", **kwargs):
+    """Compatibility entry point for keyword_ts_project."""
+    keyword_ts_project(
+        name = name,
+        srcs = srcs,
+        tsconfig = tsconfig,
+        tool = tool,
+        deps = deps,
+        declaration = declaration,
+        transpiler = transpiler,
+        **kwargs
     )
