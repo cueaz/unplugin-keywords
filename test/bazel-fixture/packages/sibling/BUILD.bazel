@@ -1,6 +1,6 @@
-load("@unplugin_keywords//bazel:defs.bzl", "keyword_ts_library")
+load("@unplugin_keywords//bazel:defs.bzl", "keyword_ts_project")
 
-keyword_ts_library(
+keyword_ts_project(
     name = "sibling",
     srcs = ["index.ts"],
     composite = True,

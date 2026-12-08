@@ -28,7 +28,7 @@ List each target's own sources in `srcs` and declare dependencies through `deps`
 
 Use Bazel `deps` for dependencies between keyword-aware projects. TypeScript project references to ordinary composite targets are preserved. A TypeScript reference resolves declarations with the referenced project's own compiler options, so a referenced config must provide its own module resolution.
 
-Use `bazel build :ui_types` to build the validated declarations. The wrapper also exposes the separate `_typecheck` outputs and tests when `rules_ts` generates them. Existing `keyword_ts_library` calls continue to work.
+Use `bazel build :ui_types` to build the validated declarations. The wrapper also exposes the separate `_typecheck` outputs and tests when `rules_ts` generates them.
 
 Create `//tools:keywords` as a `rules_js` `js_binary` with the linked `unplugin-keywords` package and a `typescript6` npm alias for `typescript@6` in its `data`. The configuration reader uses the classic TypeScript JavaScript API. The `ts_project` compiler is selected separately by `rules_ts`.
 
