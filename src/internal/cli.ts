@@ -8,15 +8,20 @@ import { opendir } from 'node:fs/promises';
 import * as path from 'node:path';
 import ignore, { type Ignore } from 'ignore';
 import { getKeywordifiedPackages } from './discovery.js';
-import { DECLARATION, EXTENSIONS, extractFiles } from './extract-files.js';
+import {
+  DECLARATION,
+  EXTENSIONS,
+  extractFiles,
+  readKeywordSource,
+} from './extract-files.js';
 import { forEachInput, isMissing, readText } from './io.js';
 import {
   KeywordInventory,
   type KeywordSet,
   limits,
+  mergeKeywords,
   namespaces,
 } from './model.js';
-import { extractSourceKeywords } from './transform.js';
 import { writeDeclarations } from './typegen.js';
 
 const getIgnorer = async (dir: string): Promise<Ignore> => {
@@ -31,9 +36,12 @@ const getIgnorer = async (dir: string): Promise<Ignore> => {
   return ig;
 };
 
-async function* sourceFiles(roots: Iterable<string>): AsyncGenerator<string> {
+async function* sourceFiles(
+  roots: Iterable<string>,
+  project: string,
+): AsyncGenerator<string> {
   for (const root of roots) {
-    const ignore = await getIgnorer(root);
+    const ignores = root === project ? await getIgnorer(root) : undefined;
     const directories = [root];
     while (directories.length) {
       const dir = directories.pop()!;
@@ -43,11 +51,11 @@ async function* sourceFiles(roots: Iterable<string>): AsyncGenerator<string> {
           const file = path.join(dir, entry.name);
           const relative = path.relative(root, file).split(path.sep).join('/');
           if (entry.isDirectory()) {
-            if (!ignore.ignores(`${relative}/`)) directories.push(file);
+            if (!ignores?.ignores(`${relative}/`)) directories.push(file);
           } else if (
             entry.isFile() &&
             EXTENSIONS.test(entry.name) &&
-            !ignore.ignores(relative)
+            !ignores?.ignores(relative)
           ) {
             yield file;
           }
@@ -73,26 +81,24 @@ const collectKeywordsFromRoot = async (
   const keywordifiedDirs = await getKeywordifiedPackages(root);
   let scanned = 0;
   let processed = 0;
-  await forEachInput(sourceFiles([root, ...keywordifiedDirs]), async (file) => {
-    scanned++;
-    let code: string;
-    try {
-      code = await readText(file);
-    } catch (error) {
-      if (!isMissing(error)) throw error;
-      return;
-    }
-    const keywords = await extractSourceKeywords(
-      code,
-      file,
-      DECLARATION.test(file),
-    );
-    if (namespaces.every((ns) => !keywords[ns].size)) {
-      return;
-    }
-    inventory.merge(keywords);
-    processed++;
-  });
+  await forEachInput(
+    sourceFiles([root, ...keywordifiedDirs], root),
+    async (file) => {
+      scanned++;
+      let keywords: KeywordSet;
+      try {
+        keywords = await readKeywordSource(file);
+      } catch (error) {
+        if (!isMissing(error)) throw error;
+        return;
+      }
+      if (namespaces.every((ns) => !keywords[ns].size)) {
+        return;
+      }
+      inventory.merge(keywords);
+      processed++;
+    },
+  );
 
   const collectedKeywords = inventory.keywords;
   const elapsed = performance.now() - start;
@@ -121,18 +127,14 @@ export const createRunner = (options?: Partial<RunnerOptions>) => {
     silent = false,
     outDir = path.join('node_modules', '~keywords'),
   } = options ?? {};
+  const collect = () => collectKeywordsFromRoot(root, silent);
+  const save = (keywords: KeywordSet) =>
+    writeDeclarations(path.resolve(root, outDir), keywords);
   return {
-    async collect(): Promise<KeywordSet> {
-      return collectKeywordsFromRoot(root, silent);
-    },
-
-    async save(keywords: KeywordSet): Promise<void> {
-      await writeDeclarations(path.resolve(root, outDir), keywords);
-    },
-
+    collect,
+    save: async (keywords: KeywordSet) => save(mergeKeywords([keywords])),
     async run(): Promise<void> {
-      const keywords = await this.collect();
-      await this.save(keywords);
+      await save(await collect());
     },
   };
 };
@@ -158,7 +160,7 @@ export const runCli = async (input: readonly string[]): Promise<void> => {
     await forEachInput(files, async (file) => {
       if (!DECLARATION.test(file))
         throw new Error(`Expected a declaration file: ${file}`);
-      await extractSourceKeywords(await readText(file), file, true);
+      await readKeywordSource(file);
     });
   } else {
     throw new Error('Usage: keywords [--check DECLARATION ...]');

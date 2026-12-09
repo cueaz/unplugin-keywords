@@ -137,7 +137,7 @@ interface NativeLegacyModule {
 interface NativePublicModule {
   API: new (options: {
     fs: ConfigFileSystem & {
-      stat(path: string): symbol | undefined;
+      stat: symbol;
       writeFile: symbol;
       removeFile: symbol;
     };
@@ -216,15 +216,12 @@ const readNativeConfig = async (
   if (typeof exports?.['./sync'] === 'string') {
     const { API } = await importEntry<NativePublicModule>('./sync');
     const { serverFS } = await importEntry<{
-      serverFS: { useOS: symbol; error: symbol };
+      serverFS: { fakeStat: symbol; error: symbol };
     }>('./fs');
     const api = new API({
       fs: {
         ...fs,
-        stat: (path) =>
-          fs.fileExists(path) || fs.directoryExists(path)
-            ? serverFS.useOS
-            : undefined,
+        stat: serverFS.fakeStat,
         writeFile: serverFS.error,
         removeFile: serverFS.error,
       },

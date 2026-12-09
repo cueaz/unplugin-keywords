@@ -258,7 +258,7 @@ def keyword_ts_project(
         **common
     )
 
-    if not no_emit:
+    if native.existing_rule(name + "_ts_types") != None:
         native.filegroup(
             name = name + "_types",
             srcs = [":" + name],
@@ -267,11 +267,11 @@ def keyword_ts_project(
             **common
         )
 
-    # Use the same conditions as rules_ts for its separate typecheck targets.
-    tsc_emits_js = not no_emit and not emit_declaration_only and (not transpiler or transpiler == "tsc")
-    tsc_emits_types = not no_emit and (declaration or emit_declaration_only) and not declaration_transpiler
-    if not tsc_emits_js or not tsc_emits_types or isolated_typecheck:
-        for group in ("typecheck", "transitive_typecheck"):
+    # Forward the helpers rules_ts actually creates. The public filegroups use
+    # our validated target so they retain the producer's validation actions.
+    for group in ("typecheck", "transitive_typecheck"):
+        upstream = name + "_ts_" + group
+        if native.existing_rule(upstream) != None:
             tags = common.get("tags", []) + (["manual"] if group == "transitive_typecheck" else [])
             target_name = name + "_" + group
             native.filegroup(
@@ -285,7 +285,7 @@ def keyword_ts_project(
             )
             native.test_suite(
                 name = target_name + "_test",
-                tests = [":" + name + "_ts_" + group + "_test"],
+                tests = [":" + upstream + "_test"],
                 visibility = visibility,
                 tags = tags,
             )

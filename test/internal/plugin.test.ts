@@ -17,12 +17,14 @@ import {
 import { SourceMap } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { rolldown } from 'rolldown';
 import { type RollupBuild, rollup } from 'rollup';
 import { createServer, build as viteBuild } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import adapters from '../../src/index.js';
 import { DeclarationInventory } from '../../src/internal/declaration-inventory.js';
 import { emptyKeywords, limits } from '../../src/internal/model.js';
+import rolldownKeywords from '../../src/rolldown.js';
 import keywords, { type Options } from '../../src/rollup.js';
 import viteKeywords from '../../src/vite.js';
 
@@ -55,6 +57,92 @@ it('exports only the supported host adapters and the raw factory', () => {
     'vite',
     'webpack',
   ]);
+});
+
+it('rejects invalid runtime options at the common plugin boundary', () => {
+  expect(() => Reflect.apply(adapters.rollup, undefined, [])).toThrow(
+    '[INVALID_OPTIONS]',
+  );
+  expect(() =>
+    adapters.rollup({ isDev: false, secret: 'seed', exportMap: '' }),
+  ).toThrow('[INVALID_OPTIONS]');
+  expect(() =>
+    adapters.raw(
+      { isDev: false, secret: 'seed', exportMap: '\0' },
+      { framework: 'rollup' },
+    ),
+  ).toThrow('[INVALID_OPTIONS]');
+});
+
+it('keeps maps owned by each graph when one Rolldown registration is reused', async () => {
+  const root = await project();
+  const map = join(root, 'keywords.json');
+  const plugin = rolldownKeywords({
+    isDev: false,
+    secret: 'shared',
+    exportMap: map,
+  });
+  const build = async (name: string) => {
+    const input = join(root, `${name}.js`);
+    await writeFile(input, `export { ${name} as value } from '~keywords';`);
+    return rolldown({ input, plugins: [Promise.resolve([false, plugin])] });
+  };
+  const first = await build('firstField');
+  const second = await build('secondField');
+  try {
+    await second.generate({ format: 'es' });
+    expect(JSON.parse(await readFile(map, 'utf8')).local).toHaveProperty(
+      'secondField',
+    );
+    await first.generate({ format: 'es' });
+    expect(Object.keys(JSON.parse(await readFile(map, 'utf8')).local)).toEqual([
+      'firstField',
+    ]);
+  } finally {
+    await Promise.all([first.close(), second.close()]);
+  }
+});
+
+it('isolates declarations and maps across Vite projects sharing one registration', async () => {
+  const plugin = viteKeywords({
+    isDev: false,
+    secret: 'shared',
+    exportMap: true,
+  });
+  const projects = await Promise.all(
+    ['northField', 'southField'].map(async (key) => {
+      const root = await project();
+      const entry = join(root, 'index.js');
+      await writeFile(entry, `export { ${key} as value } from '~keywords';`);
+      return { root, entry, key };
+    }),
+  );
+  await Promise.all(
+    projects.map(({ root, entry }) =>
+      viteBuild({
+        root,
+        configFile: false,
+        logLevel: 'silent',
+        build: { lib: { entry, formats: ['es'] }, write: false },
+        plugins: [plugin],
+      }),
+    ),
+  );
+  for (const { root, key } of projects) {
+    expect(
+      Object.keys(
+        JSON.parse(await readFile(join(root, 'keywords.json'), 'utf8')).local,
+      ),
+    ).toEqual([key]);
+    const declarations = await readFile(
+      join(root, 'node_modules/~keywords/index.d.ts'),
+      'utf8',
+    );
+    expect(declarations).toContain(key);
+    expect(declarations).not.toContain(
+      key === 'northField' ? 'southField' : 'northField',
+    );
+  }
 });
 
 it('reports an over-limit declaration refresh through the dev logger', async () => {

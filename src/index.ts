@@ -11,15 +11,18 @@ import { PLUGIN_NAME } from './internal/constants.js';
 import type { Options } from './internal/options.js';
 import { unpluginFactory } from './internal/plugin.js';
 import type { ApplyPlugin, KeywordPlugins } from './internal/registration.js';
+import rolldown from './rolldown.js';
+import rollup from './rollup.js';
 import rspack from './rspack.js';
+import vite from './vite.js';
 import webpack from './webpack.js';
 
 const adapters = createUnplugin<Options, false>(unpluginFactory);
 const keywords: KeywordPlugins = {
   esbuild,
-  rollup: adapters.rollup,
-  vite: adapters.vite,
-  rolldown: adapters.rolldown,
+  rollup,
+  vite,
+  rolldown,
   webpack,
   rspack,
   rsbuild: (options) => ({

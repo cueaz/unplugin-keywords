@@ -94,10 +94,10 @@ Configure your bundler. The Vite adapter excludes keyword modules and keywordifi
 import { defineConfig } from 'vite';
 import keywords from 'unplugin-keywords/vite';
 
-export default defineConfig(({ mode }) => ({
+export default defineConfig(({ command }) => ({
   plugins: [
     keywords({
-      isDev: mode !== 'production',
+      isDev: command === 'serve',
       secret: 'my-secret-key',
     }),
   ],

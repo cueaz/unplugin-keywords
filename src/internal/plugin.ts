@@ -23,7 +23,7 @@ import {
   keywordRoute,
   parseKeywordBinding,
 } from './modules.js';
-import type { Options } from './options.js';
+import { type Options, validateOptions } from './options.js';
 import {
   extractSourceKeywords,
   keywordCandidate,
@@ -136,12 +136,22 @@ type Scope = {
     | undefined;
 };
 
-export const unpluginFactory: UnpluginFactory<Options, false> = (
-  { isDev, secret, exportMap = false },
-  meta,
-) => {
-  let root = process.cwd();
-  let serve = false;
+interface KeywordProject {
+  root: string;
+  serve?: boolean;
+  inventory?: DeclarationInventory;
+  onError?: (error: unknown) => void;
+}
+
+export const createKeywordPlugin = (
+  options: Options,
+  meta: Parameters<UnpluginFactory<Options, false>>[1],
+  project: KeywordProject = { root: process.cwd() },
+): ReturnType<UnpluginFactory<Options, false>> => {
+  validateOptions(options);
+  const { isDev, secret, exportMap = false } = options;
+  let root = project.root;
+  let serve = project.serve ?? false;
   const esbuildSources =
     meta.framework === 'esbuild' ? new Set<string>() : undefined;
   const virtualKeywords = new VirtualKeywords(esbuildSources ? '' : '\0');
@@ -198,12 +208,16 @@ export const unpluginFactory: UnpluginFactory<Options, false> = (
     }
     return current;
   };
-  const inventory = new DeclarationInventory(() =>
-    join(root, 'node_modules', VIRTUAL_MODULE_ID),
-  );
-  let onError = (error: unknown): void => {
-    console.warn(error);
-  };
+  const inventory =
+    project.inventory ??
+    new DeclarationInventory(() =>
+      join(root, 'node_modules', VIRTUAL_MODULE_ID),
+    );
+  let onError =
+    project.onError ??
+    ((error: unknown): void => {
+      console.warn(error);
+    });
   const flushDeclarations = async (
     error?: unknown,
     ids?: Iterable<string>,
@@ -595,3 +609,6 @@ export const unpluginFactory: UnpluginFactory<Options, false> = (
     },
   };
 };
+
+export const unpluginFactory: UnpluginFactory<Options, false> =
+  createKeywordPlugin;

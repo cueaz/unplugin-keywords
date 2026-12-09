@@ -131,7 +131,11 @@ const assertRead = (path: NodePath, file: string): void => {
   }
 };
 
-const analyze = (program: NodePath<t.Program>, file: string) => {
+const analyze = (
+  program: NodePath<t.Program>,
+  file: string,
+  published = false,
+) => {
   const inventory = new KeywordInventory(),
     bindings = new Map<Binding, Imported>(),
     occurrences: Occurrence[] = [],
@@ -346,7 +350,28 @@ const analyze = (program: NodePath<t.Program>, file: string) => {
           'Keyword namespaces cannot escape static accesses.',
         );
     }
+  const validateLiteral = (
+    path: NodePath,
+    value: string | null | undefined,
+  ): void => {
+    if (value?.includes(producerMarker)) {
+      fail(
+        path,
+        file,
+        'UNSAFE_DECLARATION',
+        'A producer placeholder was flattened into a published literal. Use an explicit type annotation that preserves the keyword reference.',
+      );
+    }
+  };
   program.traverse({
+    ...(published && {
+      StringLiteral(path: NodePath<t.StringLiteral>) {
+        validateLiteral(path, path.node.value);
+      },
+      TemplateElement(path: NodePath<t.TemplateElement>) {
+        validateLiteral(path, path.node.value.cooked);
+      },
+    }),
     TSExternalModuleReference(path) {
       if (isKeywordModule(path.node.expression.value))
         fail(
@@ -438,15 +463,15 @@ const analyze = (program: NodePath<t.Program>, file: string) => {
         );
     },
     CallExpression(path) {
+      if (
+        !t.isIdentifier(path.node.callee, { name: 'require' }) ||
+        path.scope.getBinding('require')
+      )
+        return;
       const argument = path.node.arguments[0];
       const source =
         argument && t.isNode(argument) ? staticString(argument) : undefined;
-      if (
-        t.isIdentifier(path.node.callee, { name: 'require' }) &&
-        !path.scope.getBinding('require') &&
-        source !== undefined &&
-        isKeywordModule(source)
-      )
+      if (source !== undefined && isKeywordModule(source))
         fail(
           path,
           file,
@@ -523,6 +548,88 @@ const preserveDevelopmentBindings = ({
   }
 };
 
+const lowerKeywordBindings = (
+  program: NodePath<t.Program>,
+  current: ReturnType<typeof analyze>,
+  routeFor = keywordRoute,
+): void => {
+  const identifiers = new Map<string, t.Identifier>(),
+    declarations: t.ImportDeclaration[] = [];
+  const identifier = (ns: Namespace, key: string): t.Identifier => {
+    const route = routeFor(ns, key);
+    let value = identifiers.get(route);
+    if (!value) {
+      value = program.scope.generateUidIdentifier('v');
+      identifiers.set(route, value);
+      declarations.push(
+        t.importDeclaration(
+          [t.importDefaultSpecifier(value)],
+          t.stringLiteral(route),
+        ),
+      );
+    }
+    return t.cloneNode(value);
+  };
+  for (const occurrence of current.occurrences) {
+    const value = identifier(occurrence.imported.namespace, occurrence.key);
+    const replacement =
+      occurrence.kind === 'jsx'
+        ? t.jsxIdentifier(value.name)
+        : occurrence.kind === 'query'
+          ? t.tsTypeQuery(value)
+          : value;
+    occurrence.path.replaceWith(atSource(replacement, occurrence.path.node));
+  }
+  for (const group of current.exports) {
+    if (group.path.node.exportKind === 'type') continue;
+    const replacements: t.ExportNamedDeclaration[] = [];
+    for (const specifier of group.path.node.specifiers) {
+      if (!t.isExportSpecifier(specifier)) continue;
+      if (specifier.exportKind === 'type')
+        replacements.push(
+          t.exportNamedDeclaration(
+            null,
+            [t.cloneNode(specifier)],
+            t.cloneNode(group.path.node.source!),
+          ),
+        );
+      else {
+        const local = specifier.local as t.Identifier | t.StringLiteral,
+          key =
+            group.keyword ?? (t.isIdentifier(local) ? local.name : local.value);
+        replacements.push(
+          t.exportNamedDeclaration(
+            null,
+            [
+              t.exportSpecifier(
+                t.identifier('default'),
+                t.cloneNode(specifier.exported),
+              ),
+            ],
+            t.stringLiteral(routeFor(group.namespace, key)),
+          ),
+        );
+      }
+    }
+    group.path.replaceWithMultiple(replacements);
+  }
+  for (const declaration of current.imports) {
+    if (declaration.node.importKind === 'type') continue;
+    const retained = declaration.node.specifiers.filter(
+      (s) =>
+        (t.isImportSpecifier(s) && s.importKind === 'type') ||
+        current.retainedTypes.has(s.local),
+    );
+    if (retained.length) {
+      declaration.node.specifiers = retained;
+      declaration.node.importKind = 'type';
+      for (const specifier of retained)
+        if (t.isImportSpecifier(specifier)) specifier.importKind = 'value';
+    } else declaration.remove();
+  }
+  program.unshiftContainer('body', declarations);
+};
+
 interface AnalysisContext {
   readonly inherited?: readonly t.ImportDeclaration[];
   readonly captureImports?: (imports: readonly t.ImportDeclaration[]) => void;
@@ -551,27 +658,8 @@ const compile = (
       'Source identity exceeds the text limit.',
     );
   let analysis: ReturnType<typeof analyze> | undefined;
-  const validateLiteral = (
-    path: NodePath,
-    value: string | null | undefined,
-  ): void => {
-    if (context.published && value?.includes(producerMarker)) {
-      fail(
-        path,
-        id,
-        'UNSAFE_DECLARATION',
-        'A producer placeholder was flattened into a published literal. Use an explicit type annotation that preserves the keyword reference.',
-      );
-    }
-  };
   const plugin: PluginObject = {
     visitor: {
-      StringLiteral(path) {
-        validateLiteral(path, path.node.value);
-      },
-      TemplateElement(path) {
-        validateLiteral(path, path.node.value.cooked);
-      },
       Program(program) {
         // Svelte's instance script inherits module bindings, with its own lexical shadowing.
         // Synthesize only missing keyword imports for analysis of the original script.
@@ -587,7 +675,7 @@ const compile = (
           program.unshiftContainer('body', inherited);
         }
         if (context.inherited?.length) program.scope.crawl();
-        const current = analyze(program, id);
+        const current = analyze(program, id, context.published);
         analysis = current;
         context.captureImports?.(
           current.imports.map((path) => t.cloneNode(path.node)),
@@ -597,89 +685,7 @@ const compile = (
           preserveDevelopmentBindings(current);
           return;
         }
-        const identifiers = new Map<string, t.Identifier>(),
-          declarations: t.ImportDeclaration[] = [];
-        const routeFor = context.bindingRoute ?? keywordRoute;
-        const identifier = (ns: Namespace, key: string): t.Identifier => {
-          const route = routeFor(ns, key);
-          let value = identifiers.get(route);
-          if (!value) {
-            value = program.scope.generateUidIdentifier('v');
-            identifiers.set(route, value);
-            declarations.push(
-              t.importDeclaration(
-                [t.importDefaultSpecifier(value)],
-                t.stringLiteral(route),
-              ),
-            );
-          }
-          return t.cloneNode(value);
-        };
-        for (const occurrence of current.occurrences) {
-          const value = identifier(
-            occurrence.imported.namespace,
-            occurrence.key,
-          );
-          const replacement =
-            occurrence.kind === 'jsx'
-              ? t.jsxIdentifier(value.name)
-              : occurrence.kind === 'query'
-                ? t.tsTypeQuery(value)
-                : value;
-          occurrence.path.replaceWith(
-            atSource(replacement, occurrence.path.node),
-          );
-        }
-        for (const group of current.exports) {
-          if (group.path.node.exportKind === 'type') continue;
-          const replacements: t.ExportNamedDeclaration[] = [];
-          for (const specifier of group.path.node.specifiers) {
-            if (!t.isExportSpecifier(specifier)) continue;
-            if (specifier.exportKind === 'type')
-              replacements.push(
-                t.exportNamedDeclaration(
-                  null,
-                  [t.cloneNode(specifier)],
-                  t.cloneNode(group.path.node.source!),
-                ),
-              );
-            else {
-              const local = specifier.local as t.Identifier | t.StringLiteral,
-                key =
-                  group.keyword ??
-                  (t.isIdentifier(local) ? local.name : local.value);
-              replacements.push(
-                t.exportNamedDeclaration(
-                  null,
-                  [
-                    t.exportSpecifier(
-                      t.identifier('default'),
-                      t.cloneNode(specifier.exported),
-                    ),
-                  ],
-                  t.stringLiteral(routeFor(group.namespace, key)),
-                ),
-              );
-            }
-          }
-          group.path.replaceWithMultiple(replacements);
-        }
-        for (const declaration of current.imports) {
-          if (declaration.node.importKind === 'type') continue;
-          const retained = declaration.node.specifiers.filter(
-            (s) =>
-              (t.isImportSpecifier(s) && s.importKind === 'type') ||
-              current.retainedTypes.has(s.local),
-          );
-          if (retained.length) {
-            declaration.node.specifiers = retained;
-            declaration.node.importKind = 'type';
-            for (const specifier of retained)
-              if (t.isImportSpecifier(specifier))
-                specifier.importKind = 'value';
-          } else declaration.remove();
-        }
-        program.unshiftContainer('body', declarations);
+        lowerKeywordBindings(program, current, context.bindingRoute);
       },
     },
   };

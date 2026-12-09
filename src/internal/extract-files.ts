@@ -11,20 +11,23 @@ import { extractSourceKeywords } from './transform.js';
 export const EXTENSIONS = /\.(?:[cm]?[jt]s|[jt]sx|svelte)$/;
 export const DECLARATION = /\.d\.[cm]?ts$/;
 
+export const readKeywordSource = async (file: string): Promise<KeywordSet> => {
+  if (!EXTENSIONS.test(file)) {
+    throw new Error(`Unsupported keyword source: ${file}`);
+  }
+  return extractSourceKeywords(
+    await readText(file),
+    file,
+    DECLARATION.test(file),
+  );
+};
+
 export const extractFiles = async (
   files: readonly string[],
 ): Promise<KeywordSet> => {
   const inventory = new KeywordInventory();
   await forEachInput(new Set(files), async (file) => {
-    if (!EXTENSIONS.test(file))
-      throw new Error(`Unsupported keyword source: ${file}`);
-    inventory.merge(
-      await extractSourceKeywords(
-        await readText(file),
-        file,
-        DECLARATION.test(file),
-      ),
-    );
+    inventory.merge(await readKeywordSource(file));
   });
   return inventory.keywords;
 };
