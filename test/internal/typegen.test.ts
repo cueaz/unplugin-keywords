@@ -4,8 +4,35 @@
  * SPDX-License-Identifier: MIT
  */
 
+import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { generateTypeDeclaration } from '../../src/internal/typegen.js';
+import { emptyKeywords, limits } from '../../src/internal/model.js';
+import {
+  generateTypeDeclaration,
+  writeDeclarations,
+} from '../../src/internal/typegen.js';
+
+it('checks the size of all declarations before writing any package file', async ({
+  onTestFinished,
+}) => {
+  const directory = await mkdtemp(join(tmpdir(), 'keyword-typegen-'));
+  onTestFinished(() => rm(directory, { recursive: true, force: true }));
+  const previousLimit = limits.sourceSetBytes;
+  limits.sourceSetBytes = 160;
+  try {
+    const keywords = emptyKeywords();
+    keywords.local.add('firstField');
+    keywords.public.add('secondField');
+    await expect(writeDeclarations(directory, keywords)).rejects.toThrow(
+      '[INPUT_LIMIT]',
+    );
+    expect(await readdir(directory)).toEqual([]);
+  } finally {
+    limits.sourceSetBytes = previousLimit;
+  }
+});
 
 describe('internal/typegen', () => {
   describe('generateTypeDeclaration', () => {

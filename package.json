@@ -69,7 +69,6 @@
     "dist"
   ],
   "scripts": {
-    "prepack": "clean-pkg-json",
     "precheck": "pnpm run build && pnpm --filter \"./demo/*\" typegen",
     "check": "node node_modules/typescript/bin/tsc --build && biome check",
     "format": "biome check --write",

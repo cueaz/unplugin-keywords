@@ -5,7 +5,7 @@
  */
 
 import blacklist from 'virtual:blacklist';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createCounter, createHasher } from '../../src/internal/hash.js';
 
 describe('internal/hash', () => {
@@ -15,6 +15,18 @@ describe('internal/hash', () => {
     expect(createHasher('fixture-key')('a\0b')).toBe('D5ccfWp');
     expect(createHasher('🔑')('🚀')).toBe('mRZoSxf');
     expect(createHasher('')('')).toBe('wu7OEqV');
+  });
+
+  it('keeps public tokens stable when the build-time browser reservations change', () => {
+    const isReserved = blacklist.has.bind(blacklist);
+    const reservations = vi
+      .spyOn(blacklist, 'has')
+      .mockImplementation((token) => token === 'T4KnWYZ' || isReserved(token));
+    try {
+      expect(createHasher('fixture-key')('field')).toBe('T4KnWYZ');
+    } finally {
+      reservations.mockRestore();
+    }
   });
 
   describe('blacklist coverage', () => {

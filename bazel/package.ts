@@ -20,12 +20,18 @@ import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
-const [output, ...rest] = process.argv.slice(2);
+const [output, npmOutput, ...rest] = process.argv.slice(2);
 if (!output || rest.length) {
-  throw new Error('Usage: node bazel/package.ts OUTPUT.tar.gz');
+  throw new Error('Usage: node bazel/package.ts BAZEL.tar.gz [NPM.tgz]');
 }
 
 const destination = resolve(output);
+const npmDestination = npmOutput && resolve(npmOutput);
+if (destination === npmDestination) {
+  throw new Error(
+    'The Bazel module and npm package need different output paths.',
+  );
+}
 await mkdir(dirname(destination), { recursive: true });
 const scratch = await mkdtemp(join(dirname(destination), '.keywords-archive-'));
 const tarEnv = { ...process.env, COPYFILE_DISABLE: '1' };
@@ -61,6 +67,24 @@ try {
     !/^\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(version)
   ) {
     throw new Error('Expected a package version that can be used in Bzlmod.');
+  }
+
+  // The cleaner rewrites package.json. Run it only against the staged package.
+  const cleaner = fileURLToPath(
+    new URL('../node_modules/clean-pkg-json/dist/index.mjs', import.meta.url),
+  );
+  execFileSync(process.execPath, [cleaner], { cwd: stage, stdio: 'inherit' });
+  const publishArchive = join(scratch, 'publish.tgz');
+  if (npmDestination) {
+    await mkdir(dirname(npmDestination), { recursive: true });
+    execFileSync(
+      'pnpm',
+      ['pack', '--ignore-scripts', '--out', publishArchive],
+      {
+        cwd: stage,
+        stdio: 'inherit',
+      },
+    );
   }
   const moduleFile = await readFile(join(root, 'MODULE.bazel'), 'utf8');
   const moduleDeclaration = 'module(name = "unplugin_keywords")';
@@ -114,6 +138,7 @@ try {
     { env: tarEnv, stdio: 'inherit' },
   );
   await rename(archive, destination);
+  if (npmDestination) await rename(publishArchive, npmDestination);
 } finally {
   await rm(scratch, { recursive: true, force: true });
 }

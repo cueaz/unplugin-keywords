@@ -11,6 +11,7 @@ import {
   VIRTUAL_MODULE_ID,
   VIRTUAL_PUBLIC_MODULE_ID,
 } from './constants.js';
+import { publicReservations } from './public-reservations.js';
 
 const ALPHA_CHARS = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ';
 const BASE62_CHARS = `${ALPHA_CHARS}0123456789`;
@@ -50,7 +51,7 @@ export const createHasher = (secret: string): Hasher => {
         result += BASE62_CHARS[Number(entropy % BASE62_LEN)];
         entropy /= BASE62_LEN;
       }
-    } while (blacklist.has(result));
+    } while (publicReservations.has(result));
 
     cache.set(input, result);
     return result;

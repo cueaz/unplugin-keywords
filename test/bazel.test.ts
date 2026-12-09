@@ -4,7 +4,6 @@
  * SPDX-License-Identifier: MIT
  */
 
-import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
@@ -17,9 +16,27 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { test } from 'vitest';
+import { expect, test } from 'vitest';
+
+const expectDiagnostic = (command: () => string, diagnostic: RegExp): void => {
+  expect(command).toThrow(
+    expect.toSatisfy(
+      (error: unknown) =>
+        error instanceof Error &&
+        'status' in error &&
+        typeof error.status === 'number' &&
+        error.status !== 0 &&
+        'stdout' in error &&
+        typeof error.stdout === 'string' &&
+        'stderr' in error &&
+        typeof error.stderr === 'string' &&
+        diagnostic.test(`${error.stdout}\n${error.stderr}`),
+      String(diagnostic),
+    ),
+  );
+};
 
 test('builds the released Bazel module and checks its application bundles', async () => {
   const root = await mkdtemp(join(tmpdir(), 'keyword-bazel-'));
@@ -48,17 +65,6 @@ test('builds the released Bazel module and checks its application bundles', asyn
       { cwd, stdio, encoding: 'utf8', timeout: 240_000 },
     );
 
-  const hasDiagnostic = (error: unknown, diagnostic: RegExp): boolean =>
-    error instanceof Error &&
-    'status' in error &&
-    typeof error.status === 'number' &&
-    error.status !== 0 &&
-    'stdout' in error &&
-    typeof error.stdout === 'string' &&
-    'stderr' in error &&
-    typeof error.stderr === 'string' &&
-    diagnostic.test(`${error.stdout}\n${error.stderr}`);
-
   try {
     await copy('test/bazel-fixture', '.');
     await mkdir(join(root, 'third_party'));
@@ -69,25 +75,82 @@ test('builds the released Bazel module and checks its application bundles', asyn
     ]);
 
     const npmTarball = join(root, 'unplugin-keywords.tgz');
-    execFileSync('pnpm', ['pack', '--ignore-scripts', '--out', npmTarball], {
-      cwd: repository,
-      stdio: 'inherit',
-    });
+    const bazelArchive = join(root, 'unplugin-keywords-bazel.tar.gz');
+    const manifestPath = join(repository, 'package.json');
+    const sourceManifest = await readFile(manifestPath, 'utf8');
+    execFileSync(
+      process.execPath,
+      ['bazel/package.ts', bazelArchive, npmTarball],
+      {
+        cwd: repository,
+        stdio: 'inherit',
+      },
+    );
+    expect(await readFile(manifestPath, 'utf8')).toBe(sourceManifest);
     const files = execFileSync('tar', ['-tzf', npmTarball], {
       encoding: 'utf8',
     });
-    assert.doesNotMatch(files, /^package\/bazel\/|(?:^|\/)farm\.[^/]+$/m);
+    expect(files).not.toMatch(/^package\/bazel\/|(?:^|\/)farm\.[^/]+$/m);
+    const npmManifest: unknown = JSON.parse(
+      execFileSync('tar', ['-xOf', npmTarball, 'package/package.json'], {
+        encoding: 'utf8',
+      }),
+    );
+    expect(npmManifest).not.toHaveProperty('scripts');
+    expect(npmManifest).not.toHaveProperty('devDependencies');
 
-    const bazelArchive = join(root, 'unplugin-keywords-bazel.tar.gz');
-    execFileSync(process.execPath, ['bazel/package.ts', bazelArchive], {
-      cwd: repository,
-      stdio: 'inherit',
-    });
+    const consumer = join(root, 'npm-consumer');
+    const installed = join(consumer, 'node_modules/unplugin-keywords');
+    await mkdir(installed, { recursive: true });
+    execFileSync('tar', [
+      '-xf',
+      npmTarball,
+      '-C',
+      installed,
+      '--strip-components',
+      '1',
+    ]);
+    await Promise.all([
+      writeFile(join(consumer, 'package.json'), '{"type":"module"}\n'),
+      writeFile(
+        join(consumer, 'index.ts'),
+        [
+          "import keywords, { type Options } from 'unplugin-keywords';",
+          "import { createRunner } from 'unplugin-keywords/api';",
+          "const options: Options = { isDev: false, secret: 'fixture' };",
+          'keywords.vite(options);',
+          'keywords.rspack(options);',
+          'const { run } = createRunner();',
+          'void run;',
+        ].join('\n'),
+      ),
+    ]);
+    for (const compiler of ['typescript6', 'typescript']) {
+      const manifest = fileURLToPath(
+        import.meta.resolve(`${compiler}/package.json`),
+      );
+      execFileSync(
+        process.execPath,
+        [
+          join(dirname(manifest), 'bin/tsc'),
+          '--module',
+          'NodeNext',
+          '--strict',
+          '--noEmit',
+          'index.ts',
+        ],
+        {
+          cwd: consumer,
+          stdio: 'inherit',
+        },
+      );
+    }
+
     const bazelFiles = execFileSync('tar', ['-tzf', bazelArchive], {
       encoding: 'utf8',
       env: { ...process.env, COPYFILE_DISABLE: '1' },
     });
-    assert.doesNotMatch(bazelFiles, /(?:^|\/)\._[^/]*$/m);
+    expect(bazelFiles).not.toMatch(/(?:^|\/)\._[^/]*$/m);
     const integrity = `sha256-${createHash('sha256')
       .update(await readFile(bazelArchive))
       .digest('base64')}`;
@@ -100,17 +163,15 @@ test('builds the released Bazel module and checks its application bundles', asyn
     const { version } = JSON.parse(archiveEntry('package.json')) as {
       version: string;
     };
-    assert.match(
-      moduleContents,
+    expect(npmManifest).toHaveProperty('version', version);
+    expect(moduleContents).toMatch(
       /^module\(name = "unplugin_keywords", version = /,
     );
-    assert.match(bazelFiles, /^\.\/bazel\/json5\.LICENSE\.md$/m);
-    assert.doesNotMatch(
-      archiveEntry('bazel-runtime/config.mjs'),
+    expect(bazelFiles).toMatch(/^\.\/bazel\/json5\.LICENSE\.md$/m);
+    expect(archiveEntry('bazel-runtime/config.mjs')).not.toMatch(
       /from "(?:ignore|json5|p-limit|unplugin|@babel\/core|svelte)/,
     );
-    assert.doesNotMatch(
-      archiveEntry('bazel-runtime/types.mjs'),
+    expect(archiveEntry('bazel-runtime/types.mjs')).not.toMatch(
       /from "(?:ignore|unplugin|@babel\/core|svelte)/,
     );
     await writeFile(
@@ -131,10 +192,7 @@ test('builds the released Bazel module and checks its application bundles', asyn
     const bazel = (args: [string, ...string[]], stdio?: 'inherit' | 'pipe') =>
       runBazel(root, args, stdio);
     const expectBuildFailure = (target: string, diagnostic: RegExp) => {
-      assert.throws(
-        () => bazel(['build', target], 'pipe'),
-        (error: unknown) => hasDiagnostic(error, diagnostic),
-      );
+      expectDiagnostic(() => bazel(['build', target], 'pipe'), diagnostic);
     };
     bazel([
       'build',
@@ -172,69 +230,62 @@ test('builds the released Bazel module and checks its application bundles', asyn
       'TsProjectCheck',
       'TsValidateOptions',
     ]) {
-      assert(
+      expect(
         keywordActions.some((action) => action.mnemonic === mnemonic),
         mnemonic,
-      );
+      ).toBe(true);
     }
     for (const { mnemonic, executionInfo = [] } of keywordActions) {
       const requirements = executionInfo.map(({ key }) => key);
-      assert(requirements.includes('no-remote'), mnemonic);
-      assert(requirements.includes('block-network'), mnemonic);
+      expect(requirements.includes('no-remote'), mnemonic).toBe(true);
+      expect(requirements.includes('block-network'), mnemonic).toBe(true);
     }
     const adapterDeps = bazel(
       ['cquery', 'deps(@unplugin_keywords//:adapters)', '--output=label'],
       'pipe',
     );
-    assert.match(adapterDeps, /:node_modules\/unplugin\s/);
-    assert.doesNotMatch(
-      adapterDeps,
+    expect(adapterDeps).toMatch(/:node_modules\/unplugin\s/);
+    expect(adapterDeps).not.toMatch(
       /:node_modules\/(?:\.aspect_rules_js\/)?(?:@(?:esbuild|rollup|rolldown|typescript)\/|(?:esbuild|rolldown|rollup|tsdown|typescript|typescript6|vite|vitest)(?:@|\s))/,
     );
-    assert.deepEqual(
+    expect(
       JSON.parse(
         await readFile(
           join(root, 'bazel-bin/aspect_telemetry_report.json'),
           'utf8',
         ),
       ),
-      {},
-    );
+    ).toStrictEqual({});
     const generated = join(root, 'bazel-bin/packages/app/app_keyword_config');
     const typesPath = join(generated, 'index.d.ts');
     const types = await readFile(typesPath, 'utf8');
-    assert.match(types, /appField/);
-    assert.match(types, /coreWire/);
-    assert.doesNotMatch(types, /corePrivate/);
-    assert.match(
-      await readFile(join(generated, 'public.d.ts'), 'utf8'),
+    expect(types).toMatch(/appField/);
+    expect(types).toMatch(/coreWire/);
+    expect(types).not.toMatch(/corePrivate/);
+    expect(await readFile(join(generated, 'public.d.ts'), 'utf8')).toMatch(
       /uiWire/,
     );
-    assert.match(
+    expect(
       await readFile(join(root, 'bazel-bin/packages/app/index.d.ts'), 'utf8'),
-      /\[K\.appField\]/,
-    );
-    assert.deepEqual(
+    ).toMatch(/\[K\.appField\]/);
+    expect(
       JSON.parse(
         await readFile(
           join(root, 'bazel-bin/packages/sibling/sibling_keyword_config.json'),
           'utf8',
         ),
       ).references,
-      [{ path: '../reference' }],
-    );
+    ).toStrictEqual([{ path: '../reference' }]);
 
     const runtime = join(root, 'bazel-bin/packages/runtime');
     const publicTokens = new Set<string>();
     for (const backend of ['rollup', 'rolldown', 'esbuild']) {
       const file = join(runtime, `${backend}.bundle.mjs`);
       const code = await readFile(file, 'utf8');
-      assert.doesNotMatch(
-        code,
+      expect(code, backend).not.toMatch(
         /privateRuntimeField|secondPrivateRuntimeField|runtimeWireField|~keywords|bazel-fixture-seed|_keyword|keywords-virtual|unplugin-keywords/,
-        backend,
       );
-      assert.match(code, /explicitRuntimeField/, backend);
+      expect(code, backend).toMatch(/explicitRuntimeField/);
       const result = (await import(
         /* @vite-ignore */ pathToFileURL(file).href
       )) as {
@@ -243,28 +294,29 @@ test('builds the released Bazel module and checks its application bundles', asyn
         secondLocalToken: string;
         wireToken: string;
       };
-      assert.deepEqual(result.values, [17, 31, 23, 29], backend);
-      assert.match(result.localToken, /^[A-Za-z][A-Za-z0-9]*$/, backend);
-      assert.match(result.secondLocalToken, /^[A-Za-z][A-Za-z0-9]*$/, backend);
-      assert.notEqual(result.localToken, result.secondLocalToken, backend);
-      assert.match(result.wireToken, /^[A-Za-z][A-Za-z0-9]{6}$/, backend);
-      assert.deepEqual(
+      expect(result.values, backend).toStrictEqual([17, 31, 23, 29]);
+      expect(result.localToken, backend).toMatch(/^[A-Za-z][A-Za-z0-9]*$/);
+      expect(result.secondLocalToken, backend).toMatch(
+        /^[A-Za-z][A-Za-z0-9]*$/,
+      );
+      expect(result.localToken, backend).not.toBe(result.secondLocalToken);
+      expect(result.wireToken, backend).toMatch(/^[A-Za-z][A-Za-z0-9]{6}$/);
+      expect(
         JSON.parse(
           await readFile(join(runtime, `${backend}.keywords.json`), 'utf8'),
         ),
-        {
-          local: {
-            privateRuntimeField: result.localToken,
-            secondPrivateRuntimeField: result.secondLocalToken,
-          },
-          public: { runtimeWireField: result.wireToken },
-          raw: { explicitRuntimeField: 'explicitRuntimeField' },
-        },
         backend,
-      );
+      ).toStrictEqual({
+        local: {
+          privateRuntimeField: result.localToken,
+          secondPrivateRuntimeField: result.secondLocalToken,
+        },
+        public: { runtimeWireField: result.wireToken },
+        raw: { explicitRuntimeField: 'explicitRuntimeField' },
+      });
       publicTokens.add(result.wireToken);
     }
-    assert.equal(publicTokens.size, 1);
+    expect(publicTokens.size).toBe(1);
 
     bazel(['test', '--build_tests_only', '//packages/app:app_typecheck_test']);
 
@@ -279,17 +331,14 @@ test('builds the released Bazel module and checks its application bundles', asyn
     );
     bazel(['build', '//packages/app:app']);
     const core = join(root, 'bazel-bin/packages/core');
-    assert.match(
+    expect(
       await readFile(join(core, 'core_keyword_config.source.json'), 'utf8'),
-      /corePrivateRenamed/,
-    );
-    assert.doesNotMatch(
+    ).toMatch(/corePrivateRenamed/);
+    expect(
       await readFile(join(core, 'core.keyword-public.json'), 'utf8'),
-      /corePrivate/,
-    );
-    assert.equal(await readFile(typesPath, 'utf8'), types);
-    assert.equal(
-      (await stat(typesPath, { bigint: true })).mtimeNs,
+    ).not.toMatch(/corePrivate/);
+    expect(await readFile(typesPath, 'utf8')).toBe(types);
+    expect((await stat(typesPath, { bigint: true })).mtimeNs).toBe(
       before.mtimeNs,
     );
 
@@ -386,17 +435,17 @@ export const invalid = K[process.env.DYNAMIC!];
         'tsconfig.json',
         `${JSON.stringify({ extends: undeclared })}\n`,
       );
-      assert.throws(
+      expectDiagnostic(
         () => standaloneBazel(['build', '//:lib_keyword_config'], 'pipe'),
-        (error: unknown) => hasDiagnostic(error, /TS(?:5083|6053)/),
+        /TS(?:5083|6053)/,
       );
       await writeStandalone(
         'tsconfig.json',
         '{"compilerOptions":{"notACompilerOption":true}}\n',
       );
-      assert.throws(
+      expectDiagnostic(
         () => standaloneBazel(['build', '//:lib_keyword_config'], 'pipe'),
-        (error: unknown) => hasDiagnostic(error, /TS5023/),
+        /TS5023/,
       );
       await writeStandalone(
         'tsconfig.json',
@@ -405,17 +454,15 @@ export const invalid = K[process.env.DYNAMIC!];
     };
     standaloneStarted = true;
     standaloneBazel(['build', '//:lib_types']);
-    assert.match(
+    expect(
       await readFile(join(standalone, 'bazel-bin/library.d.mts'), 'utf8'),
-      /\[K\.declaredInput\]/,
-    );
-    assert.match(
+    ).toMatch(/\[K\.declaredInput\]/);
+    expect(
       await readFile(
         join(standalone, 'bazel-bin/lib_keyword_config/index.d.ts'),
         'utf8',
       ),
-      /componentField/,
-    );
+    ).toMatch(/componentField/);
     await checkConfigDiagnostics();
 
     await writeStandalone(
@@ -432,7 +479,7 @@ use_repo(typescript, "npm_typescript")
       ['run', '@npm_typescript//:tsc', '--', '--version'],
       'pipe',
     );
-    assert.match(readVersion, /Version 6\.0\.3/);
+    expect(readVersion).toMatch(/Version 6\.0\.3/);
     await checkConfigDiagnostics();
   } finally {
     if (standaloneStarted) runBazel(standalone, ['clean', '--expunge'], 'pipe');

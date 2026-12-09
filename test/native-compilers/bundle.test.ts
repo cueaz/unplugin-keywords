@@ -4,7 +4,6 @@
  * SPDX-License-Identifier: MIT
  */
 
-import assert from 'node:assert/strict';
 import {
   mkdir,
   mkdtemp,
@@ -19,7 +18,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRsbuild } from '@rsbuild/core';
 import { type Compiler as RspackCompiler, rspack } from '@rspack/core';
-import { type TestContext, test } from 'vitest';
+import { expect, type TestContext, test } from 'vitest';
 import webpack from 'webpack';
 import keywords from '../../dist/index.js';
 import rspackKeywords from '../../dist/rspack.js';
@@ -81,11 +80,10 @@ const pluginOptions = (root: string) => ({
 const verifyBundle = async (root: string) => {
   const bundle = join(root, 'dist', 'bundle.cjs');
   const source = await readFile(bundle, 'utf8');
-  assert.doesNotMatch(
-    source,
+  expect(source).not.toMatch(
     /privateFieldA|privateFieldB|publicWireField|~keywords/,
   );
-  assert.ok(!source.includes(secret));
+  expect(!source.includes(secret)).toBeTruthy();
   const {
     result: [first, second, a, b],
     token,
@@ -93,23 +91,24 @@ const verifyBundle = async (root: string) => {
     result: [number, number, string, string];
     token: string;
   };
-  assert.deepEqual([first, second], [8, 13]);
-  assert.notEqual(a, b);
-  assert.deepEqual(
+  expect([first, second]).toStrictEqual([8, 13]);
+  expect(a).not.toBe(b);
+  expect(
     JSON.parse(await readFile(pluginOptions(root).exportMap, 'utf8')),
-    {
-      local: { privateFieldA: a, privateFieldB: b },
-      public: { publicWireField: token },
-      raw: {},
-    },
-  );
+  ).toStrictEqual({
+    local: { privateFieldA: a, privateFieldB: b },
+    public: { publicWireField: token },
+    raw: {},
+  });
 };
 
 const verifyNoOutput = async (root: string) => {
-  await assert.rejects(readFile(join(root, 'dist', 'bundle.cjs')), {
+  await expect(
+    readFile(join(root, 'dist', 'bundle.cjs')),
+  ).rejects.toMatchObject({
     code: 'ENOENT',
   });
-  await assert.rejects(readFile(pluginOptions(root).exportMap), {
+  await expect(readFile(pluginOptions(root).exportMap)).rejects.toMatchObject({
     code: 'ENOENT',
   });
 };
@@ -174,19 +173,24 @@ for (const { name, createCompiler } of [
   test(`${name} bundles through a linked root without emitting keyword names`, async (context) => {
     const root = await project(context);
     const compiler = createCompiler(root, false);
-    assert.ok(compiler);
+    expect.assert(compiler);
     const stats = await compile(compiler);
-    assert.ok(!stats.hasErrors(), stats.toString({ all: false, errors: true }));
+    expect(
+      !stats.hasErrors(),
+      stats.toString({ all: false, errors: true }),
+    ).toBe(true);
     await verifyBundle(root);
   });
 
   test(`${name} rejects external keyword bindings before publishing artifacts`, async (context) => {
     const root = await project(context);
     const compiler = createCompiler(root, true);
-    assert.ok(compiler);
+    expect.assert(compiler);
     const stats = await compile(compiler);
-    assert.ok(stats.hasErrors());
-    assert.match(stats.toString({ all: false, errors: true }), invalidExternal);
+    expect(stats.hasErrors()).toBeTruthy();
+    expect(stats.toString({ all: false, errors: true })).toMatch(
+      invalidExternal,
+    );
     await verifyNoOutput(root);
   });
 }
@@ -215,16 +219,18 @@ const buildRsbuild = async (root: string, external = false) => {
     failedBuild.stats = result.stats;
   });
   if (external) {
-    await assert.rejects(rsbuild.build(), /Rspack build failed/);
+    await expect(rsbuild.build()).rejects.toThrow(/Rspack build failed/);
     const { stats } = failedBuild;
-    assert.ok(stats);
-    assert.ok(stats.hasErrors());
-    assert.match(stats.toString({ all: false, errors: true }), invalidExternal);
+    expect.assert(stats);
+    expect(stats.hasErrors()).toBeTruthy();
+    expect(stats.toString({ all: false, errors: true })).toMatch(
+      invalidExternal,
+    );
     return;
   }
   const result = await rsbuild.build();
   try {
-    assert.ok(result.stats && !result.stats.hasErrors());
+    expect(result.stats && !result.stats.hasErrors()).toBeTruthy();
   } finally {
     await result.close();
   }

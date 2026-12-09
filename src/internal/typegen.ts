@@ -5,9 +5,15 @@
  */
 
 import { join } from 'node:path';
+import { KeywordError } from './diagnostics.js';
 import { encodeIdentifier, toSafeVarName } from './encode.js';
 import { writeText } from './io.js';
-import { type KeywordSet, namespaces, producerMarker } from './model.js';
+import {
+  type KeywordSet,
+  limits,
+  namespaces,
+  producerMarker,
+} from './model.js';
 
 export const generateTypeDeclaration = (
   keywords: Set<string>,
@@ -51,16 +57,21 @@ export const writeDeclarations = async (
   directory: string,
   keywords: KeywordSet,
 ): Promise<void> => {
-  await Promise.all(
-    namespaces.map((ns) =>
-      writeText(
-        join(directory, declarationEntries[ns]),
-        generateTypeDeclaration(keywords[ns], ns),
-      ),
-    ),
+  const files = namespaces.map((ns) => ({
+    path: join(directory, declarationEntries[ns]),
+    text: generateTypeDeclaration(keywords[ns], ns),
+  }));
+  const manifest = `${JSON.stringify(metadata)}\n`;
+  const size = files.reduce(
+    (bytes, file) => bytes + Buffer.byteLength(file.text),
+    Buffer.byteLength(manifest),
   );
-  await writeText(
-    join(directory, 'package.json'),
-    `${JSON.stringify(metadata)}\n`,
-  );
+  if (size > limits.sourceSetBytes) {
+    throw new KeywordError(
+      'INPUT_LIMIT',
+      'Generated declaration package exceeds the byte limit.',
+    );
+  }
+  await Promise.all(files.map((file) => writeText(file.path, file.text)));
+  await writeText(join(directory, 'package.json'), manifest);
 };
