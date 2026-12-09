@@ -36,7 +36,7 @@ jobs:
         if: ${{ steps.release.outputs.release_created }}
         run: |
           archive="$RUNNER_TEMP/unplugin-keywords-bazel.tar.gz"
-          node bazel/package.mjs "$archive"
+          node bazel/package.ts "$archive"
           printf 'sha256-%s\n' "$(openssl dgst -sha256 -binary "$archive" | openssl base64 -A)" > "$archive.integrity"
       - name: Upload the Bazel module
         if: ${{ steps.release.outputs.release_created }}

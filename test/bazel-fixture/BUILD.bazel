@@ -30,6 +30,6 @@ js_binary(
         ":node_modules/rollup",
         ":node_modules/unplugin-keywords",
     ],
-    entry_point = "bundle.mjs",
+    entry_point = "bundle.mts",
     visibility = ["//visibility:public"],
 )

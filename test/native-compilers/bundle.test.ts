@@ -17,9 +17,9 @@ import {
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { test } from 'node:test';
 import { createRsbuild } from '@rsbuild/core';
-import { rspack } from '@rspack/core';
+import { type Compiler as RspackCompiler, rspack } from '@rspack/core';
+import { type TestContext, test } from 'vitest';
 import webpack from 'webpack';
 import keywords from '../../dist/index.js';
 import rspackKeywords from '../../dist/rspack.js';
@@ -30,11 +30,11 @@ const secret = 'fixture-bundle-seed';
 const externalKeywords = /^\0m\/v\d+$/;
 const invalidExternal = /unresolved keyword import/;
 
-const project = async (context) => {
+const project = async (context: TestContext) => {
   const root = await realpath(
     await mkdtemp(join(tmpdir(), 'native-compiler-')),
   );
-  context.after(() => rm(root, { recursive: true, force: true }));
+  context.onTestFinished(() => rm(root, { recursive: true, force: true }));
   const source = join(root, 'source');
   const linked = join(root, 'linked');
   await mkdir(source);
@@ -55,30 +55,30 @@ const project = async (context) => {
   return linked;
 };
 
-const bundlerOptions = (root) => ({
+const bundlerOptions = (root: string) => ({
   context: root,
-  mode: 'production',
+  mode: 'production' as const,
   entry: join(root, 'entry.mjs'),
   output: {
     path: join(root, 'dist'),
     filename: 'bundle.cjs',
     library: { type: 'commonjs2' },
   },
-  devtool: false,
+  devtool: false as const,
   optimization: {
     minimize: false,
     concatenateModules: false,
-    moduleIds: 'named',
+    moduleIds: 'named' as const,
   },
 });
 
-const pluginOptions = (root) => ({
+const pluginOptions = (root: string) => ({
   isDev: false,
   secret,
   exportMap: join(root, 'private', 'keywords.json'),
 });
 
-const verifyBundle = async (root) => {
+const verifyBundle = async (root: string) => {
   const bundle = join(root, 'dist', 'bundle.cjs');
   const source = await readFile(bundle, 'utf8');
   assert.doesNotMatch(
@@ -89,7 +89,10 @@ const verifyBundle = async (root) => {
   const {
     result: [first, second, a, b],
     token,
-  } = require(bundle);
+  } = require(bundle) as {
+    result: [number, number, string, string];
+    token: string;
+  };
   assert.deepEqual([first, second], [8, 13]);
   assert.notEqual(a, b);
   assert.deepEqual(
@@ -102,7 +105,7 @@ const verifyBundle = async (root) => {
   );
 };
 
-const verifyNoOutput = async (root) => {
+const verifyNoOutput = async (root: string) => {
   await assert.rejects(readFile(join(root, 'dist', 'bundle.cjs')), {
     code: 'ENOENT',
   });
@@ -111,28 +114,67 @@ const verifyNoOutput = async (root) => {
   });
 };
 
-const compile = async (compiler) => {
+interface Stats {
+  hasErrors(): boolean;
+  toString(options: { all: boolean; errors: boolean }): string;
+}
+
+const compile = async (
+  compiler: webpack.Compiler | RspackCompiler,
+): Promise<Stats> => {
   try {
-    return await new Promise((resolve, reject) => {
-      compiler.run((error, stats) => (error ? reject(error) : resolve(stats)));
+    return await new Promise<Stats>((resolve, reject) => {
+      compiler.run((error, stats) => {
+        if (error || !stats)
+          reject(error ?? new Error('Missing compiler stats'));
+        else resolve(stats);
+      });
     });
   } finally {
-    await new Promise((resolve, reject) => {
+    await new Promise<void>((resolve, reject) => {
       compiler.close((error) => (error ? reject(error) : resolve()));
     });
   }
 };
 
-for (const [name, factory, plugin] of [
-  ['webpack', webpack, webpackKeywords],
-  ['Rspack', rspack, rspackKeywords],
+for (const { name, createCompiler } of [
+  {
+    name: 'webpack',
+    createCompiler: (root: string, external: boolean) =>
+      webpack({
+        ...bundlerOptions(root),
+        ...(external && {
+          externalsType: 'commonjs',
+          externals: externalKeywords,
+        }),
+        plugins: [
+          external
+            ? keywords.webpack(pluginOptions(root))
+            : webpackKeywords(pluginOptions(root)),
+        ],
+      }),
+  },
+  {
+    name: 'Rspack',
+    createCompiler: (root: string, external: boolean) =>
+      rspack({
+        ...bundlerOptions(root),
+        ...(external && {
+          externalsType: 'commonjs',
+          externals: externalKeywords,
+        }),
+        plugins: [
+          external
+            ? keywords.rspack(pluginOptions(root))
+            : rspackKeywords(pluginOptions(root)),
+        ],
+      }),
+  },
 ]) {
   test(`${name} bundles through a linked root without emitting keyword names`, async (context) => {
     const root = await project(context);
-    const compiler = factory({
-      ...bundlerOptions(root),
-      plugins: [plugin(pluginOptions(root))],
-    });
+    const compiler = createCompiler(root, false);
+    assert.ok(compiler);
     const stats = await compile(compiler);
     assert.ok(!stats.hasErrors(), stats.toString({ all: false, errors: true }));
     await verifyBundle(root);
@@ -140,12 +182,8 @@ for (const [name, factory, plugin] of [
 
   test(`${name} rejects external keyword bindings before publishing artifacts`, async (context) => {
     const root = await project(context);
-    const compiler = factory({
-      ...bundlerOptions(root),
-      externalsType: 'commonjs',
-      externals: externalKeywords,
-      plugins: [keywords[name.toLowerCase()](pluginOptions(root))],
-    });
+    const compiler = createCompiler(root, true);
+    assert.ok(compiler);
     const stats = await compile(compiler);
     assert.ok(stats.hasErrors());
     assert.match(stats.toString({ all: false, errors: true }), invalidExternal);
@@ -153,7 +191,7 @@ for (const [name, factory, plugin] of [
   });
 }
 
-const buildRsbuild = async (root, external = false) => {
+const buildRsbuild = async (root: string, external = false) => {
   const { entry, output, optimization } = bundlerOptions(root);
   const rsbuild = await createRsbuild({
     cwd: root,
@@ -165,20 +203,22 @@ const buildRsbuild = async (root, external = false) => {
       tools: {
         rspack(config) {
           Object.assign(config.output, output);
-          Object.assign(config.optimization, optimization);
+          config.optimization = { ...config.optimization, ...optimization };
           config.devtool = false;
           if (external) config.externals = externalKeywords;
         },
       },
     },
   });
-  let stats;
+  const failedBuild: { stats: Stats | undefined } = { stats: undefined };
   rsbuild.onAfterBuild((result) => {
-    stats = result.stats;
+    failedBuild.stats = result.stats;
   });
   if (external) {
     await assert.rejects(rsbuild.build(), /Rspack build failed/);
-    assert.ok(stats?.hasErrors());
+    const { stats } = failedBuild;
+    assert.ok(stats);
+    assert.ok(stats.hasErrors());
     assert.match(stats.toString({ all: false, errors: true }), invalidExternal);
     return;
   }
