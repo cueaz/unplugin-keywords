@@ -25,15 +25,14 @@ jobs:
           node-version: 'lts/*'
           cache: 'pnpm'
       - run: pnpm ci
-      - run: pnpm run check
-      - run: node node_modules/typescript6/bin/tsc --build
-      - run: pnpm run test
       - run: pnpm --dir test/native-compilers ci
-      - run: pnpm run test:compilers
+      - run: pnpm run check
+      - run: node node_modules/typescript/bin/tsc --project test/native-compilers/tsconfig.json
+      - run: node node_modules/typescript6/bin/tsc --build
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: '1.4.5'
-      - run: bun test test/native-compilers/bun.test.mjs
+      - run: pnpm exec vitest run
       - run: pnpm run test:demo
       - run: pnpm run build:demo
       - name: Check Bazel formatting and lint
@@ -43,4 +42,3 @@ jobs:
           git ls-files -z -- '*.bazel' '*.bzl' |
           xargs -0 go run github.com/bazel-contrib/buildtools/v10/buildifier@v10.2.0
           -mode=check -lint=warn
-      - run: node test/bazel.mjs

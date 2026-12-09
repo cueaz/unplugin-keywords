@@ -15,6 +15,19 @@ const [
   rollupFile,
   rollupMap,
 ] = process.argv.slice(2).map((file) => resolve(file));
+if (
+  !input ||
+  !esbuildFile ||
+  !esbuildMap ||
+  !rolldownFile ||
+  !rolldownMap ||
+  !rollupFile ||
+  !rollupMap
+) {
+  throw new Error(
+    'Expected the entry point and bundle and map paths for each adapter.',
+  );
+}
 const options = { isDev: false, secret: 'bazel-fixture-seed' };
 
 await build({
@@ -25,17 +38,28 @@ await build({
   plugins: [esbuildKeywords({ ...options, exportMap: esbuildMap })],
 });
 
-for (const [factory, plugin, file, exportMap] of [
-  [rolldown, rolldownKeywords, rolldownFile, rolldownMap],
-  [rollup, rollupKeywords, rollupFile, rollupMap],
-]) {
-  const bundle = await factory({
-    input,
-    plugins: [plugin({ ...options, exportMap })],
-  });
+const writeBundle = async (
+  bundle: Awaited<ReturnType<typeof rolldown | typeof rollup>>,
+  file: string,
+) => {
   try {
     await bundle.write({ format: 'es', file });
   } finally {
     await bundle.close();
   }
-}
+};
+
+await writeBundle(
+  await rolldown({
+    input,
+    plugins: [rolldownKeywords({ ...options, exportMap: rolldownMap })],
+  }),
+  rolldownFile,
+);
+await writeBundle(
+  await rollup({
+    input,
+    plugins: [rollupKeywords({ ...options, exportMap: rollupMap })],
+  }),
+  rollupFile,
+);

@@ -22,7 +22,7 @@ import { build } from 'esbuild';
 const root = fileURLToPath(new URL('..', import.meta.url));
 const [output, ...rest] = process.argv.slice(2);
 if (!output || rest.length) {
-  throw new Error('Usage: node bazel/package.mjs OUTPUT.tar.gz');
+  throw new Error('Usage: node bazel/package.ts OUTPUT.tar.gz');
 }
 
 const destination = resolve(output);
@@ -45,7 +45,10 @@ try {
 
   const { exports, version } = JSON.parse(
     await readFile(join(stage, 'package.json'), 'utf8'),
-  );
+  ) as {
+    exports: Record<string, string | Record<string, string>>;
+    version: string;
+  };
   await Promise.all(
     Object.values(exports)
       .flatMap((entry) =>
@@ -66,7 +69,7 @@ try {
       'Expected the unversioned module declaration at the top of MODULE.bazel.',
     );
   }
-  const copy = (source, target = source) =>
+  const copy = (source: string, target = source) =>
     cp(join(root, source), join(stage, target), { recursive: true });
   await mkdir(join(stage, 'bazel'));
   await Promise.all([
@@ -90,7 +93,7 @@ try {
     build({
       absWorkingDir: root,
       entryPoints: [
-        'src/internal/bazel/config.mjs',
+        'src/internal/bazel/config.ts',
         'src/internal/bazel/extract.ts',
         'src/internal/bazel/types.ts',
       ],

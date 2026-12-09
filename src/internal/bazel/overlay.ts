@@ -13,11 +13,13 @@ export interface BazelCompilerConfig {
   baseUrl?: string;
   pathsBasePath?: string;
   paths?: Record<string, string[]>;
-  projectReferences?: readonly {
-    path: string;
-    circular?: boolean;
-    prepend?: boolean;
-  }[];
+  projectReferences?:
+    | readonly {
+        path: string;
+        circular?: boolean | undefined;
+        prepend?: boolean | undefined;
+      }[]
+    | undefined;
 }
 
 const relativePath = (from: string, to: string): string => {

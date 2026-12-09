@@ -1,6 +1,7 @@
 {
   "name": "keyword-native-compiler-tests",
   "private": true,
+  "type": "module",
   "devDependencies": {
     "@rsbuild/core": "2.1.1",
     "@rspack/core": "2.1.1",
