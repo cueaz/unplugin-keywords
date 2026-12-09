@@ -204,9 +204,6 @@ catalogs:
     '@types/node':
       specifier: ^26.6.7
       version: 26.6.7
-    clean-pkg-json:
-      specifier: ^2.1.0
-      version: 2.1.0
     esbuild:
       specifier: 0.28.1
       version: 0.28.1
@@ -250,6 +247,8 @@ catalogs:
       specifier: ^5.1.2
       version: 5.1.2
 
+pnpmfileChecksum: sha256-wU+uZrI4/MZOAQmcCAmQNKkVOCWND9jMO1HgLrox+6c=
+
 importers:
 
   .:
@@ -279,9 +278,6 @@ importers:
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.7
-      clean-pkg-json:
-        specifier: 'catalog:'
-        version: 2.1.0
       esbuild:
         specifier: 'catalog:'
         version: 0.28.1
@@ -1382,11 +1378,6 @@ packages:
 
   character-entities-legacy@3.0.0:
     resolution: {integrity: sha512-RpPp0asT/6ufRm//AJVwpViZbGM/MkjQFxJccQRHmISF/22NBtsHqAWmL+/pmkPWoIUJdWyeVleTl1wydHATVQ==}
-
-  clean-pkg-json@2.1.0:
-    resolution: {integrity: sha512-bwxSL26Ud/EmAi2a/9+dh+7R5BtKya0ME81otnshTEoAOduNt96G3pqY5NHPXnjHk+FK7khpqxy8nCcDtN+GDQ==}
-    engines: {node: '>=22'}
-    hasBin: true
 
   clsx@2.1.1:
     resolution: {integrity: sha512-eYm0QWBtUrBWZWG0d386OGAw16Z995PiOVo2B7bjWSbHedGl5e0ZWaq65kOGgUSNesEIDkB9ISbTg/JK9dhCZA==}
@@ -2744,8 +2735,6 @@ snapshots:
   character-entities-html4@2.1.0: {}
 
   character-entities-legacy@3.0.0: {}
-
-  clean-pkg-json@2.1.0: {}
 
   clsx@2.1.1: {}
 
