@@ -86,11 +86,9 @@ Install the package:
 npm install -D unplugin-keywords
 ```
 
-The plugin is built on [unplugin](https://github.com/unjs/unplugin). The integration tests cover Vite, Rollup, Rolldown, esbuild, webpack, Rspack, and Rsbuild. The package also exposes a Bun adapter.
+The plugin is built on [unplugin](https://github.com/unjs/unplugin). Adapters are available for Vite, Rollup, Rolldown, esbuild, webpack, Rspack, Rsbuild, and Bun. Use `bundle: true` with esbuild.
 
-Use `bundle: true` for esbuild builds that import keywords.
-
-Configure your bundler. Example for Vite:
+Configure your bundler. The Vite adapter excludes keyword modules and keywordified dependencies from pre-bundling automatically.
 
 ```ts
 import { defineConfig } from 'vite';
@@ -108,24 +106,22 @@ export default defineConfig(({ mode }) => ({
 
 **Plugin Options:**
 
-- **`isDev`** _(boolean)_: When `true`, preserves the original keyword as a suffix in the generated identifier (e.g., `"zXpL21k.SET_USER"` instead of `"zXpL21k"`). The suffix is URL-safe and exposes the original name for debugging. Use the same mode on both sides of a shared contract.
-- **`secret`** _(string)_: Seed for the hashing and counter algorithms. Changing the secret rotates all generated identifiers globally—both the sequential counters (`~keywords`) and the deterministic hashes (`~keywords/public`).
-- **`exportMap`** _(boolean | string)_: Writes the keyword values loaded during a bundle build to a private JSON file. Pass a path or use `true` for `keywords.json` in the project root. The default is `false`.
+- **`isDev`** _(boolean)_: When `true`, adds a URL-safe suffix derived from the original keyword for debugging (e.g., `"zXpL21k.SET_USER"` instead of `"zXpL21k"`). Use the same mode across independent builds that share public keywords.
+- **`secret`** _(string)_: Seed for the hashing and counter algorithms. Changing the secret rotates identifiers across both `~keywords` and `~keywords/public`. Coordinate a secret change across every deployment that shares public keywords.
+- **`exportMap`** _(boolean | string)_: Exports a JSON file containing the generated keyword mappings for each namespace. When `true`, defaults to `keywords.json` in the project root. When a `string` is provided, it uses that as the file path. Default is `false`.
 
-Development tokens, exported dictionaries, generated declarations, and source maps containing original source are debugging or build inputs. Keep them outside production publishing paths.
+Keep exported keyword maps private. If you publish source maps with original source content, they can include original keyword names.
 
-Vite's development server preserves keyword imports and aliases in browser modules, so they are available by their authored names at a breakpoint. Bundled builds map transformed keyword references back to the original source when the bundler emits source maps.
-
-The bundler allocates runtime values as it loads keyword modules. It refreshes the declaration package under `node_modules/~keywords` from the modules it sees. For a clean checkout where TypeScript runs before the bundler, or for files outside the bundler graph, generate declarations with the CLI:
+To enable type checking and IDE auto-completion, execute the CLI. It will automatically generate type declarations and a `package.json` inside `node_modules/~keywords`, allowing your project to resolve the virtual modules:
 
 ```bash
 npx keywords
 ```
 
 > [!TIP]
-> The declarations describe keywords symbolically. They contain no seed or runtime dictionary.
+> During development, the plugin generates declarations for the files it processes. Run the CLI before standalone type checking or declaration emit on a clean checkout, or to include files outside the bundle.
 
-TypeScript resolves the generated package through its exports with `moduleResolution: "NodeNext"` or `"Bundler"`. When using a resolver that needs explicit aliases, point it at the declaration files:
+When you depend on keywordified libraries, the CLI includes installed direct and transitive dependencies marked `"keywordified": true`. TypeScript must resolve keyword imports in their `.d.ts` files even when your app never imports a keyword module itself. With `NodeNext` or `Bundler`, the generated package resolves when it is reachable from the importing file. If resolution fails, for example through a library linked from outside the project, add these `paths` in the consuming app’s `tsconfig.json`.
 
 ```json
 {
@@ -137,8 +133,6 @@ TypeScript resolves the generated package through its exports with `moduleResolu
   }
 }
 ```
-
-The CLI processes files as it discovers them. Concurrent reads share a 64 MiB budget for raw file buffers. Bazel applies the same read budget within each action and supplies the input files through the target graph.
 
 ## Tri-Module System
 
@@ -152,8 +146,6 @@ The CLI processes files as it discovers them. Concurrent reads share a 64 MiB bu
   Generates deterministic, key-derived hashes (e.g., `"z2pL21k"`). Reserved for contracts between **independently built applications** where dictionary synchronization is impossible—such as RPC schemas between separately deployed services, or `globalThis` variable sharing between isolated bundles. If both sides can pass through the same bundler, prefer `~keywords` instead.\
   _Convention:_ `import * as PK from '~keywords/public';`
 
-Public tokens retain the 2.x format and derivation. Use the same seed and mode across deployments that share a contract. A collision among values loaded in one build fails that build.
-
 - **`~keywords/raw` (Literal String):**
   Yields the exact, unobfuscated string literal (e.g., `"function"`, `"click"`). Provided for completeness. In practice, modern minifiers and gzip compression already handle string deduplication effectively, making this module unnecessary for most codebases.\
   _Convention:_ `import * as RK from '~keywords/raw';`
@@ -165,7 +157,7 @@ Use `K` by default. The decision to reach for `PK` should be driven by a single 
 
 When publishing libraries intended for consumers who also use `unplugin-keywords`, do not use the plugin during your library's build step. Instead, solely use the `keywords` CLI to generate types for development experience.
 
-Publish your `dist` code (.js & .d.ts) with the `import * as K from '~keywords'` statements intact, and add the `"keywordified": true` marker to your `package.json`:
+Publish your JavaScript and `.d.ts` files with their keyword imports intact. If you bundle the library, keep the keyword modules external in both outputs. Add the `"keywordified": true` marker to your `package.json`.
 
 ```json
 {
@@ -174,10 +166,10 @@ Publish your `dist` code (.js & .d.ts) with the `import * as K from '~keywords'`
 }
 ```
 
-During the final app build, include the library in the same bundler graph as the application so both use one local dictionary. The Vite adapter uses the `keywordified` marker to keep these dependencies available for transformation during dependency optimization and server-side resolution. For other bundlers, configure the application resolver to include the library in the bundle.
+Include every keywordified library used at runtime in the final app bundle, including transitive dependencies. The app and its libraries share the local keyword values in that build. Vite uses the `keywordified` marker to keep these libraries available for the plugin. With other bundlers, keep them out of the externals list.
 
 > [!NOTE]
-> **Declaration emit.** A computed property in an inferred export can become a producer-only literal in the emitted declaration. Use an [explicit type annotation](https://github.com/cueaz/keywordify/blob/72db77cd4f0dd6aa4e291a168e054b708aba1d30/keywordify/html/src/directive-helpers.ts#L57-L66) that refers to `[K.HTML]` or `typeof K.HTML`, and keep the keyword modules external in both the JavaScript and declaration bundlers. Run `keywords --check dist/index.d.ts` with the actual declaration files you publish. Older literals such as `"==.HTML"` lack reliable provenance. Re-emit those declarations from the annotated source.
+> **Declaration Emit.** Without an explicit annotation, TypeScript can emit a computed key such as `[K.HTML]` as a string literal. That literal carries the producer's placeholder value into the consumer's types. Give the exported object an explicit type annotation containing `[K.HTML]`, such as `{ readonly [K.HTML]: 1 }`. Run `npx keywords --check dist/index.d.ts` with the declaration files you publish. [See the annotation in keywordify](https://github.com/cueaz/keywordify/blob/72db77cd4f0dd6aa4e291a168e054b708aba1d30/keywordify/html/src/directive-helpers.ts#L57-L66).
 
 _For a real-world example, see [keywordify](https://github.com/cueaz/keywordify)._
 
