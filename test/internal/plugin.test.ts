@@ -43,8 +43,18 @@ afterEach(async () => {
   );
 });
 
-it('omits Farm from the public adapter registry', () => {
-  expect(adapters).not.toHaveProperty('farm');
+it('exports only the supported host adapters and the raw factory', () => {
+  expect(Object.keys(adapters).sort()).toEqual([
+    'bun',
+    'esbuild',
+    'raw',
+    'rolldown',
+    'rollup',
+    'rsbuild',
+    'rspack',
+    'vite',
+    'webpack',
+  ]);
 });
 
 it('reports an over-limit declaration refresh through the dev logger', async () => {
@@ -371,6 +381,41 @@ describe('Rollup keyword integration', () => {
       await build.close();
     }
   });
+
+  it.each(['generate', 'write'] as const)(
+    'does not publish a mapping when output fails during %s',
+    async (mode) => {
+      const root = await project();
+      const entry = join(root, 'entry.js');
+      const map = join(root, 'keywords.json');
+      const file = join(root, 'output.js');
+      await writeFile(entry, "export { privateField } from '~keywords';");
+      if (mode === 'write') await mkdir(file);
+      const build = await rollup({
+        input: entry,
+        plugins: [
+          rollupKeywords(root, { isDev: false, secret: '', exportMap: map }),
+          mode === 'generate' && {
+            name: 'reject-output',
+            generateBundle() {
+              throw new Error('Output rejected by a plugin.');
+            },
+          },
+        ],
+      });
+      try {
+        const output = build[mode]({ file });
+        if (mode === 'generate') {
+          await expect(output).rejects.toThrow('Output rejected by a plugin.');
+        } else {
+          await expect(output).rejects.toMatchObject({ path: file });
+        }
+        await expect(readFile(map)).rejects.toMatchObject({ code: 'ENOENT' });
+      } finally {
+        await build.close();
+      }
+    },
+  );
 
   it('discovers only actual modules, including generated modules, and shares one dictionary', async () => {
     const root = await project();

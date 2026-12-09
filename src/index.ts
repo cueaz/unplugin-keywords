@@ -36,7 +36,6 @@ const keywords: KeywordPlugins = {
       });
     },
   }),
-  unloader: adapters.unloader,
   bun,
   raw: adapters.raw,
 };

@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { build, context } from 'esbuild';
@@ -96,6 +96,51 @@ it('rejects exact keyword externals before writing the bundle', async () => {
       }),
     ).rejects.toThrow('Keyword imports must be bundled');
     await expect(readFile(outfile)).rejects.toMatchObject({ code: 'ENOENT' });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('isolates simultaneous builds that reuse a plugin instance', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'keywords-esbuild-projects-'));
+  try {
+    const plugin = keywords({
+      secret: 'fixture',
+      isDev: false,
+      exportMap: true,
+    });
+    const names = ['firstProjectField', 'secondProjectField'];
+    await Promise.all(
+      names.map(async (name) => {
+        const project = join(root, name);
+        await mkdir(project);
+        await writeFile(
+          join(project, 'entry.js'),
+          `import * as K from '~keywords'; export const value = K.${name};`,
+        );
+        await build({
+          absWorkingDir: project,
+          entryPoints: ['entry.js'],
+          bundle: true,
+          write: false,
+          logLevel: 'silent',
+          plugins: [plugin],
+        });
+      }),
+    );
+    for (const name of names) {
+      const project = join(root, name);
+      const map = JSON.parse(
+        await readFile(join(project, 'keywords.json'), 'utf8'),
+      );
+      const types = await readFile(
+        join(project, 'node_modules/~keywords/index.d.ts'),
+        'utf8',
+      );
+      expect(Object.keys(map.local)).toEqual([name]);
+      expect(types).toContain(name);
+      expect(types).not.toContain(names.find((other) => other !== name)!);
+    }
   } finally {
     await rm(root, { recursive: true, force: true });
   }

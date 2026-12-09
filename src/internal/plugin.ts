@@ -50,6 +50,16 @@ const externalKeyword = (): KeywordError =>
     'An unresolved keyword import reached an application bundle. Check external settings and plugin order.',
   );
 
+const rejectKeywordExternals = (external?: readonly string[]): void => {
+  // These adapters skip resolveId for exact matches in their external list.
+  if (external?.some((id) => !id.includes('*') && isKeywordModule(id))) {
+    throw new KeywordError(
+      'INVALID_OPTIONS',
+      'Keyword imports must be bundled. Remove keyword modules from the external list.',
+    );
+  }
+};
+
 interface NativeCompilation {
   errors: Error[];
   hooks: {
@@ -208,13 +218,28 @@ export const unpluginFactory: UnpluginFactory<Options, false> = (
       await writeText(resolve(root, file), allocation(context).serialize());
     }
   };
-  const generateBundle = async function (
-    this: Scope,
-    _: unknown,
-    bundle: OutputBundle,
-  ): Promise<void> {
-    verifyOutput(bundle);
-    await writeMap(this);
+  const outputHooks = {
+    generateBundle: {
+      order: 'post' as const,
+      async handler(
+        this: Scope,
+        _: unknown,
+        bundle: OutputBundle,
+        isWrite: boolean,
+      ) {
+        verifyOutput(bundle);
+        if (!isWrite) await writeMap(this);
+      },
+    },
+    ...(exportMap && {
+      writeBundle: {
+        order: 'post' as const,
+        sequential: true,
+        handler(this: Scope) {
+          return writeMap(this);
+        },
+      },
+    }),
   };
   const rememberParsed = ({
     id,
@@ -256,24 +281,26 @@ export const unpluginFactory: UnpluginFactory<Options, false> = (
         native.build.initialOptions.absWorkingDir
       ) {
         root = resolve(native.build.initialOptions.absWorkingDir);
+      } else if (native?.framework === 'bun' && native.build.config.root) {
+        root = resolve(native.build.config.root);
       }
     },
     async buildEnd(error?: unknown) {
-      if (esbuildSources || error) return;
+      if (esbuildSources || meta.framework === 'bun' || error) return;
       await flushDeclarations();
       await writeMap(this);
     },
     rollup: {
       moduleParsed: rememberParsed,
       shouldTransformCachedModule: restoreCachedRoutes,
-      generateBundle,
+      ...outputHooks,
       buildEnd(error) {
         return flushDeclarations(error, this.getModuleIds());
       },
     },
     rolldown: {
       moduleParsed: rememberParsed,
-      generateBundle,
+      ...outputHooks,
       buildEnd(error) {
         return flushDeclarations(error, this.getModuleIds());
       },
@@ -283,7 +310,7 @@ export const unpluginFactory: UnpluginFactory<Options, false> = (
       shouldTransformCachedModule({ meta }) {
         return !serve && meta.keywordInventory ? true : null;
       },
-      generateBundle,
+      ...outputHooks,
       async config(config) {
         const dependencies = [
           ...new Set(
@@ -347,13 +374,7 @@ export const unpluginFactory: UnpluginFactory<Options, false> = (
     },
     esbuild: {
       config({ external }) {
-        // unplugin skips resolveId for exact matches in esbuild's external list.
-        if (external?.some((id) => !id.includes('*') && isKeywordModule(id))) {
-          throw new KeywordError(
-            'INVALID_OPTIONS',
-            'Keyword imports must be bundled. Remove keyword modules from the esbuild external list.',
-          );
-        }
+        rejectKeywordExternals(external);
       },
       setup(build) {
         build.onEnd(async (result: { errors: readonly unknown[] }) => {
@@ -361,6 +382,18 @@ export const unpluginFactory: UnpluginFactory<Options, false> = (
           await flushDeclarations(undefined, esbuildSources);
           await writeMap({
             getNativeBuildContext: () => ({ framework: 'esbuild', build }),
+          });
+        });
+      },
+    },
+    bun: {
+      setup(build) {
+        rejectKeywordExternals(build.config.external);
+        build.onEnd(async (result: { success: boolean }) => {
+          if (!result.success) return;
+          await flushDeclarations();
+          await writeMap({
+            getNativeBuildContext: () => ({ framework: 'bun', build }),
           });
         });
       },

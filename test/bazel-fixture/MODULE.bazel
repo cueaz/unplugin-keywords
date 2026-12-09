@@ -18,9 +18,9 @@ use_repo(telemetry, "aspect_tools_telemetry_report")
 npm = use_extension("@aspect_rules_js//npm:extensions.bzl", "npm")
 npm.npm_translate_lock(
     name = "npm",
+    data = ["//:pnpm-workspace.yaml"],
     pnpm_lock = "//:pnpm-lock.yaml",
     run_lifecycle_hooks = False,
-    verify_node_modules_ignored = "//:.bazelignore",
 )
 use_repo(npm, "npm")
 
