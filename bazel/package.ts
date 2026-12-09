@@ -49,12 +49,16 @@ try {
     { env: tarEnv },
   );
 
-  const { exports, version } = JSON.parse(
+  const manifest = JSON.parse(
     await readFile(join(stage, 'package.json'), 'utf8'),
   ) as {
     exports: Record<string, string | Record<string, string>>;
     version: string;
   };
+  if ('scripts' in manifest || 'devDependencies' in manifest) {
+    throw new Error('The npm archive contains development metadata.');
+  }
+  const { exports, version } = manifest;
   await Promise.all(
     Object.values(exports)
       .flatMap((entry) =>
@@ -69,22 +73,8 @@ try {
     throw new Error('Expected a package version that can be used in Bzlmod.');
   }
 
-  // The cleaner rewrites package.json. Run it only against the staged package.
-  const cleaner = fileURLToPath(
-    new URL('../node_modules/clean-pkg-json/dist/index.mjs', import.meta.url),
-  );
-  execFileSync(process.execPath, [cleaner], { cwd: stage, stdio: 'inherit' });
-  const publishArchive = join(scratch, 'publish.tgz');
   if (npmDestination) {
     await mkdir(dirname(npmDestination), { recursive: true });
-    execFileSync(
-      'pnpm',
-      ['pack', '--ignore-scripts', '--out', publishArchive],
-      {
-        cwd: stage,
-        stdio: 'inherit',
-      },
-    );
   }
   const moduleFile = await readFile(join(root, 'MODULE.bazel'), 'utf8');
   const moduleDeclaration = 'module(name = "unplugin_keywords")';
@@ -138,7 +128,7 @@ try {
     { env: tarEnv, stdio: 'inherit' },
   );
   await rename(archive, destination);
-  if (npmDestination) await rename(publishArchive, npmDestination);
+  if (npmDestination) await rename(npmArchive, npmDestination);
 } finally {
   await rm(scratch, { recursive: true, force: true });
 }

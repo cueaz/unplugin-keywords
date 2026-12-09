@@ -95,7 +95,6 @@
     "@mdn/browser-compat-data": "catalog:",
     "@tsconfig/bases": "catalog:",
     "@types/node": "catalog:",
-    "clean-pkg-json": "catalog:",
     "esbuild": "catalog:",
     "globals": "catalog:",
     "json5": "catalog:",

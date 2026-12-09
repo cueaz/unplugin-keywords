@@ -9,7 +9,6 @@ catalog:
   '@resvg/resvg-js': ^2.6.2
   '@tsconfig/bases': ^1.0.28
   '@types/node': ^26.6.7
-  clean-pkg-json: ^2.1.0
   esbuild: 0.28.1
   globals: ^17.15.0
   ignore: ^7.0.17
