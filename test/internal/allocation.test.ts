@@ -107,8 +107,9 @@ describe('allocation and semantic boundaries', () => {
   });
 });
 
-it('inventories Svelte erased types, module-to-instance references, and template uses', async () => {
-  const source = `<script module lang="ts">
+describe('Svelte keyword inventory', () => {
+  it('inventories Svelte erased types, module-to-instance references, and template uses', async () => {
+    const source = `<script module lang="ts">
     import * as K from '~keywords';
     export type ModuleKey = typeof K.moduleOnly;
   </script>
@@ -117,15 +118,16 @@ it('inventories Svelte erased types, module-to-instance references, and template
     const field = K.field;
   </script>
   <div data-key={K.templateOnly}>{field}</div>`;
-  expect(
-    (await extractSourceKeywords(source, 'Component.svelte')).local,
-  ).toEqual(new Set(['moduleOnly', 'instanceOnly', 'field', 'templateOnly']));
-});
+    expect(
+      (await extractSourceKeywords(source, 'Component.svelte')).local,
+    ).toEqual(new Set(['moduleOnly', 'instanceOnly', 'field', 'templateOnly']));
+  });
 
-it('respects Svelte instance shadowing without assigning ordinary properties to the keyword inventory', async () => {
-  const source = `<script module>import * as K from '~keywords'; export const value = K.moduleField;</script>
+  it('respects Svelte instance shadowing without assigning ordinary properties to the keyword inventory', async () => {
+    const source = `<script module>import * as K from '~keywords'; export const value = K.moduleField;</script>
   <script>function render(K) { return K.ordinary; }</script><div>{render({ordinary: 'ok'})}</div>`;
-  expect(
-    (await extractSourceKeywords(source, 'Component.svelte')).local,
-  ).toEqual(new Set(['moduleField']));
+    expect(
+      (await extractSourceKeywords(source, 'Component.svelte')).local,
+    ).toEqual(new Set(['moduleField']));
+  });
 });

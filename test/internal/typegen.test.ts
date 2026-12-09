@@ -14,27 +14,27 @@ import {
   writeDeclarations,
 } from '../../src/internal/typegen.js';
 
-it('checks the size of all declarations before writing any package file', async ({
-  onTestFinished,
-}) => {
-  const directory = await mkdtemp(join(tmpdir(), 'keyword-typegen-'));
-  onTestFinished(() => rm(directory, { recursive: true, force: true }));
-  const previousLimit = limits.sourceSetBytes;
-  limits.sourceSetBytes = 160;
-  try {
-    const keywords = emptyKeywords();
-    keywords.local.add('firstField');
-    keywords.public.add('secondField');
-    await expect(writeDeclarations(directory, keywords)).rejects.toThrow(
-      '[INPUT_LIMIT]',
-    );
-    expect(await readdir(directory)).toEqual([]);
-  } finally {
-    limits.sourceSetBytes = previousLimit;
-  }
-});
-
 describe('internal/typegen', () => {
+  it('checks the size of all declarations before writing any package file', async ({
+    onTestFinished,
+  }) => {
+    const directory = await mkdtemp(join(tmpdir(), 'keyword-typegen-'));
+    onTestFinished(() => rm(directory, { recursive: true, force: true }));
+    const previousLimit = limits.sourceSetBytes;
+    limits.sourceSetBytes = 160;
+    try {
+      const keywords = emptyKeywords();
+      keywords.local.add('firstField');
+      keywords.public.add('secondField');
+      await expect(writeDeclarations(directory, keywords)).rejects.toThrow(
+        '[INPUT_LIMIT]',
+      );
+      expect(await readdir(directory)).toEqual([]);
+    } finally {
+      limits.sourceSetBytes = previousLimit;
+    }
+  });
+
   describe('generateTypeDeclaration', () => {
     it('generates correct typescript definitions for an empty set', () => {
       const keywords = new Set<string>();
