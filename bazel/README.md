@@ -163,7 +163,7 @@ Build the final artifact with `bazel build //app:bundle`. The bundle is written 
 
 Rolldown and esbuild use the same Bazel target layout. Link the selected npm package and register `unplugin-keywords/rolldown` or `unplugin-keywords/esbuild` in that bundler's plugin list. The integration test builds all three bundles from the same TypeScript targets. See the [runtime target](../test/bazel-fixture/packages/runtime/BUILD.bazel) and [bundler entry point](../test/bazel-fixture/bundle.mjs).
 
-The keyword declaration actions and the bundle action above opt out of remote execution and caching and request network isolation from the build sandbox. If the workspace enables remote TypeScript execution, that compiler action sends its declared inputs, including the generated keyword declarations, to the configured executor. Debug mode, original source content in source maps, and the explicit mapping export can carry original names.
+Keyword-aware TypeScript targets and the example bundle run locally and stay out of the remote cache with Bazel’s default tag propagation. Their actions request network isolation when sandboxed. Debug mode, original sources in source maps, and the mapping export can carry original names.
 
 ### Export a private keyword map
 

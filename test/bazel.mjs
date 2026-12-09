@@ -82,9 +82,10 @@ try {
     moduleContents,
     /^module\(name = "unplugin_keywords", version = /,
   );
+  assert.match(bazelFiles, /^\.\/bazel\/json5\.LICENSE\.md$/m);
   assert.doesNotMatch(
     archiveEntry('bazel-runtime/config.mjs'),
-    /from "(?:ignore|p-limit|unplugin|@babel\/core|svelte)/,
+    /from "(?:ignore|json5|p-limit|unplugin|@babel\/core|svelte)/,
   );
   assert.doesNotMatch(
     archiveEntry('bazel-runtime/types.mjs'),
@@ -122,6 +123,36 @@ try {
     '//packages/app:app_typecheck',
     '//packages/runtime:bundles',
   ]);
+  const { actions, targets } = JSON.parse(
+    bazel(
+      [
+        'aquery',
+        'mnemonic("^(Keyword.*|TsProject.*|TsValidateOptions)$", deps(//packages/app:app))',
+        '--output=jsonproto',
+      ],
+      'pipe',
+    ),
+  );
+  const labels = new Map(targets.map(({ id, label }) => [id, label]));
+  const keywordActions = actions.filter(
+    ({ targetId }) => labels.get(targetId) !== '//packages/reference:reference',
+  );
+  for (const mnemonic of [
+    'KeywordPublic',
+    'TsProjectEmit',
+    'TsProjectCheck',
+    'TsValidateOptions',
+  ]) {
+    assert(
+      keywordActions.some((action) => action.mnemonic === mnemonic),
+      mnemonic,
+    );
+  }
+  for (const { mnemonic, executionInfo = [] } of keywordActions) {
+    const requirements = executionInfo.map(({ key }) => key);
+    assert(requirements.includes('no-remote'), mnemonic);
+    assert(requirements.includes('block-network'), mnemonic);
+  }
   const adapterDeps = bazel(
     ['cquery', 'deps(@unplugin_keywords//:adapters)', '--output=label'],
     'pipe',
@@ -310,6 +341,16 @@ export const invalid = K[process.env.DYNAMIC!];
       '--registry=https://bcr.bazel.build',
     ]);
   const checkConfigDiagnostics = async () => {
+    const undeclared = join(root, 'undeclared-tsconfig.json');
+    await writeFile(undeclared, '{"compilerOptions":{"strict":true}}\n');
+    await writeStandalone(
+      'tsconfig.json',
+      `${JSON.stringify({ extends: undeclared })}\n`,
+    );
+    assert.throws(
+      () => standaloneBazel(['build', '//:lib_keyword_config'], 'pipe'),
+      (error) => error.status !== 0 && /TS(?:5083|6053)/.test(error.stderr),
+    );
     await writeStandalone(
       'tsconfig.json',
       '{"compilerOptions":{"notACompilerOption":true}}\n',

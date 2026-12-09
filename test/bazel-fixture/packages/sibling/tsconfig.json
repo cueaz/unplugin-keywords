@@ -4,5 +4,8 @@
     "composite": true,
     "declaration": true
   },
-  "references": [{ "path": "../reference" }]
+  "references": [
+    // Keep project references when generating the keyword config.
+    { "path": "../reference" }
+  ]
 }
