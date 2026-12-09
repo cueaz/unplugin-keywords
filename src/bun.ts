@@ -12,8 +12,11 @@ import type { SetupPlugin } from './internal/registration.js';
 
 const adapter = createBunPlugin<Options, false>(unpluginFactory);
 const keywords = (options: Options): SetupPlugin => ({
-  ...adapter(options),
   name: PLUGIN_NAME,
+  setup(context) {
+    const plugin = adapter(options);
+    return plugin.setup(context as Parameters<typeof plugin.setup>[0]);
+  },
 });
 
 export default keywords;

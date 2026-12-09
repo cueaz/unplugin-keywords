@@ -560,7 +560,7 @@ const compile = (
         path,
         id,
         'UNSAFE_DECLARATION',
-        'A producer placeholder was flattened into a published literal. Preserve its symbolic typeof K/PK annotation before publishing.',
+        'A producer placeholder was flattened into a published literal. Use an explicit type annotation that preserves the keyword reference.',
       );
     }
   };

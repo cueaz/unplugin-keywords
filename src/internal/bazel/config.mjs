@@ -15,6 +15,20 @@ const require = createRequire(import.meta.url);
 const configErrors = (errors) =>
   errors.filter(({ code }) => code !== 18002 && code !== 18003);
 
+const reportNativeConfigErrors = (errors, file) => {
+  const diagnostics = configErrors(errors);
+  if (diagnostics.length) {
+    throw new Error(
+      diagnostics
+        .map(
+          ({ fileName, code, text }) =>
+            `${fileName ?? file}: TS${code}: ${text}`,
+        )
+        .join('\n'),
+    );
+  }
+};
+
 const readClassicConfig = (ts, file) => {
   const diagnostics = [];
   const config = ts.getParsedCommandLineOfConfigFile(
@@ -66,23 +80,20 @@ const readNativeConfig = async (dir, { exports, bin }, file) => {
       : { getAccessibleEntries },
   });
   try {
-    const config = api.parseConfigFile(file);
     if (publicApi) {
-      const diagnostics = configErrors(config.errors);
-      if (diagnostics.length) {
-        throw new Error(
-          diagnostics
-            .map(
-              ({ fileName, code, text }) =>
-                `${fileName ?? file}: TS${code}: ${text}`,
-            )
-            .join('\n'),
-        );
-      }
+      const config = api.parseConfigFile(file);
+      reportNativeConfigErrors(config.errors, file);
       return { ...config.options, projectReferences: config.projectReferences };
     }
-    // 7.0 exposes the inherited paths base through the API and references
-    // through --showConfig. Both use this target's TypeScript package.
+    const project = api
+      .updateSnapshot({ openProjects: [file] })
+      .getProject(file);
+    if (!project) throw new Error(`Cannot open TypeScript config: ${file}`);
+    reportNativeConfigErrors(
+      project.program.getConfigFileParsingDiagnostics(),
+      file,
+    );
+    // The 7.0 config API does not return project references.
     const shown = JSON.parse(
       execFileSync(
         process.execPath,
@@ -98,7 +109,7 @@ const readNativeConfig = async (dir, { exports, bin }, file) => {
       ),
     );
     return {
-      ...config.options,
+      ...project.compilerOptions,
       projectReferences: shown.references?.map((reference) => ({
         ...reference,
         path: resolve(dirname(file), reference.path),

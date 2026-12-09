@@ -129,7 +129,7 @@ try {
   assert.match(adapterDeps, /:node_modules\/unplugin\s/);
   assert.doesNotMatch(
     adapterDeps,
-    /:node_modules\/(?:\.aspect_rules_js\/)?(?:esbuild|rolldown|rollup|vite)(?:@|\s)/,
+    /:node_modules\/(?:\.aspect_rules_js\/)?(?:@(?:esbuild|rollup|rolldown|typescript)\/|(?:esbuild|rolldown|rollup|tsdown|typescript|typescript6|vite|vitest)(?:@|\s))/,
   );
   assert.deepEqual(
     JSON.parse(
@@ -309,6 +309,20 @@ export const invalid = K[process.env.DYNAMIC!];
       `--registry=${pathToFileURL(localRegistry).href}`,
       '--registry=https://bcr.bazel.build',
     ]);
+  const checkConfigDiagnostics = async () => {
+    await writeStandalone(
+      'tsconfig.json',
+      '{"compilerOptions":{"notACompilerOption":true}}\n',
+    );
+    assert.throws(
+      () => standaloneBazel(['build', '//:lib_keyword_config'], 'pipe'),
+      (error) => error.status !== 0 && /TS5023/.test(error.stderr),
+    );
+    await writeStandalone(
+      'tsconfig.json',
+      '{"compilerOptions":{"module":"NodeNext"}}\n',
+    );
+  };
   standaloneStarted = true;
   standaloneBazel(['build', '//:lib_types']);
   assert.match(
@@ -322,6 +336,7 @@ export const invalid = K[process.env.DYNAMIC!];
     ),
     /componentField/,
   );
+  await checkConfigDiagnostics();
 
   await writeStandalone(
     'MODULE.bazel',
@@ -338,14 +353,7 @@ use_repo(typescript, "npm_typescript")
     'pipe',
   );
   assert.match(readVersion, /Version 6\.0\.3/);
-  await writeStandalone(
-    'tsconfig.json',
-    '{"compilerOptions":{"notACompilerOption":true}}\n',
-  );
-  assert.throws(
-    () => standaloneBazel(['build', '//:lib_keyword_config'], 'pipe'),
-    (error) => error.status !== 0 && /TS5023/.test(error.stderr),
-  );
+  await checkConfigDiagnostics();
 } finally {
   if (standaloneStarted) runBazel(standalone, ['clean', '--expunge'], 'pipe');
   if (started) {
