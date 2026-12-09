@@ -1,4 +1,5 @@
 load("@aspect_rules_js//js:defs.bzl", "js_binary")
+load("@aspect_rules_js//npm:defs.bzl", "npm_link_package")
 load("@aspect_tools_telemetry_report//:defs.bzl", "TELEMETRY")
 load("@npm//:defs.bzl", "npm_link_all_packages")
 load("@unplugin_keywords//bazel:npm.bzl", "npm_link_unplugin_keywords")
@@ -13,6 +14,13 @@ genrule(
 )
 
 npm_link_unplugin_keywords()
+
+npm_link_package(
+    name = "node_modules/fixture-tsconfig",
+    src = "//config/preset",
+    package = "fixture-tsconfig",
+    version = "1.0.0",
+)
 
 js_binary(
     name = "bundle_tool",

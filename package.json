@@ -101,6 +101,7 @@
     "clean-pkg-json": "catalog:",
     "esbuild": "catalog:",
     "globals": "catalog:",
+    "json5": "catalog:",
     "rolldown": "catalog:",
     "rollup": "catalog:",
     "tsdown": "catalog:",

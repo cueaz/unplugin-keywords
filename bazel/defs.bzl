@@ -8,6 +8,7 @@ _TSC = Label("@npm_typescript//:tsc")
 _TSC_WORKER = Label("@npm_typescript//:tsc_worker")
 _VALIDATOR = Label("@npm_typescript//:validator")
 _TYPESCRIPT = Label("@npm_typescript//:node_modules/typescript/dir")
+_KEYWORD_EXECUTION = {"no-remote": "1", "block-network": "1"}
 
 _KeywordPublicInfo = provider(
     doc = "The public keyword interface of a keyword-aware project.",
@@ -35,22 +36,23 @@ _keyword_dependencies = aspect(
     attr_aspects = ["deps"],
 )
 
-def _run(ctx, executable, output, files, outputs, mnemonic, extra_inputs = depset(), values = [], tools = []):
+def _run(ctx, executable, output, files, outputs, mnemonic, extra_inputs = depset(), values = [], config_inputs = depset(), tools = []):
     args = ctx.actions.args()
     args.use_param_file("@%s", use_always = True)
     args.set_param_file_format("multiline")
     args.add(output)
     args.add_all(files)
     args.add_all(values, expand_directories = False)
+    args.add_all(config_inputs)
     js_binary_lib.run_binary_action(
         ctx,
         executable = executable,
         arguments = [args],
-        inputs = depset(files, transitive = [extra_inputs]),
+        inputs = depset(transitive = [files, extra_inputs, config_inputs]),
         outputs = outputs,
         tools = tools,
         env = {"JS_BINARY__NO_CD_BINDIR": "1"},
-        execution_requirements = {"no-remote": "1", "block-network": "1"},
+        execution_requirements = _KEYWORD_EXECUTION,
         mnemonic = mnemonic,
     )
 
@@ -62,7 +64,7 @@ def _context_impl(ctx):
         if f.extension in ("ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs", "svelte")
     ]
     extractor = ctx.attr._extract_svelte if any([f.extension == "svelte" for f in srcs]) else ctx.attr._extract
-    _run(ctx, extractor[DefaultInfo].files_to_run, source_manifest, srcs, [source_manifest], "KeywordSource")
+    _run(ctx, extractor[DefaultInfo].files_to_run, source_manifest, depset(srcs), [source_manifest], "KeywordSource")
 
     directory = ctx.label.name
     types = [
@@ -71,7 +73,7 @@ def _context_impl(ctx):
     ]
     metadata = ctx.actions.declare_file(directory + "/package.json")
     manifests = depset([source_manifest], transitive = _dependency_manifests(ctx.attr.deps))
-    _run(ctx, ctx.attr._types[DefaultInfo].files_to_run, metadata, manifests.to_list(), types + [metadata], "KeywordTypes")
+    _run(ctx, ctx.attr._types[DefaultInfo].files_to_run, metadata, manifests, types + [metadata], "KeywordTypes")
 
     config = ctx.actions.declare_file(ctx.label.name + ".json")
     base_inputs = ctx.attr.base[TsConfigInfo].deps
@@ -86,12 +88,13 @@ def _context_impl(ctx):
         ctx,
         ctx.attr._config[DefaultInfo].files_to_run,
         config,
-        [ctx.file.base],
+        depset([ctx.file.base]),
         [config],
         "KeywordConfig",
-        depset([ctx.file.typescript], transitive = [base_inputs, compiler_data]),
+        depset([ctx.file.typescript], transitive = [compiler_data]),
         # The config references this path. Only tsc needs the generated files as inputs.
         [metadata, "true" if ctx.attr.declaration else "false", ctx.file.typescript],
+        config_inputs = base_inputs,
         tools = [compiler[DefaultInfo].files_to_run],
     )
     return [
@@ -136,7 +139,7 @@ def _library_impl(ctx):
         return providers + [library[OutputGroupInfo]]
 
     manifest = ctx.actions.declare_file(ctx.label.name + ".keyword-public.json")
-    _run(ctx, ctx.attr._extract[DefaultInfo].files_to_run, manifest, declared_types, [manifest], "KeywordPublic")
+    _run(ctx, ctx.attr._extract[DefaultInfo].files_to_run, manifest, depset(declared_types), [manifest], "KeywordPublic")
 
     # Validate emitted declarations even when the producer is built on its own.
     groups = {key: getattr(library[OutputGroupInfo], key) for key in dir(library[OutputGroupInfo])}
@@ -185,6 +188,10 @@ def keyword_ts_project(
         typescript: TypeScript package directory belonging to a custom tsc executable.
         **kwargs: Additional ts_project attributes such as visibility or tags.
     """
+
+    # Every action owned by the keyword target stays on the local side of the boundary.
+    tags = kwargs.get("tags", [])
+    kwargs["tags"] = tags + [tag for tag in _KEYWORD_EXECUTION if tag not in tags]
     common = {
         key: kwargs[key]
         for key in ("testonly", "tags", "target_compatible_with")
