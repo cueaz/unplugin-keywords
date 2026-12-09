@@ -45,300 +45,370 @@ afterEach(async () => {
   );
 });
 
-it('exports only the supported host adapters and the raw factory', () => {
-  expect(Object.keys(adapters).sort()).toEqual([
-    'bun',
-    'esbuild',
-    'raw',
-    'rolldown',
-    'rollup',
-    'rsbuild',
-    'rspack',
-    'vite',
-    'webpack',
-  ]);
-});
-
-it('rejects invalid runtime options at the common plugin boundary', () => {
-  expect(() => Reflect.apply(adapters.rollup, undefined, [])).toThrow(
-    '[INVALID_OPTIONS]',
-  );
-  expect(() =>
-    adapters.rollup({ isDev: false, secret: 'seed', exportMap: '' }),
-  ).toThrow('[INVALID_OPTIONS]');
-  expect(() =>
-    adapters.raw(
-      { isDev: false, secret: 'seed', exportMap: '\0' },
-      { framework: 'rollup' },
-    ),
-  ).toThrow('[INVALID_OPTIONS]');
-});
-
-it('keeps maps owned by each graph when one Rolldown registration is reused', async () => {
-  const root = await project();
-  const map = join(root, 'keywords.json');
-  const plugin = rolldownKeywords({
-    isDev: false,
-    secret: 'shared',
-    exportMap: map,
-  });
-  const build = async (name: string) => {
-    const input = join(root, `${name}.js`);
-    await writeFile(input, `export { ${name} as value } from '~keywords';`);
-    return rolldown({ input, plugins: [Promise.resolve([false, plugin])] });
-  };
-  const first = await build('firstField');
-  const second = await build('secondField');
-  try {
-    await second.generate({ format: 'es' });
-    expect(JSON.parse(await readFile(map, 'utf8')).local).toHaveProperty(
-      'secondField',
-    );
-    await first.generate({ format: 'es' });
-    expect(Object.keys(JSON.parse(await readFile(map, 'utf8')).local)).toEqual([
-      'firstField',
+describe('plugin API', () => {
+  it('exports only the supported host adapters and the raw factory', () => {
+    expect(Object.keys(adapters).sort()).toEqual([
+      'bun',
+      'esbuild',
+      'raw',
+      'rolldown',
+      'rollup',
+      'rsbuild',
+      'rspack',
+      'vite',
+      'webpack',
     ]);
-  } finally {
-    await Promise.all([first.close(), second.close()]);
-  }
-});
-
-it('isolates declarations and maps across Vite projects sharing one registration', async () => {
-  const plugin = viteKeywords({
-    isDev: false,
-    secret: 'shared',
-    exportMap: true,
   });
-  const projects = await Promise.all(
-    ['northField', 'southField'].map(async (key) => {
-      const root = await project();
-      const entry = join(root, 'index.js');
-      await writeFile(entry, `export { ${key} as value } from '~keywords';`);
-      return { root, entry, key };
-    }),
-  );
-  await Promise.all(
-    projects.map(({ root, entry }) =>
-      viteBuild({
-        root,
-        configFile: false,
-        logLevel: 'silent',
-        build: { lib: { entry, formats: ['es'] }, write: false },
-        plugins: [plugin],
-      }),
-    ),
-  );
-  for (const { root, key } of projects) {
-    expect(
-      Object.keys(
-        JSON.parse(await readFile(join(root, 'keywords.json'), 'utf8')).local,
+
+  it('rejects invalid runtime options at the common plugin boundary', () => {
+    expect(() => Reflect.apply(adapters.rollup, undefined, [])).toThrow(
+      '[INVALID_OPTIONS]',
+    );
+    expect(() =>
+      adapters.rollup({ isDev: false, secret: 'seed', exportMap: '' }),
+    ).toThrow('[INVALID_OPTIONS]');
+    expect(() =>
+      adapters.raw(
+        { isDev: false, secret: 'seed', exportMap: '\0' },
+        { framework: 'rollup' },
       ),
-    ).toEqual([key]);
-    const declarations = await readFile(
-      join(root, 'node_modules/~keywords/index.d.ts'),
-      'utf8',
-    );
-    expect(declarations).toContain(key);
-    expect(declarations).not.toContain(
-      key === 'northField' ? 'southField' : 'northField',
-    );
-  }
+    ).toThrow('[INVALID_OPTIONS]');
+  });
 });
 
-it('reports an over-limit declaration refresh through the dev logger', async () => {
-  const root = await project();
-  const inventory = new DeclarationInventory(() => join(root, 'types'));
-  const keys = emptyKeywords();
-  keys.local.add('one').add('two');
-  inventory.update('entry.js', keys);
-  const onError = vi.fn();
-  const countLimit = limits.keywordCount;
-  vi.useFakeTimers();
-  try {
-    limits.keywordCount = 1;
-    inventory.schedule(onError);
-    await vi.runAllTimersAsync();
-    expect(onError).toHaveBeenCalledWith(
-      expect.objectContaining({ code: 'INPUT_LIMIT' }),
+describe('Rolldown keyword integration', () => {
+  it('rejects a private map inside the configured output directory', async () => {
+    const root = await project();
+    const input = join(root, 'entry.js');
+    const dir = join(root, 'dist');
+    const map = join(dir, 'private.json');
+    await writeFile(
+      input,
+      "export { privateField as token } from '~keywords';",
     );
-    await expect(
-      readFile(join(root, 'types/index.d.ts')),
-    ).rejects.toMatchObject({
-      code: 'ENOENT',
+    const bundle = await rolldown({
+      input,
+      plugins: [
+        rolldownKeywords({ isDev: false, secret: 'fixture', exportMap: map }),
+      ],
     });
-  } finally {
-    limits.keywordCount = countLimit;
-    vi.useRealTimers();
-  }
+    try {
+      await expect(bundle.write({ dir })).rejects.toThrow(
+        'Place the private keyword map outside the bundle outputs.',
+      );
+      await expect(readFile(map)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      await bundle.close();
+    }
+  });
+
+  it('keeps maps owned by each graph when one Rolldown registration is reused', async () => {
+    const root = await project();
+    const map = join(root, 'keywords.json');
+    const plugin = rolldownKeywords({
+      isDev: false,
+      secret: 'shared',
+      exportMap: map,
+    });
+    const build = async (name: string) => {
+      const input = join(root, `${name}.js`);
+      await writeFile(input, `export { ${name} as value } from '~keywords';`);
+      return rolldown({ input, plugins: [Promise.resolve([false, plugin])] });
+    };
+    const first = await build('firstField');
+    const second = await build('secondField');
+    try {
+      await second.generate({ format: 'es' });
+      expect(JSON.parse(await readFile(map, 'utf8')).local).toHaveProperty(
+        'secondField',
+      );
+      await first.generate({ format: 'es' });
+      expect(
+        Object.keys(JSON.parse(await readFile(map, 'utf8')).local),
+      ).toEqual(['firstField']);
+    } finally {
+      await Promise.all([first.close(), second.close()]);
+    }
+  });
 });
 
-it('refreshes real declaration modules during Vite dev, including erased TypeScript uses', async () => {
-  const root = await project();
-  const source = join(root, 'entry.ts');
-  const declarations = join(root, 'node_modules/~keywords/index.d.ts');
-  await writeFile(
-    source,
-    "import * as K from '~keywords'; export type Visible = typeof K.erasedType;",
-  );
-  const server = await createServer({
-    root,
-    configFile: false,
-    server: {
-      middlewareMode: true,
-      watch: null,
-      ws: false,
-      fs: { allow: [root] },
+describe('declaration refresh', () => {
+  it('reports an over-limit declaration refresh through the dev logger', async () => {
+    const root = await project();
+    const inventory = new DeclarationInventory(() => join(root, 'types'));
+    const keys = emptyKeywords();
+    keys.local.add('one').add('two');
+    inventory.update('entry.js', keys);
+    const onError = vi.fn();
+    const countLimit = limits.keywordCount;
+    vi.useFakeTimers();
+    try {
+      limits.keywordCount = 1;
+      inventory.schedule(onError);
+      await vi.runAllTimersAsync();
+      expect(onError).toHaveBeenCalledWith(
+        expect.objectContaining({ code: 'INPUT_LIMIT' }),
+      );
+      await expect(
+        readFile(join(root, 'types/index.d.ts')),
+      ).rejects.toMatchObject({
+        code: 'ENOENT',
+      });
+    } finally {
+      limits.keywordCount = countLimit;
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('Vite keyword integration', () => {
+  it.each(['dist', 'public'])(
+    'rejects a private map inside %s',
+    async (dir) => {
+      const root = await project();
+      const entry = join(root, 'entry.js');
+      const map = join(dir, 'private.json');
+      await writeFile(
+        entry,
+        "export { privateField as token } from '~keywords';",
+      );
+      await expect(
+        viteBuild({
+          root,
+          configFile: false,
+          logLevel: 'silent',
+          plugins: [
+            viteKeywords({ isDev: false, secret: 'fixture', exportMap: map }),
+          ],
+          build: { lib: { entry, formats: ['es'] } },
+        }),
+      ).rejects.toThrow(
+        'Place the private keyword map outside the bundle outputs.',
+      );
+      await expect(readFile(join(root, map))).rejects.toMatchObject({
+        code: 'ENOENT',
+      });
     },
-    optimizeDeps: { noDiscovery: true },
-    plugins: [viteKeywords({ isDev: true, secret: 'test-only' })],
-  });
-  try {
-    await server.transformRequest('/entry.ts');
-    await expect
-      .poll(() => readFile(declarations, 'utf8').catch(() => ''))
-      .toContain('erasedType');
-    await rm(source);
-    await server.environments.client.pluginContainer.watchChange(source, {
-      event: 'delete',
+  );
+
+  it('isolates declarations and maps across Vite projects sharing one registration', async () => {
+    const plugin = viteKeywords({
+      isDev: false,
+      secret: 'shared',
+      exportMap: true,
     });
-    await expect
-      .poll(() => readFile(declarations, 'utf8'))
-      .not.toContain('erasedType');
-  } finally {
-    await server.close();
-  }
-});
-
-it('includes a linked keywordified dependency by its installed name in Vite SSR', async () => {
-  const root = await project();
-  const library = join(root, 'published');
-  await mkdir(library);
-  await writeFile(
-    join(root, 'package.json'),
-    JSON.stringify({
-      type: 'module',
-      dependencies: { 'linked-fixture': '1.0.0' },
-    }),
-  );
-  await writeFile(
-    join(library, 'package.json'),
-    JSON.stringify({
-      name: 'upstream-name',
-      keywordified: true,
-      type: 'module',
-      exports: './index.js',
-    }),
-  );
-  await writeFile(
-    join(library, 'index.js'),
-    "import * as K from '~keywords'; export const state = {[K.linkedField]: 42};",
-  );
-  await mkdir(join(root, 'node_modules'));
-  await symlink(library, join(root, 'node_modules/linked-fixture'), 'junction');
-  await writeFile(
-    join(root, 'entry.js'),
-    "import * as K from '~keywords'; import { state } from 'linked-fixture'; export const value = state[K.linkedField];",
-  );
-  const server = await createServer({
-    root,
-    configFile: false,
-    logLevel: 'silent',
-    server: { middlewareMode: true, watch: null, ws: false },
-    optimizeDeps: { noDiscovery: true },
-    plugins: [viteKeywords({ isDev: false, secret: 'test-only' })],
-  });
-  try {
-    expect(server.config.optimizeDeps.exclude).toContain('linked-fixture');
-    expect(server.config.ssr.noExternal).toContain('linked-fixture');
-    expect((await server.ssrLoadModule('/entry.js')).value).toBe(42);
-  } finally {
-    await server.close();
-  }
-});
-
-it('preserves authored bindings in Vite client modules and evaluates the same imports in SSR', async () => {
-  const root = await project();
-  const longKey = 'x'.repeat(12_000);
-  await writeFile(
-    join(root, 'entry.js'),
-    [
-      "import * as RK from '~keywords/raw';",
-      "import { 'some-key' as authoredAlias } from '~keywords/raw';",
-      "import * as K from '~keywords';",
-      'export function read() {',
-      '  return [RK.function, RK.object, RK.__proto__, authoredAlias, K.field];',
-      '}',
-      `export const longValue = RK[${JSON.stringify(longKey)}];`,
-    ].join('\n'),
-  );
-  const server = await createServer({
-    root,
-    configFile: false,
-    logLevel: 'silent',
-    server: { middlewareMode: true, watch: null, ws: false },
-    optimizeDeps: { noDiscovery: true },
-    plugins: [viteKeywords({ isDev: true, secret: 'test-only' })],
-  });
-  try {
-    const client = await server.transformRequest('/entry.js');
-    expect(client?.code).toContain('import * as RK from');
-    expect(client?.code).toContain('import * as K from');
-    expect(client?.code).toMatch(/import \{ 'some-key' as authoredAlias \}/);
-    expect(client?.code).toContain(
-      '[RK.function, RK.object, RK.__proto__, authoredAlias, K.field]',
+    const projects = await Promise.all(
+      ['northField', 'southField'].map(async (key) => {
+        const root = await project();
+        const entry = join(root, 'index.js');
+        await writeFile(entry, `export { ${key} as value } from '~keywords';`);
+        return { root, entry, key };
+      }),
     );
-    const url = client?.code.match(/import \* as RK from "([^"]+)"/)?.[1];
-    expect(url).toMatch(/^\/@id\/__x00__m\/v\d+$/);
-    const virtual = await server.transformRequest(
-      `\0${url!.slice('/@id/__x00__'.length)}`,
+    await Promise.all(
+      projects.map(({ root, entry }) =>
+        viteBuild({
+          root,
+          configFile: false,
+          logLevel: 'silent',
+          build: { lib: { entry, formats: ['es'] }, write: false },
+          plugins: [plugin],
+        }),
+      ),
     );
-    expect(virtual?.code).toContain(longKey);
-    const serverModule = await server.ssrLoadModule('/entry.js');
-    const values = serverModule.read();
-    expect(values.slice(0, 4)).toEqual([
-      'function',
-      'object',
-      '__proto__',
-      'some-key',
-    ]);
-    expect(values[4]).toMatch(/field$/);
-    expect(serverModule.longValue).toBe(longKey);
-  } finally {
-    await server.close();
-  }
-});
-
-it('hides keyword names in unminified Vite production output', async () => {
-  const root = await project();
-  const entry = join(root, 'entry.js');
-  const map = join(root, 'private', 'keywords.json');
-  await writeFile(
-    entry,
-    "export { privateViteField as token } from '~keywords';",
-  );
-  const result = await viteBuild({
-    root,
-    configFile: false,
-    logLevel: 'silent',
-    build: { lib: { entry, formats: ['cjs'] }, write: false, minify: false },
-    plugins: [
-      viteKeywords({ isDev: false, secret: 'vite-test-seed', exportMap: map }),
-    ],
+    for (const { root, key } of projects) {
+      expect(
+        Object.keys(
+          JSON.parse(await readFile(join(root, 'keywords.json'), 'utf8')).local,
+        ),
+      ).toEqual([key]);
+      const declarations = await readFile(
+        join(root, 'node_modules/~keywords/index.d.ts'),
+        'utf8',
+      );
+      expect(declarations).toContain(key);
+      expect(declarations).not.toContain(
+        key === 'northField' ? 'southField' : 'northField',
+      );
+    }
   });
-  const bundle = Array.isArray(result) ? result[0] : result;
-  if (!bundle || !('output' in bundle) || bundle.output[0]?.type !== 'chunk')
-    throw new Error('Expected a JavaScript chunk.');
-  const { code } = bundle.output[0];
-  expect(code).not.toMatch(
-    /privateViteField|~keywords|vite-test-seed|_keyword|keywords-virtual|unplugin-keywords/,
-  );
-  const exports: Record<string, unknown> = {};
-  new Function('exports', code)(exports);
-  expect(exports.token).toMatch(/^[A-Za-z][A-Za-z0-9]*$/);
-  expect(JSON.parse(await readFile(map, 'utf8'))).toEqual({
-    local: { privateViteField: exports.token },
-    public: {},
-    raw: {},
+
+  it('refreshes real declaration modules during Vite dev, including erased TypeScript uses', async () => {
+    const root = await project();
+    const source = join(root, 'entry.ts');
+    const declarations = join(root, 'node_modules/~keywords/index.d.ts');
+    await writeFile(
+      source,
+      "import * as K from '~keywords'; export type Visible = typeof K.erasedType;",
+    );
+    const server = await createServer({
+      root,
+      configFile: false,
+      server: {
+        middlewareMode: true,
+        watch: null,
+        ws: false,
+        fs: { allow: [root] },
+      },
+      optimizeDeps: { noDiscovery: true },
+      plugins: [viteKeywords({ isDev: true, secret: 'test-only' })],
+    });
+    try {
+      await server.transformRequest('/entry.ts');
+      await expect
+        .poll(() => readFile(declarations, 'utf8').catch(() => ''))
+        .toContain('erasedType');
+      await rm(source);
+      await server.environments.client.pluginContainer.watchChange(source, {
+        event: 'delete',
+      });
+      await expect
+        .poll(() => readFile(declarations, 'utf8'))
+        .not.toContain('erasedType');
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('includes a linked keywordified dependency by its installed name in Vite SSR', async () => {
+    const root = await project();
+    const library = join(root, 'published');
+    await mkdir(library);
+    await writeFile(
+      join(root, 'package.json'),
+      JSON.stringify({
+        type: 'module',
+        dependencies: { 'linked-fixture': '1.0.0' },
+      }),
+    );
+    await writeFile(
+      join(library, 'package.json'),
+      JSON.stringify({
+        name: 'upstream-name',
+        keywordified: true,
+        type: 'module',
+        exports: './index.js',
+      }),
+    );
+    await writeFile(
+      join(library, 'index.js'),
+      "import * as K from '~keywords'; export const state = {[K.linkedField]: 42};",
+    );
+    await mkdir(join(root, 'node_modules'));
+    await symlink(
+      library,
+      join(root, 'node_modules/linked-fixture'),
+      'junction',
+    );
+    await writeFile(
+      join(root, 'entry.js'),
+      "import * as K from '~keywords'; import { state } from 'linked-fixture'; export const value = state[K.linkedField];",
+    );
+    const server = await createServer({
+      root,
+      configFile: false,
+      logLevel: 'silent',
+      server: { middlewareMode: true, watch: null, ws: false },
+      optimizeDeps: { noDiscovery: true },
+      plugins: [viteKeywords({ isDev: false, secret: 'test-only' })],
+    });
+    try {
+      expect(server.config.optimizeDeps.exclude).toContain('linked-fixture');
+      expect(server.config.ssr.noExternal).toContain('linked-fixture');
+      expect((await server.ssrLoadModule('/entry.js')).value).toBe(42);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('preserves authored bindings in Vite client modules and evaluates the same imports in SSR', async () => {
+    const root = await project();
+    const longKey = 'x'.repeat(12_000);
+    await writeFile(
+      join(root, 'entry.js'),
+      [
+        "import * as RK from '~keywords/raw';",
+        "import { 'some-key' as authoredAlias } from '~keywords/raw';",
+        "import * as K from '~keywords';",
+        'export function read() {',
+        '  return [RK.function, RK.object, RK.__proto__, authoredAlias, K.field];',
+        '}',
+        `export const longValue = RK[${JSON.stringify(longKey)}];`,
+      ].join('\n'),
+    );
+    const server = await createServer({
+      root,
+      configFile: false,
+      logLevel: 'silent',
+      server: { middlewareMode: true, watch: null, ws: false },
+      optimizeDeps: { noDiscovery: true },
+      plugins: [viteKeywords({ isDev: true, secret: 'test-only' })],
+    });
+    try {
+      const client = await server.transformRequest('/entry.js');
+      expect(client?.code).toContain('import * as RK from');
+      expect(client?.code).toContain('import * as K from');
+      expect(client?.code).toMatch(/import \{ 'some-key' as authoredAlias \}/);
+      expect(client?.code).toContain(
+        '[RK.function, RK.object, RK.__proto__, authoredAlias, K.field]',
+      );
+      const url = client?.code.match(/import \* as RK from "([^"]+)"/)?.[1];
+      expect(url).toMatch(/^\/@id\/__x00__m\/v\d+$/);
+      const virtual = await server.transformRequest(
+        `\0${url!.slice('/@id/__x00__'.length)}`,
+      );
+      expect(virtual?.code).toContain(longKey);
+      const serverModule = await server.ssrLoadModule('/entry.js');
+      const values = serverModule.read();
+      expect(values.slice(0, 4)).toEqual([
+        'function',
+        'object',
+        '__proto__',
+        'some-key',
+      ]);
+      expect(values[4]).toMatch(/field$/);
+      expect(serverModule.longValue).toBe(longKey);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('hides keyword names in unminified Vite production output', async () => {
+    const root = await project();
+    const entry = join(root, 'entry.js');
+    const map = join(root, 'private', 'keywords.json');
+    await writeFile(
+      entry,
+      "export { privateViteField as token } from '~keywords';",
+    );
+    const result = await viteBuild({
+      root,
+      configFile: false,
+      logLevel: 'silent',
+      build: { lib: { entry, formats: ['cjs'] }, write: false, minify: false },
+      plugins: [
+        viteKeywords({
+          isDev: false,
+          secret: 'vite-test-seed',
+          exportMap: map,
+        }),
+      ],
+    });
+    const bundle = Array.isArray(result) ? result[0] : result;
+    if (!bundle || !('output' in bundle) || bundle.output[0]?.type !== 'chunk')
+      throw new Error('Expected a JavaScript chunk.');
+    const { code } = bundle.output[0];
+    expect(code).not.toMatch(
+      /privateViteField|~keywords|vite-test-seed|_keyword|keywords-virtual|unplugin-keywords/,
+    );
+    const exports: Record<string, unknown> = {};
+    new Function('exports', code)(exports);
+    expect(exports.token).toMatch(/^[A-Za-z][A-Za-z0-9]*$/);
+    expect(JSON.parse(await readFile(map, 'utf8'))).toEqual({
+      local: { privateViteField: exports.token },
+      public: {},
+      raw: {},
+    });
   });
 });
 
@@ -499,6 +569,51 @@ describe('Rollup keyword integration', () => {
           await expect(output).rejects.toMatchObject({ path: file });
         }
         await expect(readFile(map)).rejects.toMatchObject({ code: 'ENOENT' });
+      } finally {
+        await build.close();
+      }
+    },
+  );
+
+  it.each(['file', 'directory', 'linked directory'] as const)(
+    'rejects a private map in an output %s before writing the bundle',
+    async (placement) => {
+      const root = await project();
+      const entry = join(root, 'entry.js');
+      const directory = join(root, 'dist');
+      const output = join(directory, 'bundle.js');
+      const link = join(root, 'linked-dist');
+      await writeFile(
+        entry,
+        "export { privateField as token } from '~keywords';",
+      );
+      if (placement === 'linked directory') {
+        await mkdir(directory);
+        await symlink(directory, link, 'junction');
+      }
+      const map =
+        placement === 'file'
+          ? output
+          : join(placement === 'directory' ? directory : link, 'keywords.json');
+      const build = await rollup({
+        input: entry,
+        plugins: [
+          rollupKeywords(root, { isDev: false, secret: '', exportMap: map }),
+        ],
+      });
+      try {
+        await expect(
+          build.write({
+            ...(placement === 'file' ? { file: output } : { dir: directory }),
+            format: 'es',
+          }),
+        ).rejects.toThrow(
+          'Place the private keyword map outside the bundle outputs.',
+        );
+        await expect(readFile(map)).rejects.toMatchObject({ code: 'ENOENT' });
+        await expect(readFile(output)).rejects.toMatchObject({
+          code: 'ENOENT',
+        });
       } finally {
         await build.close();
       }

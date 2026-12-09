@@ -4,7 +4,16 @@
  * SPDX-License-Identifier: MIT
  */
 
-import { isAbsolute, join, resolve } from 'node:path';
+import { realpathSync } from 'node:fs';
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  relative,
+  resolve,
+  sep,
+} from 'node:path';
 import type { UnpluginFactory } from 'unplugin';
 import { KeywordAllocation } from './allocation.js';
 import { PLUGIN_NAME, VIRTUAL_MODULE_ID } from './constants.js';
@@ -70,6 +79,8 @@ interface NativeCompilation {
 }
 
 interface NativeCompiler {
+  context: string;
+  outputPath: string;
   webpack: {
     ExternalModule: abstract new (...args: never[]) => { userRequest?: string };
     NoEmitOnErrorsPlugin: new () => { apply(compiler: NativeCompiler): void };
@@ -84,10 +95,14 @@ interface NativeCompiler {
   };
 }
 
-const guardNativeExternals = (compiler: NativeCompiler): void => {
+const guardNativeOutputs = (
+  compiler: NativeCompiler,
+  verifyMap: () => void,
+): void => {
   const { ExternalModule, NoEmitOnErrorsPlugin } = compiler.webpack;
   new NoEmitOnErrorsPlugin().apply(compiler);
   compiler.hooks.thisCompilation.tap(PLUGIN_NAME, (compilation) => {
+    verifyMap();
     compilation.hooks.finishModules.tap(PLUGIN_NAME, (modules) => {
       for (const module of modules) {
         if (
@@ -111,6 +126,24 @@ type OutputBundle = Record<
     dynamicImports?: string[];
   }
 >;
+
+interface OutputPaths {
+  dir?: string | undefined;
+  file?: string | undefined;
+  sourcemapFile?: string | undefined;
+}
+
+// Outputs may be missing before the build. Resolve any existing ancestor so
+// a symlink to an output directory does not bypass the check.
+const canonicalPath = (file: string): string => {
+  try {
+    return realpathSync(file);
+  } catch (error) {
+    if (!isMissing(error)) throw error;
+    const parent = dirname(file);
+    return parent === file ? file : join(canonicalPath(parent), basename(file));
+  }
+};
 
 const verifyOutput = (bundle: OutputBundle): void => {
   for (const output of Object.values(bundle)) {
@@ -226,22 +259,64 @@ export const createKeywordPlugin = (
     if (ids && !serve) inventory.retain(ids);
     await inventory.flush();
   };
-  const writeMap = async (context: Scope): Promise<void> => {
-    if (exportMap && !serve) {
-      const file = typeof exportMap === 'string' ? exportMap : 'keywords.json';
-      await writeText(resolve(root, file), allocation(context).serialize());
+  const mapPath = (projectRoot = root): string | undefined =>
+    exportMap && !serve
+      ? resolve(
+          projectRoot,
+          typeof exportMap === 'string' ? exportMap : 'keywords.json',
+        )
+      : undefined;
+  const verifyMap = (
+    path: string | undefined,
+    { file, dir, sourcemapFile }: OutputPaths,
+    bundle?: OutputBundle,
+  ): void => {
+    if (!path) return;
+    const map = canonicalPath(path);
+    const files = file
+      ? [
+          file,
+          sourcemapFile ?? `${file}.map`,
+          ...Object.keys(bundle ?? {}).map((asset) =>
+            resolve(dirname(file), asset),
+          ),
+        ]
+      : [];
+    const fromOutput = dir
+      ? relative(canonicalPath(resolve(dir)), map)
+      : undefined;
+    if (
+      (fromOutput !== undefined &&
+        fromOutput !== '..' &&
+        !fromOutput.startsWith(`..${sep}`) &&
+        !isAbsolute(fromOutput)) ||
+      files.some((file) => canonicalPath(resolve(file)) === map)
+    ) {
+      throw new KeywordError(
+        'INVALID_OPTIONS',
+        'Place the private keyword map outside the bundle outputs.',
+      );
     }
+  };
+  const verifyNativeMap = (compiler: NativeCompiler): void => {
+    if (compiler.outputPath)
+      verifyMap(mapPath(compiler.context), { dir: compiler.outputPath });
+  };
+  const writeMap = async (context: Scope): Promise<void> => {
+    const file = mapPath();
+    if (file) await writeText(file, allocation(context).serialize());
   };
   const outputHooks = {
     generateBundle: {
       order: 'post' as const,
       async handler(
         this: Scope,
-        _: unknown,
+        options: OutputPaths,
         bundle: OutputBundle,
         isWrite: boolean,
       ) {
         verifyOutput(bundle);
+        verifyMap(mapPath(), options, bundle);
         if (!isWrite) await writeMap(this);
       },
     },
@@ -249,7 +324,8 @@ export const createKeywordPlugin = (
       writeBundle: {
         order: 'post' as const,
         sequential: true,
-        handler(this: Scope) {
+        handler(this: Scope, options: OutputPaths, bundle: OutputBundle) {
+          verifyMap(mapPath(), options, bundle);
           return writeMap(this);
         },
       },
@@ -380,6 +456,8 @@ export const createKeywordPlugin = (
       configResolved(config) {
         root = resolve(config.root);
         serve = config.command === 'serve';
+        if (config.publicDir && config.build.copyPublicDir)
+          verifyMap(mapPath(), { dir: config.publicDir });
         onError = (error) => config.logger.error(String(error));
       },
       buildEnd(error) {
@@ -391,6 +469,12 @@ export const createKeywordPlugin = (
         rejectKeywordExternals(external);
       },
       setup(build) {
+        const { absWorkingDir, outfile, outdir } = build.initialOptions;
+        const projectRoot = resolve(absWorkingDir ?? root);
+        verifyMap(mapPath(projectRoot), {
+          file: outfile && resolve(projectRoot, outfile),
+          dir: outdir && resolve(projectRoot, outdir),
+        });
         build.onEnd(async (result: { errors: readonly unknown[] }) => {
           if (result.errors.length) return;
           await flushDeclarations(undefined, esbuildSources);
@@ -403,6 +487,9 @@ export const createKeywordPlugin = (
     bun: {
       setup(build) {
         rejectKeywordExternals(build.config.external);
+        verifyMap(mapPath(resolve(build.config.root ?? root)), {
+          dir: build.config.outdir,
+        });
         build.onEnd(async (result: { success: boolean }) => {
           if (!result.success) return;
           await flushDeclarations();
@@ -413,7 +500,7 @@ export const createKeywordPlugin = (
       },
     },
     webpack(compiler) {
-      guardNativeExternals(compiler);
+      guardNativeOutputs(compiler, () => verifyNativeMap(compiler));
       compiler.hooks.normalModuleFactory.tap(
         PLUGIN_NAME,
         (factory: {
@@ -441,7 +528,9 @@ export const createKeywordPlugin = (
         },
       );
     },
-    rspack: guardNativeExternals,
+    rspack(compiler) {
+      guardNativeOutputs(compiler, () => verifyNativeMap(compiler));
+    },
     resolveId: {
       filter: {
         id: {

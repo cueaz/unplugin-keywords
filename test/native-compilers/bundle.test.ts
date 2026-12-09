@@ -71,10 +71,13 @@ const bundlerOptions = (root: string) => ({
   },
 });
 
-const pluginOptions = (root: string) => ({
+const pluginOptions = (
+  root: string,
+  exportMap = join(root, 'private', 'keywords.json'),
+) => ({
   isDev: false,
   secret,
-  exportMap: join(root, 'private', 'keywords.json'),
+  exportMap,
 });
 
 const verifyBundle = async (root: string) => {
@@ -139,7 +142,7 @@ const compile = async (
 for (const { name, createCompiler } of [
   {
     name: 'webpack',
-    createCompiler: (root: string, external: boolean) =>
+    createCompiler: (root: string, external: boolean, exportMap?: string) =>
       webpack({
         ...bundlerOptions(root),
         ...(external && {
@@ -149,13 +152,13 @@ for (const { name, createCompiler } of [
         plugins: [
           external
             ? keywords.webpack(pluginOptions(root))
-            : webpackKeywords(pluginOptions(root)),
+            : webpackKeywords(pluginOptions(root, exportMap)),
         ],
       }),
   },
   {
     name: 'Rspack',
-    createCompiler: (root: string, external: boolean) =>
+    createCompiler: (root: string, external: boolean, exportMap?: string) =>
       rspack({
         ...bundlerOptions(root),
         ...(external && {
@@ -165,7 +168,7 @@ for (const { name, createCompiler } of [
         plugins: [
           external
             ? keywords.rspack(pluginOptions(root))
-            : rspackKeywords(pluginOptions(root)),
+            : rspackKeywords(pluginOptions(root, exportMap)),
         ],
       }),
   },
@@ -191,6 +194,18 @@ for (const { name, createCompiler } of [
     expect(stats.toString({ all: false, errors: true })).toMatch(
       invalidExternal,
     );
+    await verifyNoOutput(root);
+  });
+
+  test(`${name} rejects a private map inside the configured output directory`, async (context) => {
+    const root = await project(context);
+    const map = join(root, 'dist', 'keywords.json');
+    const compiler = createCompiler(root, false, map);
+    expect.assert(compiler);
+    await expect(compile(compiler)).rejects.toThrow(
+      'Place the private keyword map outside the bundle outputs.',
+    );
+    await expect(readFile(map)).rejects.toMatchObject({ code: 'ENOENT' });
     await verifyNoOutput(root);
   });
 }

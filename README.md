@@ -110,7 +110,7 @@ export default defineConfig(({ command }) => ({
 - **`secret`** _(string)_: Seed for the hashing and counter algorithms. Changing the secret rotates identifiers across both `~keywords` and `~keywords/public`. Coordinate a secret change across every deployment that shares public keywords.
 - **`exportMap`** _(boolean | string)_: Exports a JSON file containing the generated keyword mappings for each namespace. When `true`, defaults to `keywords.json` in the project root. When a `string` is provided, it uses that as the file path. Default is `false`.
 
-Keep exported keyword maps private. If you publish source maps with original source content, they can include original keyword names.
+Keep exported keyword maps outside directories that ship with your bundle. If you publish source maps with original source content, they can include original keyword names.
 
 To enable type checking and IDE auto-completion, execute the CLI. It will automatically generate type declarations and a `package.json` inside `node_modules/~keywords`, allowing your project to resolve the virtual modules:
 

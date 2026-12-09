@@ -32,12 +32,13 @@ const project = async (source: string) => {
 const runBuilds = async (
   builds: Awaited<ReturnType<typeof project>>[],
   external?: string[],
+  exportMap: boolean | string = true,
 ): Promise<({ success: boolean } | { error: string })[]> => {
   const entry = new URL('../../dist/bun.js', import.meta.url).href;
   const script = `
     import keywords from ${JSON.stringify(entry)};
-    const { builds, external } = JSON.parse(await Bun.stdin.text());
-    const plugin = keywords({ isDev: false, secret: 'fixture', exportMap: true });
+    const { builds, external, exportMap } = JSON.parse(await Bun.stdin.text());
+    const plugin = keywords({ isDev: false, secret: 'fixture', exportMap });
     const results = await Promise.all(builds.map(async (config) => {
       try {
         const { success } = await Bun.build({ ...config, external, plugins: [plugin] });
@@ -51,7 +52,7 @@ const runBuilds = async (
   return JSON.parse(
     execFileSync('bun', ['--eval', script], {
       encoding: 'utf8',
-      input: JSON.stringify({ builds, external }),
+      input: JSON.stringify({ builds, external, exportMap }),
       timeout: 30_000,
     }),
   );
@@ -115,6 +116,24 @@ test('rejects an external keyword binding before publishing the bundle', async (
     code: 'ENOENT',
   });
   await expect(readFile(map(options.root))).rejects.toMatchObject({
+    code: 'ENOENT',
+  });
+});
+
+test('rejects a private map inside the configured output directory', async () => {
+  const options = await project(
+    "export { privateField as token } from '~keywords';",
+  );
+  const privateMap = join(options.outdir, 'keywords.json');
+  expect(await runBuilds([options], undefined, privateMap)).toEqual([
+    {
+      error: expect.stringContaining(
+        'Place the private keyword map outside the bundle outputs.',
+      ),
+    },
+  ]);
+  await expect(readFile(privateMap)).rejects.toMatchObject({ code: 'ENOENT' });
+  await expect(readFile(bundle(options.root))).rejects.toMatchObject({
     code: 'ENOENT',
   });
 });
