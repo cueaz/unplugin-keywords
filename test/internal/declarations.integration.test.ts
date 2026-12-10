@@ -7,7 +7,7 @@
 import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'tsdown';
 import { describe, expect, it } from 'vitest';
@@ -15,14 +15,9 @@ import { runCli, writeTypesFromFiles } from '../../src/api.js';
 import { producerMarker } from '../../src/internal/model.js';
 import { extractSourceKeywords } from '../../src/internal/transform.js';
 
-const compilers = ['typescript6', 'typescript'] as const;
-type Compiler = (typeof compilers)[number];
-
-const compiler = (packageName: Compiler): string =>
-  join(
-    dirname(fileURLToPath(import.meta.resolve(`${packageName}/package.json`))),
-    'bin/tsc',
-  );
+const compiler = fileURLToPath(
+  new URL('bin/tsc', import.meta.resolve('typescript/package.json')),
+);
 
 const json = (file: string, value: unknown) =>
   writeFile(file, JSON.stringify(value));
@@ -46,7 +41,7 @@ describe('declaration emit and bundling', () => {
     ).rejects.toThrow('producer placeholder');
   });
 
-  it('preserves symbolic library types through declaration bundling and TS 6/7 consumption', async () => {
+  it('preserves symbolic library types through declaration bundling and consumption', async () => {
     const root = await mkdtemp(
       join(tmpdir(), 'unplugin-keywords declarations '),
     );
@@ -82,25 +77,23 @@ describe('declaration emit and bundling', () => {
         files: ['index.ts'],
       };
       await json(join(producer, 'tsconfig.json'), config);
-      const emit = (tool: Compiler) => {
+      const emit = () => {
         execFileSync(
           process.execPath,
           [
-            compiler(tool),
+            compiler,
             '--declaration',
             '--emitDeclarationOnly',
             '--outDir',
-            tool,
+            'emit',
           ],
           { cwd: producer },
         );
-        return join(producer, tool, 'index.d.ts');
+        return join(producer, 'emit/index.d.ts');
       };
-      for (const tool of compilers) {
-        await expect(runCli(['--check', emit(tool)])).rejects.toThrow(
-          'producer placeholder',
-        );
-      }
+      await expect(runCli(['--check', emit()])).rejects.toThrow(
+        'producer placeholder',
+      );
       const virtualImports = [/^~keywords(?:\/|$)/];
       const bundle = () =>
         build({
@@ -124,7 +117,7 @@ describe('declaration emit and bundling', () => {
       );
 
       await writeFile(input, annotated);
-      for (const tool of compilers) await runCli(['--check', emit(tool)]);
+      await runCli(['--check', emit()]);
       await bundle();
       await runCli(['--check', bundled]);
       await writeFile(
@@ -148,19 +141,17 @@ describe('declaration emit and bundling', () => {
           'void value;',
         ].join('\n'),
       );
-      for (const [index, tool] of compilers.entries()) {
-        await writeFile(
-          join(consumer, 'types/index.d.ts'),
-          `export declare const field: "consumer-${index}";`,
-        );
-        execFileSync(
-          process.execPath,
-          [compiler(tool), '--noEmit', '--pretty', 'false'],
-          {
-            cwd: consumer,
-          },
-        );
-      }
+      await writeFile(
+        join(consumer, 'types/index.d.ts'),
+        'export declare const field: "consumer-field";',
+      );
+      execFileSync(
+        process.execPath,
+        [compiler, '--noEmit', '--pretty', 'false'],
+        {
+          cwd: consumer,
+        },
+      );
     } finally {
       await rm(root, { recursive: true, force: true });
     }

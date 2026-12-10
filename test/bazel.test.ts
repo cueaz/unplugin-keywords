@@ -16,7 +16,7 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { expect, test } from 'vitest';
 
@@ -43,6 +43,23 @@ test('builds the released Bazel module and checks its application bundles', asyn
 }) => {
   const root = await mkdtemp(join(tmpdir(), 'keyword-bazel-'));
   const repository = fileURLToPath(new URL('..', import.meta.url));
+  const compilerManifest = import.meta.resolve('typescript/package.json');
+  const compiler = fileURLToPath(new URL('bin/tsc', compilerManifest));
+  const { version: compilerVersion } = JSON.parse(
+    await readFile(fileURLToPath(compilerManifest), 'utf8'),
+  ) as { version: string };
+  // Stable compiler releases exercise the registry rules without this patch.
+  const previewPatch = compilerVersion.includes('-')
+    ? 'rules-ts-typescript-preview.patch'
+    : undefined;
+  const rulesTsOverride = previewPatch
+    ? `single_version_override(
+    module_name = "aspect_rules_ts",
+    patches = ["//:${previewPatch}"],
+    patch_strip = 1,
+)
+`
+    : '';
   const standalone = join(root, 'standalone');
   const bazelStartup = ['--batch', '--nosystem_rc', '--nohome_rc'];
   let started = false;
@@ -142,32 +159,20 @@ test('builds the released Bazel module and checks its application bundles', asyn
       ].join('\n'),
     ),
   ]);
-  for (const compiler of ['typescript6', 'typescript']) {
-    const manifest = fileURLToPath(
-      import.meta.resolve(`${compiler}/package.json`),
-    );
-    execFileSync(
-      process.execPath,
-      [
-        join(dirname(manifest), 'bin/tsc'),
-        '--module',
-        'NodeNext',
-        '--strict',
-        '--noEmit',
-        'index.ts',
-      ],
-      {
-        cwd: consumer,
-        stdio: 'inherit',
-      },
-    );
-  }
+  execFileSync(
+    process.execPath,
+    [compiler, '--module', 'NodeNext', '--strict', '--noEmit', 'index.ts'],
+    { cwd: consumer, stdio: 'inherit' },
+  );
 
   const bazelFiles = execFileSync('tar', ['-tzf', bazelArchive], {
     encoding: 'utf8',
     env: { ...process.env, COPYFILE_DISABLE: '1' },
   });
   expect(bazelFiles).not.toMatch(/(?:^|\/)\._[^/]*$/m);
+  expect(bazelFiles).not.toMatch(
+    /json5\.LICENSE\.md|rules-ts-typescript-preview\.patch/,
+  );
   const hash = createHash('sha256')
     .update(await readFile(bazelArchive))
     .digest();
@@ -186,7 +191,6 @@ test('builds the released Bazel module and checks its application bundles', asyn
   expect(moduleContents).toMatch(
     /^module\(name = "unplugin_keywords", version = /,
   );
-  expect(bazelFiles).toMatch(/^\.\/bazel\/json5\.LICENSE\.md$/m);
   expect(archiveEntry('bazel-runtime/config.mjs')).not.toMatch(
     /from "(?:ignore|json5|p-limit|unplugin|@babel\/core|svelte)/,
   );
@@ -199,7 +203,12 @@ test('builds the released Bazel module and checks its application bundles', asyn
     module_name = "unplugin_keywords",
     urls = [${JSON.stringify(archiveSource)}],
     sha256 = ${JSON.stringify(sha256)},
-)\n`,
+)
+${rulesTsOverride}
+typescript = use_extension("@aspect_rules_ts//ts:extensions.bzl", "typescript")
+typescript.deps(version = ${JSON.stringify(compilerVersion)})
+use_repo(typescript, "npm_typescript")
+`,
   );
   execFileSync(
     'pnpm',
@@ -221,6 +230,9 @@ test('builds the released Bazel module and checks its application bundles', asyn
     '//packages/app:app_typecheck',
     '//packages/runtime:bundles',
   ]);
+  expect(
+    bazel(['run', '@npm_typescript//:tsc', '--', '--version'], 'pipe').trim(),
+  ).toBe(`Version ${compilerVersion}`);
   const { actions, targets } = JSON.parse(
     bazel(
       [
@@ -264,7 +276,7 @@ test('builds the released Bazel module and checks its application bundles', asyn
   );
   expect(adapterDeps).toMatch(/:node_modules\/unplugin\s/);
   expect(adapterDeps).not.toMatch(
-    /:node_modules\/(?:\.aspect_rules_js\/)?(?:@(?:esbuild|rollup|rolldown|typescript)\/|(?:esbuild|rolldown|rollup|tsdown|typescript|typescript6|vite|vitest)(?:@|\s))/,
+    /:node_modules\/(?:\.aspect_rules_js\/)?(?:@(?:bazel|esbuild|rollup|rolldown|typescript)\/|(?:esbuild|rolldown|rollup|tsdown|typescript|vite|vitest)(?:@|\s))/,
   );
   expect(
     JSON.parse(
@@ -379,8 +391,15 @@ test('builds the released Bazel module and checks its application bundles', asyn
   await mkdir(standalone);
   const writeStandalone = (file: string, content: string) =>
     writeFile(join(standalone, file), content);
+  if (previewPatch) {
+    await copy(
+      `test/bazel-fixture/${previewPatch}`,
+      `standalone/${previewPatch}`,
+    );
+  }
   const moduleFile = `module(name = "standalone")
 bazel_dep(name = "unplugin_keywords", version = ${JSON.stringify(version)})
+${rulesTsOverride}
 local_path_override(
     module_name = "aspect_tools_telemetry",
     path = "third_party/telemetry_disabled",
@@ -479,22 +498,5 @@ export const invalid = K[process.env.DYNAMIC!];
       'utf8',
     ),
   ).toMatch(/componentField/);
-  await checkConfigDiagnostics();
-
-  await writeStandalone(
-    'MODULE.bazel',
-    `${moduleFile}
-bazel_dep(name = "aspect_rules_ts", version = "3.10.1")
-typescript = use_extension("@aspect_rules_ts//ts:extensions.bzl", "typescript")
-typescript.deps(version = "6.0.3")
-use_repo(typescript, "npm_typescript")
-`,
-  );
-  standaloneBazel(['build', '//:lib_types']);
-  const readVersion = standaloneBazel(
-    ['run', '@npm_typescript//:tsc', '--', '--version'],
-    'pipe',
-  );
-  expect(readVersion).toMatch(/Version 6\.0\.3/);
   await checkConfigDiagnostics();
 });
