@@ -5,22 +5,10 @@
  */
 
 import * as path from 'node:path';
+import type { ParsedCommandLine, RawCompilerOptions } from 'typescript/proto';
 import { writeText } from '../io.js';
 import { namespaces } from '../model.js';
 import { declarationEntries } from '../typegen.js';
-
-export interface BazelCompilerConfig {
-  baseUrl?: string;
-  pathsBasePath?: string;
-  paths?: Record<string, string[]>;
-  projectReferences?:
-    | readonly {
-        path: string;
-        circular?: boolean | undefined;
-        prepend?: boolean | undefined;
-      }[]
-    | undefined;
-}
 
 const relativePath = (from: string, to: string): string => {
   const pathname = path.relative(from, to).split(path.sep).join('/');
@@ -32,15 +20,16 @@ export const writeBazelConfig = async (
   base: string,
   metadata: string,
   declaration: boolean,
-  options: BazelCompilerConfig,
+  { options, projectReferences }: ParsedCommandLine,
 ): Promise<void> => {
   const outputRoot = path.dirname(path.resolve(output));
   const baseFile = path.resolve(base);
+  // The config response serializes this path metadata in its raw options.
+  const { baseUrl, pathsBasePath }: RawCompilerOptions = options;
   // An explicit baseUrl remains inherited. Otherwise adding paths to this
   // config changes the base to the generated file, so relocate old aliases.
-  const destination = options.baseUrl ?? outputRoot;
-  const source =
-    options.baseUrl ?? options.pathsBasePath ?? path.dirname(baseFile);
+  const destination = baseUrl ?? outputRoot;
+  const source = baseUrl ?? pathsBasePath ?? path.dirname(baseFile);
   const paths = new Map(
     Object.entries(options.paths ?? {}).map(([alias, entries]) => [
       alias,
@@ -67,13 +56,10 @@ export const writeBazelConfig = async (
     `${JSON.stringify({
       extends: relativePath(outputRoot, baseFile),
       compilerOptions: { declaration, paths: Object.fromEntries(paths) },
-      references: options.projectReferences?.map(
-        ({ path: reference, circular, prepend }) => ({
-          path: relativePath(outputRoot, reference),
-          circular: circular || undefined,
-          prepend: prepend || undefined,
-        }),
-      ),
+      references: projectReferences?.map(({ path: reference, circular }) => ({
+        path: relativePath(outputRoot, reference),
+        circular: circular || undefined,
+      })),
     })}\n`,
   );
 };

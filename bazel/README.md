@@ -15,7 +15,7 @@ archive_override(
 
 The module supplies its own action tools. It shares the TypeScript repository selected by the root workspace's `rules_ts` extension, including a selection made with `version_from`. With the module default, `rules_ts` reads the TypeScript version from the release lockfile. The config action and the compile both use that package. A custom `tsc` executable takes an explicit `typescript` package directory and a matching validator if validation is enabled.
 
-The default release configuration uses TypeScript 7.0.2. The Bazel integration also tests a consumer-selected TypeScript 6.0.3. Native TypeScript releases require a `rules_ts` version that links their platform packages.
+The Bazel integration requires TypeScript 7.1 or later and a version of `rules_ts` that includes the selected compiler and its platform packages.
 
 ## TypeScript targets
 

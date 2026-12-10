@@ -1,6 +1,15 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": ["config:recommended", "helpers:pinGitHubActionDigests"],
+  "ignorePaths": [
+    "**/node_modules/**",
+    "**/bower_components/**",
+    "**/vendor/**",
+    "**/examples/**",
+    "**/__tests__/**",
+    "**/tests/**",
+    "**/__fixtures__/**"
+  ],
   "customManagers": [
     {
       "customType": "regex",
@@ -25,11 +34,6 @@
       "matchManagers": ["npm"],
       "matchDepTypes": ["pnpm.catalog.*"],
       "rangeStrategy": "bump"
-    },
-    {
-      "matchManagers": ["npm"],
-      "matchDepNames": ["typescript6"],
-      "allowedVersions": "^6.0.0"
     }
   ],
   "automerge": true,

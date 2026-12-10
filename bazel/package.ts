@@ -93,7 +93,6 @@ try {
     copy('bazel/npm.bzl'),
     copy('bazel/release.BUILD.bazel', 'BUILD.bazel'),
     copy('bazel/telemetry_disabled'),
-    copy('node_modules/json5/LICENSE.md', 'bazel/json5.LICENSE.md'),
     copy('pnpm-lock.yaml'),
     writeFile(join(stage, 'pnpm-workspace.yaml'), 'allowBuilds: {}\n'),
     writeFile(

@@ -6,29 +6,12 @@
 
 import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import JSON5 from 'json5';
-import type * as ClassicTypeScript from 'typescript6';
 import { isMissing } from '../io.js';
 import { limits } from '../model.js';
 import { runAction } from './args.js';
-import { type BazelCompilerConfig, writeBazelConfig } from './overlay.js';
-
-interface CompilerManifest {
-  main?: string;
-  exports?: Record<string, string>;
-}
-
-interface NativeConfigDiagnostic {
-  code: number;
-  text: string;
-  fileName?: string | undefined;
-}
-
-const require = createRequire(import.meta.url);
-const configErrors = <T extends { code: number }>(errors: readonly T[]): T[] =>
-  errors.filter(({ code }) => code !== 18002 && code !== 18003);
+import { writeBazelConfig } from './overlay.js';
 
 const parentDirectories = (files: Iterable<string>): Set<string> => {
   const directories = new Set<string>();
@@ -111,54 +94,54 @@ const configFileSystem = (inputs: readonly string[]) => {
   };
 };
 
-type ConfigFileSystem = ReturnType<typeof configFileSystem>;
-
-// The consumer's compiler is selected at runtime, independently of this package's dev compiler.
-interface NativeLegacyModule {
-  API: new (options: {
-    fs: Omit<ConfigFileSystem, 'readFile'> & {
-      readFile(path: string): string | null;
-    };
-  }) => {
-    updateSnapshot(options: { openProjects: string[] }): {
-      getProject(file: string):
-        | {
-            compilerOptions: BazelCompilerConfig;
-            program: {
-              getConfigFileParsingDiagnostics(): readonly NativeConfigDiagnostic[];
-            };
-          }
-        | undefined;
-    };
-    close(): void;
-  };
-}
-
-interface NativePublicModule {
-  API: new (options: {
-    fs: ConfigFileSystem & {
-      stat: symbol;
-      writeFile: symbol;
-      removeFile: symbol;
-    };
-  }) => {
-    parseConfigFile(file: string): {
-      errors: readonly NativeConfigDiagnostic[];
-      options: BazelCompilerConfig;
-      projectReferences: BazelCompilerConfig['projectReferences'];
-    };
-    [Symbol.dispose](): void;
-  };
-}
-
-const reportNativeConfigErrors = (
-  errors: readonly NativeConfigDiagnostic[],
+const readConfig = async (
+  compiler: string,
   file: string,
-): void => {
-  const diagnostics = configErrors(errors);
-  if (diagnostics.length) {
+  inputs: readonly string[],
+) => {
+  const manifest = resolve(compiler, 'package.json');
+  const require = createRequire(manifest);
+  const { name, exports } = require(manifest) as {
+    name?: string;
+    exports?: unknown;
+  };
+  if (name !== 'typescript' || !exports) {
     throw new Error(
-      diagnostics
+      `Expected a TypeScript 7.1 or later package directory: ${compiler}`,
+    );
+  }
+  const publicEntry = (entry: string): string => {
+    try {
+      return pathToFileURL(require.resolve(entry)).href;
+    } catch (cause) {
+      throw new Error(
+        `The Bazel integration requires TypeScript 7.1 or later with ${entry}.`,
+        { cause },
+      );
+    }
+  };
+  const { API } = (await import(
+    publicEntry('typescript/sync')
+  )) as typeof import('typescript/sync');
+  const { serverFS } = (await import(
+    publicEntry('typescript/fs')
+  )) as typeof import('typescript/fs');
+  using api = new API({
+    fs: {
+      ...configFileSystem([file, ...inputs]),
+      stat: serverFS.fakeStat,
+      writeFile: serverFS.error,
+      removeFile: serverFS.error,
+    },
+  });
+  const config = api.parseConfigFile(file);
+  // The action reads configurations without scanning their source directories.
+  const errors = config.errors.filter(
+    ({ code }) => code !== 18002 && code !== 18003,
+  );
+  if (errors.length) {
+    throw new Error(
+      errors
         .map(
           ({ fileName, code, text }) =>
             `${fileName ?? file}: TS${code}: ${text}`,
@@ -166,108 +149,7 @@ const reportNativeConfigErrors = (
         .join('\n'),
     );
   }
-};
-
-const readClassicConfig = (
-  ts: typeof ClassicTypeScript,
-  file: string,
-  fs: ConfigFileSystem,
-): BazelCompilerConfig => {
-  const diagnostics: ClassicTypeScript.Diagnostic[] = [];
-  const config = ts.getParsedCommandLineOfConfigFile(
-    file,
-    {},
-    {
-      ...ts.sys,
-      directoryExists: fs.directoryExists,
-      fileExists: fs.fileExists,
-      readFile: fs.readFile,
-      realpath: fs.realpath,
-      readDirectory: () => [],
-      onUnRecoverableConfigFileDiagnostic: (error) => diagnostics.push(error),
-    },
-  );
-  diagnostics.push(...configErrors(config?.errors ?? []));
-  if (!config || diagnostics.length) {
-    throw new Error(
-      ts.formatDiagnostics(diagnostics, {
-        getCanonicalFileName: (name) => name,
-        getCurrentDirectory: ts.sys.getCurrentDirectory,
-        getNewLine: () => '\n',
-      }),
-    );
-  }
-  return { ...config.options, projectReferences: config.projectReferences };
-};
-
-const readNativeConfig = async (
-  dir: string,
-  exports: CompilerManifest['exports'],
-  file: string,
-  fs: ConfigFileSystem,
-): Promise<BazelCompilerConfig> => {
-  const importEntry = async <T>(entry: string): Promise<T> => {
-    const path = exports?.[entry];
-    if (typeof path !== 'string') {
-      throw new Error(`This TypeScript distribution does not expose ${entry}.`);
-    }
-    return (await import(pathToFileURL(join(dir, path)).href)) as T;
-  };
-  if (typeof exports?.['./sync'] === 'string') {
-    const { API } = await importEntry<NativePublicModule>('./sync');
-    const { serverFS } = await importEntry<{
-      serverFS: { fakeStat: symbol; error: symbol };
-    }>('./fs');
-    const api = new API({
-      fs: {
-        ...fs,
-        stat: serverFS.fakeStat,
-        writeFile: serverFS.error,
-        removeFile: serverFS.error,
-      },
-    });
-    try {
-      const config = api.parseConfigFile(file);
-      reportNativeConfigErrors(config.errors, file);
-      return { ...config.options, projectReferences: config.projectReferences };
-    } finally {
-      api[Symbol.dispose]();
-    }
-  }
-  if (typeof exports?.['./unstable/sync'] !== 'string') {
-    throw new Error(
-      'This TypeScript distribution does not expose a supported configuration API.',
-    );
-  }
-  const { API } = await importEntry<NativeLegacyModule>('./unstable/sync');
-  const api = new API({
-    // The 7.0 API falls back to the host filesystem for undefined reads.
-    fs: { ...fs, readFile: (path) => fs.readFile(path) ?? null },
-  });
-  try {
-    const project = api
-      .updateSnapshot({ openProjects: [file] })
-      .getProject(file);
-    if (!project) throw new Error(`Cannot open TypeScript config: ${file}`);
-    reportNativeConfigErrors(
-      project.program.getConfigFileParsingDiagnostics(),
-      file,
-    );
-    // References belong to the root config. TypeScript validates them but its
-    // 7.0 API does not return them. The array also accepts a comment-only config.
-    const [config] = JSON5.parse<
-      [{ references?: BazelCompilerConfig['projectReferences'] }?]
-    >(`[${fs.readFile(file)}\n]`);
-    return {
-      ...project.compilerOptions,
-      projectReferences: config?.references?.map(({ path, circular }) => ({
-        circular,
-        path: resolve(dirname(file), path),
-      })),
-    };
-  } finally {
-    api.close();
-  }
+  return config;
 };
 
 await runAction(
@@ -284,18 +166,8 @@ await runAction(
         'Expected an output, base config, keyword package, declaration setting, and TypeScript directory.',
       );
     }
-    const dir = resolve(compiler);
-    const pkg = require(join(dir, 'package.json')) as CompilerManifest;
     const file = resolve(base);
-    const fs = configFileSystem([file, ...inputs]);
-    const config =
-      pkg.main && !pkg.exports
-        ? readClassicConfig(
-            require(join(dir, pkg.main)) as typeof ClassicTypeScript,
-            file,
-            fs,
-          )
-        : await readNativeConfig(dir, pkg.exports, file, fs);
+    const config = await readConfig(compiler, file, inputs);
     await writeBazelConfig(
       output,
       file,
