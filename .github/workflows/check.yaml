@@ -16,23 +16,24 @@ jobs:
   check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 'lts/*'
           cache: 'pnpm'
       - run: pnpm ci
       - run: pnpm --dir test/native-compilers ci
       - run: pnpm run check
-      - run: node node_modules/typescript/bin/tsc --project test/native-compilers/tsconfig.json
-      - run: node node_modules/typescript6/bin/tsc --build
+      - run: pnpm run check:native-compilers
+      - run: pnpm run check:types:6
+      - run: pnpm run test
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: '1.4.5'
-      - run: pnpm exec vitest run
+      - run: pnpm run test:integration
       - run: pnpm run test:demo
       - run: pnpm run build:demo
       - name: Check Bazel formatting and lint

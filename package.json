@@ -71,10 +71,13 @@
   "scripts": {
     "precheck": "pnpm run build && pnpm --filter \"./demo/*\" typegen",
     "check": "node node_modules/typescript/bin/tsc --build && biome check",
+    "check:native-compilers": "node node_modules/typescript/bin/tsc --project test/native-compilers/tsconfig.json",
+    "check:types:6": "node node_modules/typescript6/bin/tsc --build",
     "format": "biome check --write",
     "build": "tsdown",
     "build:demo": "pnpm --filter \"./demo/*\" build",
     "test": "vitest run --project unit",
+    "test:integration": "vitest run --project integration",
     "test:demo": "pnpm --filter \"./demo/*\" test"
   },
   "dependencies": {
