@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { build } from 'esbuild';
 import { rolldown } from 'rolldown';
@@ -63,3 +64,7 @@ await writeBundle(
   }),
   rollupFile,
 );
+
+if (existsSync('node_modules/~keywords')) {
+  throw new Error('The bundle action wrote an undeclared declaration package.');
+}

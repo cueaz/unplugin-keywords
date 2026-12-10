@@ -40,9 +40,5 @@ js_run_binary(
         "$(execpath :rollup.keywords.json)",
     ],
     env = {"JS_BINARY__NO_CD_BINDIR": "1"},
-    execution_requirements = {
-        "no-remote": "1",
-        "block-network": "1",
-    },
     tool = "//:bundle_tool",
 )

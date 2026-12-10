@@ -17,11 +17,12 @@ import {
 import { SourceMap } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { build as esbuildBuild } from 'esbuild';
+import { type Plugin as EsbuildPlugin, build as esbuildBuild } from 'esbuild';
 import { rolldown } from 'rolldown';
 import { type RollupBuild, rollup } from 'rollup';
-import { createServer, build as viteBuild } from 'vite';
+import { createBuilder, createServer, build as viteBuild } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createRunner } from '../../src/api.js';
 import esbuildKeywords from '../../src/esbuild.js';
 import adapters from '../../src/index.js';
 import { DeclarationInventory } from '../../src/internal/declaration-inventory.js';
@@ -70,6 +71,9 @@ describe('plugin API', () => {
     expect(() =>
       adapters.rollup({ isDev: false, secret: 'seed', exportMap: '' }),
     ).toThrow('[INVALID_OPTIONS]');
+    expect(() => adapters.rollup({ isDev: false, secret: '\uD800' })).toThrow(
+      '[INVALID_OPTIONS]',
+    );
     expect(() =>
       adapters.raw(
         { isDev: false, secret: 'seed', exportMap: '\0' },
@@ -77,6 +81,77 @@ describe('plugin API', () => {
       ),
     ).toThrow('[INVALID_OPTIONS]');
   });
+});
+
+describe('esbuild artifact boundaries', () => {
+  it('does not send original keyword names to another production resolver', async () => {
+    const root = await project();
+    await writeFile(
+      join(root, 'entry.js'),
+      "export { privateArchitectureField as token } from '~keywords';",
+    );
+    const matchingRequests: string[] = [];
+    const result = await esbuildBuild({
+      absWorkingDir: root,
+      entryPoints: ['entry.js'],
+      bundle: true,
+      format: 'esm',
+      write: false,
+      metafile: true,
+      plugins: [
+        {
+          name: 'workspace-resolver',
+          setup(build) {
+            build.onResolve({ filter: /^~keywords-internal\// }, ({ path }) => {
+              matchingRequests.push(path);
+              return { path, external: true };
+            });
+          },
+        } satisfies EsbuildPlugin,
+        esbuildKeywords({ isDev: false, secret: 'fixture' }),
+      ],
+    });
+    expect(matchingRequests).toEqual([]);
+    expect(result.outputFiles[0]!.text).toMatch(/export \{/);
+    expect(result.outputFiles[0]!.text).not.toMatch(
+      /privateArchitectureField|~keywords|from /,
+    );
+    expect(JSON.stringify(result.metafile)).not.toMatch(
+      /privateArchitectureField|~keywords/,
+    );
+  });
+
+  it.each(['entry.js', 'package.json', 'linked.json'])(
+    'preserves existing files when the map path is %s',
+    async (exportMap) => {
+      const root = await project();
+      const source = "export { privateField as token } from '~keywords';";
+      const manifest = '{"type":"module"}\n';
+      const entry = join(root, 'entry.js');
+      const packageFile = join(root, 'package.json');
+      const outfile = join(root, 'dist', 'app.js');
+      await writeFile(entry, source);
+      await writeFile(packageFile, manifest);
+      await symlink(packageFile, join(root, 'linked.json'));
+      await expect(
+        esbuildBuild({
+          absWorkingDir: root,
+          entryPoints: ['entry.js'],
+          bundle: true,
+          logLevel: 'silent',
+          outfile,
+          plugins: [
+            esbuildKeywords({ isDev: false, secret: 'fixture', exportMap }),
+          ],
+        }),
+      ).rejects.toThrow(
+        'The keyword map path already contains a different file.',
+      );
+      expect(await readFile(entry, 'utf8')).toBe(source);
+      expect(await readFile(packageFile, 'utf8')).toBe(manifest);
+      await expect(readFile(outfile)).rejects.toMatchObject({ code: 'ENOENT' });
+    },
+  );
 });
 
 describe('Rolldown keyword integration', () => {
@@ -155,6 +230,40 @@ describe('declaration refresh', () => {
 });
 
 describe('Vite keyword integration', () => {
+  it('keeps each environment map and shares declarations for a multi-environment app', async () => {
+    const root = await project();
+    const client = join(root, 'client.js');
+    const server = join(root, 'server.js');
+    await writeFile(client, "export { clientField as key } from '~keywords';");
+    await writeFile(server, "export { serverField as key } from '~keywords';");
+    const app = await createBuilder({
+      root,
+      configFile: false,
+      logLevel: 'silent',
+      plugins: [
+        viteKeywords({ isDev: false, secret: 'fixture', exportMap: true }),
+      ],
+      environments: {
+        client: { build: { write: false, rollupOptions: { input: client } } },
+        ssr: { build: { write: false, rollupOptions: { input: server } } },
+      },
+    });
+    await app.buildApp();
+    for (const [file, field] of [
+      ['keywords.json', 'clientField'],
+      ['keywords.ssr.json', 'serverField'],
+    ] as const) {
+      const map = JSON.parse(await readFile(join(root, file), 'utf8'));
+      expect(Object.keys(map.local)).toEqual([field]);
+    }
+    const types = await readFile(
+      join(root, 'node_modules', '~keywords', 'index.d.ts'),
+      'utf8',
+    );
+    expect(types).toContain('as "clientField"');
+    expect(types).toContain('as "serverField"');
+  });
+
   it.each(['dist', 'public'])(
     'rejects a private map inside %s',
     async (dir) => {
@@ -398,6 +507,7 @@ describe('Vite keyword integration', () => {
     new Function('exports', code)(exports);
     expect(exports.token).toMatch(/^[A-Za-z][A-Za-z0-9]*$/);
     expect(JSON.parse(await readFile(map, 'utf8'))).toEqual({
+      format: 'unplugin-keywords/key-map',
       local: { privateViteField: exports.token },
       public: {},
       raw: {},
@@ -750,14 +860,45 @@ it('preserves computed keys and getter effects across real Rollup and esbuild bu
 });
 
 describe('Rollup keyword integration', () => {
-  it('rebuilds cached public imports when a deployment switches protocols', async () => {
+  it('preserves standalone declarations outside the active graph across builds', async () => {
+    const root = await project();
+    const input = join(root, 'entry.js');
+    const outside = join(root, 'outside.js');
+    const declarations = join(root, 'node_modules', '~keywords', 'index.d.ts');
+    const runner = createRunner({ root, silent: true });
+    const build = async () => {
+      const bundle = await rollup({
+        input,
+        plugins: [rollupKeywords(root, { isDev: true, secret: 'fixture' })],
+      });
+      await bundle.close();
+      return readFile(declarations, 'utf8');
+    };
+    await writeFile(input, 'export const initial = true;');
+    await writeFile(
+      outside,
+      "export { outsideGraphKey as key } from '~keywords';",
+    );
+    await runner.run();
+    await writeFile(input, "export { liveGraphKey as key } from '~keywords';");
+
+    const merged = await build();
+    expect(merged).toContain('as "outsideGraphKey"');
+    expect(merged).toContain('as "liveGraphKey"');
+
+    await rm(outside);
+    await runner.run();
+    expect(await build()).not.toContain('as "outsideGraphKey"');
+  });
+
+  it('keeps public tokens stable when a cached application graph changes', async () => {
     const root = await project();
     const input = join(root, 'entry.js');
     await writeFile(
       input,
       "export { field as result } from '~keywords/public';",
     );
-    const build = (publicProtocol: 'v1' | 'v2', cache?: RollupBuild['cache']) =>
+    const build = (cache?: RollupBuild['cache']) =>
       rollup({
         input,
         ...(cache && { cache }),
@@ -765,16 +906,19 @@ describe('Rollup keyword integration', () => {
           rollupKeywords(root, {
             isDev: false,
             secret: 'fixture-key',
-            publicProtocol,
           }),
         ],
       });
-    const previous = await build('v1');
+    const previous = await build();
     try {
-      expect((await execute(previous)).exports.result).toBe('T4KnWYZ');
-      const next = await build('v2', previous.cache);
+      expect((await execute(previous)).exports.result).toBe('b4XjqtKvT');
+      await writeFile(
+        input,
+        "export { other as extra, field as result } from '~keywords/public';",
+      );
+      const next = await build(previous.cache);
       try {
-        expect((await execute(next)).exports.result).toBe('csgjzESKCJgW');
+        expect((await execute(next)).exports.result).toBe('b4XjqtKvT');
       } finally {
         await next.close();
       }
@@ -1093,8 +1237,8 @@ describe('Rollup keyword integration', () => {
       try {
         const oldToken = (await execute(original)).exports.value;
         const nextToken = (await execute(next)).exports.value;
-        expect(oldToken).toMatch(/^[A-Za-z0-9]{12}$/);
-        expect(nextToken).toMatch(/^[A-Za-z0-9]{12}\.cacheWire$/);
+        expect(oldToken).toMatch(/^[A-Za-z][A-Za-z0-9]{8}$/);
+        expect(nextToken).toMatch(/^[A-Za-z][A-Za-z0-9]{8}\.cacheWire$/);
         expect(nextToken).not.toBe(`${oldToken}.cacheWire`);
       } finally {
         await next.close();
@@ -1120,7 +1264,7 @@ describe('Rollup keyword integration', () => {
     } finally {
       await build.close();
     }
-    expect(publicToken).toMatch(/^[a-zA-Z][a-zA-Z0-9]{11}$/);
+    expect(publicToken).toMatch(/^[a-zA-Z][a-zA-Z0-9]{8}$/);
     await writeFile(
       entry,
       [

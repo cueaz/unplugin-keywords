@@ -6,10 +6,10 @@
 
 import * as path from 'node:path';
 import { forEachInput } from '../io.js';
+import { mergeManifest } from '../keyword-manifest.js';
 import { KeywordInventory } from '../model.js';
 import { writeDeclarations } from '../typegen.js';
 import { runAction } from './args.js';
-import { mergeManifest } from './manifest.js';
 
 await runAction(async (output, files) => {
   if (path.basename(output) !== 'package.json') {

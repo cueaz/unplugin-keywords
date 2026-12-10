@@ -39,9 +39,15 @@ const runBuilds = async (
     import keywords from ${JSON.stringify(entry)};
     const { builds, external, exportMap } = JSON.parse(await Bun.stdin.text());
     const plugin = keywords({ isDev: false, secret: 'fixture', exportMap });
+    const workspaceResolver = {
+      name: 'workspace-resolver',
+      setup(build) {
+        build.onResolve({ filter: /^~keywords-internal\\// }, ({ path }) => ({ path, external: true }));
+      },
+    };
     const results = await Promise.all(builds.map(async (config) => {
       try {
-        const { success } = await Bun.build({ ...config, external, plugins: [plugin] });
+        const { success } = await Bun.build({ ...config, external, plugins: [workspaceResolver, plugin] });
         return { success };
       } catch (error) {
         return { error: error instanceof Error ? error.message : String(error) };

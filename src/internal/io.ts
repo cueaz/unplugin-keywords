@@ -6,9 +6,18 @@
 
 import { constants as bufferConstants } from 'node:buffer';
 import { createHash } from 'node:crypto';
-import { constants, createReadStream } from 'node:fs';
+import {
+  closeSync,
+  constants,
+  createReadStream,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readSync,
+} from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
 import {
+  link,
   lstat,
   mkdir,
   mkdtemp,
@@ -234,10 +243,48 @@ const fileDigest = async (file: string): Promise<string> => {
   return hash.digest('hex');
 };
 
+export const verifyGeneratedFile = (file: string, header: Buffer): void => {
+  try {
+    if (lstatSync(file).isFile()) {
+      const fd = openSync(
+        file,
+        constants.O_RDONLY |
+          (process.platform === 'win32'
+            ? 0
+            : constants.O_NOFOLLOW | constants.O_NONBLOCK),
+      );
+      try {
+        if (fstatSync(fd).isFile()) {
+          const prefix = Buffer.allocUnsafe(header.length);
+          if (
+            readSync(fd, prefix, 0, prefix.length, 0) === prefix.length &&
+            prefix.equals(header)
+          )
+            return;
+        }
+      } finally {
+        closeSync(fd);
+      }
+    }
+  } catch (cause) {
+    if (isMissing(cause)) return;
+    throw new KeywordError('IO_ERROR', 'Cannot inspect generated output.', {
+      cause,
+      location: { file },
+    });
+  }
+  throw new KeywordError(
+    'INVALID_OPTIONS',
+    'The keyword map path already contains a different file.',
+    { location: { file } },
+  );
+};
+
 /** A stable file path and atomic replacement let the language service observe complete declarations. */
 export const writeText = async (
   file: string,
   text: string | Iterable<string>,
+  expectedHeader?: Buffer,
 ): Promise<void> => {
   try {
     await mkdir(dirname(file), { recursive: true, mode: 0o700 });
@@ -249,6 +296,17 @@ export const writeText = async (
         typeof text === 'string' ? text : chunks(text),
         { mode: 0o600 },
       );
+      if (expectedHeader) {
+        // Exclusively create a new destination. If someone created it while
+        // this build was running, verify ownership before publishing.
+        try {
+          await link(temporary, file);
+          return;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+        }
+        verifyGeneratedFile(file, expectedHeader);
+      }
       try {
         const existing = await lstat(file);
         if (!existing.isSymbolicLink() && !existing.isFile())
@@ -266,6 +324,7 @@ export const writeText = async (
       } catch (error) {
         if (!isMissing(error)) throw error;
       }
+      if (expectedHeader) verifyGeneratedFile(file, expectedHeader);
       await rename(temporary, file);
     } finally {
       await rm(staging, { recursive: true, force: true });

@@ -7,15 +7,10 @@
 import { createHmac, hkdfSync } from 'node:crypto';
 import blacklist from 'virtual:blacklist';
 import {
-  defaultPublicProtocol,
-  type PublicProtocol,
-  publicTokenLengths,
+  publicTokenLength,
   tokenInitialAlphabet,
   VIRTUAL_MODULE_ID,
-  VIRTUAL_PUBLIC_MODULE_ID,
 } from './constants.js';
-import { KeywordError } from './diagnostics.js';
-import { publicReservations } from './public-reservations.js';
 
 const BASE62_CHARS = `${tokenInitialAlphabet}0123456789`;
 
@@ -35,53 +30,24 @@ const memoize = (valueFor: Hasher): Hasher => {
   };
 };
 
-// Format: [1 Alpha] + [N Base62]. Keep the legacy derivation byte-for-byte.
-export const derivePublicToken = (
-  secret: string,
-  protocol: PublicProtocol,
-): Hasher => {
-  if (!Object.hasOwn(publicTokenLengths, protocol))
-    throw new KeywordError(
-      'INVALID_OPTIONS',
-      'publicProtocol must be v1 or v2.',
-    );
-  const base62TailLength = publicTokenLengths[protocol] - 1;
-  const info =
-    protocol === 'v1'
-      ? VIRTUAL_PUBLIC_MODULE_ID
-      : `${VIRTUAL_PUBLIC_MODULE_ID}/v2`;
-  return (input) => {
-    let retry = 0;
-    let result: string;
-
-    do {
-      const r = retry.toString();
-      retry++;
-      const hasher = createHmac('sha256', secret);
-      const buffer = hasher
-        .update(`${info.length}:${info}|${input.length}:`)
-        .update(input)
-        .update(`|${r.length}:${r}`)
-        .digest('hex');
-
-      let entropy = BigInt(`0x${buffer}`);
-      result = '';
-
-      result += tokenInitialAlphabet[Number(entropy % ALPHA_LEN)];
-      entropy /= ALPHA_LEN;
-      for (let i = 0; i < base62TailLength; i++) {
-        result += BASE62_CHARS[Number(entropy % BASE62_LEN)];
-        entropy /= BASE62_LEN;
-      }
-    } while (protocol === 'v1' && publicReservations.has(result));
-
+export const derivePublicToken =
+  (secret: string): Hasher =>
+  (input) => {
+    const digest = createHmac('sha256', secret)
+      .update('unplugin-keywords/public/v3\0')
+      .update(input)
+      .digest('hex');
+    let entropy = BigInt(`0x${digest}`);
+    let result = tokenInitialAlphabet[Number(entropy % ALPHA_LEN)]!;
+    entropy /= ALPHA_LEN;
+    for (let position = 1; position < publicTokenLength; position++) {
+      result += BASE62_CHARS[Number(entropy % BASE62_LEN)];
+      entropy /= BASE62_LEN;
+    }
     return result;
   };
-};
-export const createHasher = (
-  secret: string,
-  protocol: PublicProtocol = defaultPublicProtocol,
-): Hasher => memoize(derivePublicToken(secret, protocol));
+export const createHasher = (secret: string): Hasher =>
+  memoize(derivePublicToken(secret));
 
 // Fisher-Yates based deterministic shuffle
 const shuffle = (str: string, secret: string, salt: string): string => {

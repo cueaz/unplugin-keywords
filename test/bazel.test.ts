@@ -110,6 +110,7 @@ test('builds the released Bazel module and checks its application bundles', asyn
   const npmTarball = join(root, 'unplugin-keywords.tgz');
   const directTarball = join(root, 'pnpm-pack.tgz');
   const bazelArchive = join(root, 'unplugin-keywords-bazel.tar.gz');
+  const rebuiltBazelArchive = join(root, 'rebuilt-bazel-module.tar.gz');
   const manifestPath = join(repository, 'package.json');
   const sourceManifest = await readFile(manifestPath, 'utf8');
   execFileSync('pnpm', ['pack', '--out', directTarball], {
@@ -126,6 +127,13 @@ test('builds the released Bazel module and checks its application bundles', asyn
   );
   expect(await readFile(manifestPath, 'utf8')).toBe(sourceManifest);
   expect(await readFile(npmTarball)).toEqual(await readFile(directTarball));
+  execFileSync(process.execPath, ['bazel/package.ts', rebuiltBazelArchive], {
+    cwd: repository,
+    stdio: 'inherit',
+  });
+  const archiveBytes = await readFile(bazelArchive);
+  expect(archiveBytes.readUInt32LE(4)).toBe(0);
+  expect(await readFile(rebuiltBazelArchive)).toEqual(archiveBytes);
   const files = execFileSync('tar', ['-tzf', npmTarball], {
     encoding: 'utf8',
   });
@@ -178,9 +186,7 @@ test('builds the released Bazel module and checks its application bundles', asyn
   expect(bazelFiles).not.toMatch(
     /json5\.LICENSE\.md|rules-ts-typescript-preview\.patch|telemetry_disabled\//,
   );
-  const hash = createHash('sha256')
-    .update(await readFile(bazelArchive))
-    .digest();
+  const hash = createHash('sha256').update(archiveBytes).digest();
   const sha256 = hash.toString('hex');
   const integrity = `sha256-${hash.toString('base64')}`;
   const archiveSource = pathToFileURL(bazelArchive).href;
@@ -278,7 +284,7 @@ use_repo(typescript, "npm_typescript")
     ).toBe(true);
   }
   const remotelyEligible = keywordActions.filter(({ targetId }) =>
-    labels.get(targetId)?.startsWith('//packages/sibling:'),
+    labels.get(targetId)?.startsWith('//packages/app:'),
   );
   expect(remotelyEligible.map(({ mnemonic }) => mnemonic)).toContain(
     'KeywordTypes',
@@ -286,9 +292,11 @@ use_repo(typescript, "npm_typescript")
   for (const { mnemonic, targetId, executionInfo = [] } of keywordActions) {
     const requirements = executionInfo.map(({ key }) => key);
     expect(requirements.includes('no-remote'), mnemonic).toBe(
-      !labels.get(targetId)?.startsWith('//packages/sibling:'),
+      labels.get(targetId)?.startsWith('//packages/sibling:'),
     );
-    expect(requirements.includes('block-network'), mnemonic).toBe(true);
+    expect(requirements.includes('block-network'), mnemonic).toBe(
+      mnemonic.startsWith('Keyword'),
+    );
   }
   const appInputs = bazel(
     [
@@ -384,13 +392,14 @@ use_repo(typescript, "npm_typescript")
     expect(result.localToken, backend).toMatch(/^[A-Za-z][A-Za-z0-9]*$/);
     expect(result.secondLocalToken, backend).toMatch(/^[A-Za-z][A-Za-z0-9]*$/);
     expect(result.localToken, backend).not.toBe(result.secondLocalToken);
-    expect(result.wireToken, backend).toMatch(/^[A-Za-z][A-Za-z0-9]{11}$/);
+    expect(result.wireToken, backend).toMatch(/^[A-Za-z][A-Za-z0-9]{8}$/);
     expect(
       JSON.parse(
         await readFile(join(runtime, `${backend}.keywords.json`), 'utf8'),
       ),
       backend,
     ).toStrictEqual({
+      format: 'unplugin-keywords/key-map',
       local: {
         privateRuntimeField: result.localToken,
         secondPrivateRuntimeField: result.secondLocalToken,

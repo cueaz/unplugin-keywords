@@ -21,7 +21,7 @@ import {
   mergeKeywords,
   namespaces,
 } from './model.js';
-import { declarationEntries, writeDeclarations } from './typegen.js';
+import { declarationEntries, writeWorkspaceDeclarations } from './typegen.js';
 
 const getIgnorer = async (dir: string): Promise<Ignore> => {
   const ig = ignore();
@@ -135,7 +135,8 @@ export const createRunner = (options?: Partial<RunnerOptions>) => {
     Object.values(declarationEntries).map((file) => path.join(output, file)),
   );
   const collect = () => collectKeywordsFromRoot(project, silent, generated);
-  const save = (keywords: KeywordSet) => writeDeclarations(output, keywords);
+  const save = (keywords: KeywordSet) =>
+    writeWorkspaceDeclarations(output, keywords);
   return {
     collect,
     save: async (keywords: KeywordSet) => save(mergeKeywords([keywords])),
@@ -148,7 +149,8 @@ export const createRunner = (options?: Partial<RunnerOptions>) => {
 export const writeTypesFromFiles = async (
   files: readonly string[],
   directory: string,
-): Promise<void> => writeDeclarations(directory, await extractFiles(files));
+): Promise<void> =>
+  writeWorkspaceDeclarations(directory, await extractFiles(files));
 
 export const runCli = async (input: readonly string[]): Promise<void> => {
   let args = [...input];

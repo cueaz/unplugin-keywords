@@ -4,12 +4,8 @@
  * SPDX-License-Identifier: MIT
  */
 
-import { readLines } from '../io.js';
-import {
-  type KeywordInventory,
-  type KeywordSet,
-  namespaces,
-} from '../model.js';
+import { readLines } from './io.js';
+import { type KeywordInventory, type KeywordSet, namespaces } from './model.js';
 
 export const manifestSuffix = '.keywords.jsonl';
 

@@ -5,7 +5,7 @@
  */
 
 import { emptyKeywords, type KeywordSet, namespaces } from './model.js';
-import { writeDeclarations } from './typegen.js';
+import { writeGraphDeclarations } from './typegen.js';
 
 export class DeclarationInventory {
   readonly #modules = new Map<string, KeywordSet>();
@@ -78,7 +78,7 @@ export class DeclarationInventory {
       keywords[ns] = new Set(this.#references[ns].keys());
     this.#dirty = false;
     const directory = this.output();
-    const write = () => writeDeclarations(directory, keywords);
+    const write = () => writeGraphDeclarations(directory, keywords);
     this.#pending = this.#pending.then(write, write).catch((error: unknown) => {
       this.#dirty = true;
       throw error;

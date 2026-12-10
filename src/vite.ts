@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-import { join } from 'node:path';
+import { extname, join, resolve } from 'node:path';
 import { createUnplugin } from 'unplugin';
 import type { Plugin, ResolvedConfig } from 'vite';
 import { VIRTUAL_MODULE_ID } from './internal/constants.js';
@@ -16,14 +16,39 @@ const adapter = createUnplugin<Options, false>(unpluginFactory).vite;
 const keywords = (options: Options): Plugin => {
   const registration = adapter(options);
   const inventories = new WeakMap<ResolvedConfig, DeclarationInventory>();
+  const createInventory = (root: string) =>
+    new DeclarationInventory(() =>
+      join(root, 'node_modules', VIRTUAL_MODULE_ID),
+    );
+
+  registration.sharedDuringBuild = true;
+  registration.buildApp = {
+    order: 'pre',
+    async handler({ config, environments }) {
+      const inventory = createInventory(config.root);
+      for (const environment of Object.values(environments))
+        inventories.set(environment.getTopLevelConfig(), inventory);
+    },
+  };
   registration.applyToEnvironment = (environment) => {
     const config = environment.getTopLevelConfig();
-    let inventory = inventories.get(config);
-    if (!inventory) {
-      inventory = new DeclarationInventory(() =>
-        join(config.root, 'node_modules', VIRTUAL_MODULE_ID),
+    const inventory = () => {
+      let current = inventories.get(config);
+      if (!current) {
+        current = createInventory(config.root);
+        inventories.set(config, current);
+      }
+      return current;
+    };
+    let { exportMap } = options;
+    if (exportMap && environment.name !== 'client') {
+      const file = resolve(
+        config.root,
+        exportMap === true ? 'keywords.json' : exportMap,
       );
-      inventories.set(config, inventory);
+      const extension = extname(file);
+      const stem = file.slice(0, file.length - extension.length);
+      exportMap = `${stem}.${environment.name}${extension}`;
     }
     const create = createUnplugin<Options, false>((selected, meta) =>
       createKeywordPlugin(selected, meta, {
@@ -33,7 +58,10 @@ const keywords = (options: Options): Plugin => {
         onError: (error) => config.logger.error(String(error)),
       }),
     ).vite;
-    return create(options);
+    return create({
+      ...options,
+      ...(exportMap !== undefined && { exportMap }),
+    });
   };
   return registration;
 };

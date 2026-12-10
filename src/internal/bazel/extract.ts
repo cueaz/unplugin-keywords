@@ -6,9 +6,13 @@
 
 import { readKeywordSource } from '../extract-files.js';
 import { forEachInput, writeText } from '../io.js';
+import {
+  manifestSuffix,
+  manifestText,
+  mergeManifest,
+} from '../keyword-manifest.js';
 import { KeywordInventory } from '../model.js';
 import { runAction } from './args.js';
-import { manifestSuffix, manifestText, mergeManifest } from './manifest.js';
 
 await runAction(async (output, files) => {
   const inventory = new KeywordInventory();

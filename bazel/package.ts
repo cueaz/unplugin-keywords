@@ -5,18 +5,25 @@
  */
 
 import { execFileSync } from 'node:child_process';
+import { createReadStream, createWriteStream } from 'node:fs';
 import {
   access,
+  chmod,
   cp,
   mkdir,
   mkdtemp,
+  readdir,
   readFile,
   rename,
   rm,
+  stat,
+  utimes,
   writeFile,
 } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
+import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
+import { createGzip } from 'node:zlib';
 import { build } from 'esbuild';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -115,12 +122,46 @@ try {
       outExtension: { '.js': '.mjs' },
     }),
   ]);
-  const archive = join(scratch, 'module.tar.gz');
-  // Use portable entries without extended attributes, sidecars, or account names.
+  const entries = await readdir(stage, {
+    recursive: true,
+    withFileTypes: true,
+  });
+  const files = entries
+    .flatMap((entry) => {
+      if (entry.isDirectory()) return [];
+      if (!entry.isFile())
+        throw new Error('The Bazel module may only contain regular files.');
+      return [relative(stage, join(entry.parentPath, entry.name))];
+    })
+    .sort();
+  await Promise.all(
+    files.map(async (file) => {
+      const path = join(stage, file);
+      const { mode } = await stat(path);
+      await chmod(path, mode & 0o111 ? 0o755 : 0o644);
+      await utimes(path, 0, 0);
+    }),
+  );
+
+  const tar = join(scratch, 'module.tar');
   execFileSync(
     'tar',
-    ['-czf', archive, '--format=ustar', '--numeric-owner', '-C', stage, '.'],
+    [
+      '-cf',
+      tar,
+      '--format=ustar',
+      '--numeric-owner',
+      '-C',
+      stage,
+      ...files.map((file) => `./${file}`),
+    ],
     { env: tarEnv, stdio: 'inherit' },
+  );
+  const archive = join(scratch, 'module.tar.gz');
+  await pipeline(
+    createReadStream(tar),
+    createGzip(),
+    createWriteStream(archive),
   );
   await rename(archive, destination);
   if (npmDestination) await rename(npmArchive, npmDestination);

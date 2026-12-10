@@ -4,12 +4,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-import {
-  DEBUG_SEPARATOR,
-  defaultPublicProtocol,
-  type PublicProtocol,
-  publicTokenLengths,
-} from './constants.js';
+import { DEBUG_SEPARATOR, publicTokenLength } from './constants.js';
 import { KeywordError } from './diagnostics.js';
 import { createTokenSequence, derivePublicToken } from './hash.js';
 import {
@@ -18,6 +13,8 @@ import {
   type ObjectKeyword,
   type ObjectPropertyGraph,
 } from './model.js';
+
+export const keywordMapHeader = '{\n  "format": "unplugin-keywords/key-map",\n';
 
 const debugSuffix = (key: string): string =>
   key.replace(
@@ -90,14 +87,13 @@ export class KeywordAllocation {
   constructor(
     secret: string,
     private readonly isDev: boolean,
-    protocol: PublicProtocol = defaultPublicProtocol,
   ) {
     // Reserve the entire public width so a later public import cannot displace a local.
     this.#local = createTokenSequence(
       secret,
-      (token) => token.length === publicTokenLengths[protocol],
+      (token) => token.length === publicTokenLength,
     );
-    this.#public = derivePublicToken(secret, protocol);
+    this.#public = derivePublicToken(secret);
     this.#emittedTokens = isDev ? new Set() : this.#baseTokens;
   }
 
@@ -197,7 +193,7 @@ export class KeywordAllocation {
   }
 
   *mapText(): Generator<string> {
-    yield '{\n';
+    yield keywordMapHeader;
     for (const [index, namespace] of namespaces.entries()) {
       const values = this.#values[namespace];
       yield `  "${namespace}": {`;
