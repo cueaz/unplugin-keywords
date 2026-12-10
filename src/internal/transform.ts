@@ -276,79 +276,103 @@ const analyze = (
         'Export an explicit set of keyword bindings.',
       );
   }
-  for (const [binding, imported] of bindings)
-    for (const reference of binding.referencePaths) {
-      const parent = reference.parentPath;
-      if (!parent) continue;
-      if (
-        reference.key === 'id' &&
-        (parent.isTSInterfaceDeclaration() || parent.isTSTypeAliasDeclaration())
-      )
-        continue;
-      if (
-        parent.isTSTypeQuery() ||
-        (parent.isTSQualifiedName() && parent.parentPath.isTSTypeQuery())
-      )
-        continue;
-      if (typeSpace(reference)) {
-        retainedTypes.add(binding.identifier);
-        continue;
-      }
-      if (
-        imported.typeOnly &&
-        !reference.findParent(
-          (p) =>
-            p.isTSInterfaceDeclaration() ||
-            p.isTSTypeAliasDeclaration() ||
-            ('declare' in p.node && p.node.declare === true),
-        )
-      )
-        fail(
-          reference,
-          file,
-          'UNSUPPORTED_SYNTAX',
-          'A type-only keyword import cannot be used at runtime.',
-        );
-      assertRead(reference, file);
-      if (imported.keyword !== undefined)
-        occurrence(
-          reference,
-          imported,
-          imported.keyword,
-          reference.isJSXIdentifier() ? 'jsx' : 'value',
-        );
-      else if (
-        parent.isMemberExpression() &&
-        parent.node.object === reference.node
-      ) {
-        assertRead(parent, file);
-        const property = parent.node.property;
-        const key = parent.node.computed
-          ? staticString(property)
-          : t.isIdentifier(property)
-            ? property.name
-            : undefined;
-        if (key === undefined)
-          fail(
-            parent,
-            file,
-            'UNSUPPORTED_SYNTAX',
-            'Use a literal key, static template, or literal-only concatenation.',
-          );
-        occurrence(parent, imported, key, 'value');
-      } else if (
-        parent.isJSXMemberExpression() &&
-        parent.node.object === reference.node
-      )
-        occurrence(parent, imported, parent.node.property.name, 'jsx');
-      else
-        fail(
-          reference,
-          file,
-          'UNSUPPORTED_SYNTAX',
-          'Keyword namespaces cannot escape static accesses.',
-        );
+  const readReference = (
+    reference: NodePath,
+    binding: Binding,
+    imported: Imported,
+  ): void => {
+    const parent = reference.parentPath;
+    if (!parent) return;
+    if (
+      reference.key === 'id' &&
+      (parent.isTSInterfaceDeclaration() || parent.isTSTypeAliasDeclaration())
+    )
+      return;
+    if (
+      parent.isTSTypeQuery() ||
+      (parent.isTSQualifiedName() && parent.parentPath.isTSTypeQuery())
+    )
+      return;
+    if (typeSpace(reference)) {
+      retainedTypes.add(binding.identifier);
+      return;
     }
+    if (
+      imported.typeOnly &&
+      !reference.findParent(
+        (p) =>
+          p.isTSInterfaceDeclaration() ||
+          p.isTSTypeAliasDeclaration() ||
+          p.isTSTypeAnnotation() ||
+          ('declare' in p.node && p.node.declare === true),
+      )
+    )
+      fail(
+        reference,
+        file,
+        'UNSUPPORTED_SYNTAX',
+        'A type-only keyword import cannot be used at runtime.',
+      );
+    assertRead(reference, file);
+    if (imported.keyword !== undefined)
+      occurrence(
+        reference,
+        imported,
+        imported.keyword,
+        reference.isJSXIdentifier() ? 'jsx' : 'value',
+      );
+    else if (
+      parent.isMemberExpression() &&
+      parent.node.object === reference.node
+    ) {
+      assertRead(parent, file);
+      const property = parent.node.property;
+      const key = parent.node.computed
+        ? staticString(property)
+        : t.isIdentifier(property)
+          ? property.name
+          : undefined;
+      if (key === undefined)
+        fail(
+          parent,
+          file,
+          'UNSUPPORTED_SYNTAX',
+          'Use a literal key, static template, or literal-only concatenation.',
+        );
+      occurrence(parent, imported, key, 'value');
+    } else if (
+      parent.isJSXMemberExpression() &&
+      parent.node.object === reference.node
+    )
+      occurrence(parent, imported, parent.node.property.name, 'jsx');
+    else
+      fail(
+        reference,
+        file,
+        'UNSUPPORTED_SYNTAX',
+        'Keyword namespaces cannot escape static accesses.',
+      );
+  };
+
+  for (const [binding, imported] of bindings)
+    for (const reference of binding.referencePaths)
+      readReference(reference, binding, imported);
+
+  const readComputedTypeKey = (
+    path: NodePath<t.TSPropertySignature | t.TSMethodSignature>,
+  ): void => {
+    if (!path.node.computed) return;
+    const read = (reference: NodePath<t.Identifier | t.JSXIdentifier>) => {
+      const binding = reference.scope.getBinding(reference.node.name);
+      const imported = binding && bindings.get(binding);
+      if (binding && imported) readReference(reference, binding, imported);
+    };
+    // Babel's scope collector skips TSTypeAnnotation subtrees.
+    const key = path.get('key');
+    if (key.isReferencedIdentifier()) read(key);
+    else key.traverse({ ReferencedIdentifier: read });
+  };
+
   const validateLiteral = (
     path: NodePath,
     value: string | null | undefined,
@@ -363,6 +387,8 @@ const analyze = (
     }
   };
   program.traverse({
+    TSPropertySignature: readComputedTypeKey,
+    TSMethodSignature: readComputedTypeKey,
     ...(published && {
       StringLiteral(path: NodePath<t.StringLiteral>) {
         validateLiteral(path, path.node.value);

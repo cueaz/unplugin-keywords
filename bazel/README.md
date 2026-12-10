@@ -32,7 +32,7 @@ keyword_ts_project(
 )
 ```
 
-List each target's own sources in `srcs` and declare dependencies through `deps`. Keyword-aware dependencies carry their public keyword metadata through ordinary `ts_project` or `js_library` targets on those dependency paths. The macro preserves the base config's TypeScript aliases and adds the three keyword aliases for the current target. The `tsconfig` parameter takes a file label or a `ts_config` target. Use `ts_config` to supply an inheritance chain to the sandbox.
+List each target's own sources in `srcs` and declare dependencies through `deps`. An ordinary `ts_project` or `js_library` can forward public keyword metadata to a downstream keyword-aware target. A project that type-checks declarations importing `~keywords` also needs keyword aliases in its own configuration, even when its source only re-exports a dependency. The macro preserves the base config's TypeScript aliases and adds the three keyword aliases for the current target. The `tsconfig` parameter takes a file label or a `ts_config` target. Use `ts_config` to supply an inheritance chain to the sandbox.
 
 Use Bazel `deps` for dependencies between keyword-aware projects. TypeScript project references to ordinary composite targets are preserved. A TypeScript reference resolves declarations with the referenced project's own compiler options, so a referenced config must provide its own module resolution.
 
@@ -40,7 +40,7 @@ Use `bazel build :ui_types` to build the validated declarations. The wrapper als
 
 If Bazel rejects a flattened keyword in an emitted declaration, [annotate the exported type](../README.md#library-integration).
 
-The default `tsc` transpiler checks types during compilation and emits declarations. Use `declaration = False` for a target whose compiler settings and consumers allow it. Persistent compiler workers are off by default. With `isolated_typecheck = True`, explicitly build the `_typecheck` target or run the generated typecheck test.
+The default `tsc` transpiler checks types during compilation and emits declarations. Use `declaration = False` for a target whose compiler settings and consumers allow it. Persistent compiler workers are off by default. With `isolated_typecheck = True`, enable `isolatedDeclarations` in your tsconfig and build the `_typecheck` target or run the generated typecheck test. Exported computed keys need explicit declarations such as `{ readonly [K.HTML]: 1 }` in this mode.
 
 ## Application bundles
 

@@ -18,7 +18,41 @@ import { describe, expect, it } from 'vitest';
 import { createRunner } from '../../src/internal/cli.js';
 
 describe('internal/cli', () => {
-  it('collects the consumer and its linked keywordified distribution', async ({
+  it('refreshes a custom output in the source tree without reading its own declarations', async ({
+    onTestFinished,
+  }) => {
+    const root = await mkdtemp(path.join(tmpdir(), 'keywords-cli-output-'));
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    const output = path.join(root, 'types');
+    const source = path.join(root, 'index.ts');
+    await mkdir(output);
+    await writeFile(path.join(root, 'package.json'), '{"name":"fixture"}');
+    await writeFile(
+      path.join(output, 'authored.d.ts'),
+      "import * as K from '~keywords'; export type Value = typeof K.authored;",
+    );
+    await writeFile(source, "import * as K from '~keywords'; K.previous;");
+    const runner = createRunner({
+      root: path.relative(process.cwd(), root),
+      outDir: 'types',
+      silent: true,
+    });
+    await runner.run();
+    await writeFile(source, "import * as K from '~keywords'; K.current;");
+    expect((await runner.collect()).local).toEqual(
+      new Set(['authored', 'current']),
+    );
+    await runner.run();
+    const declarations = await readFile(
+      path.join(output, 'index.d.ts'),
+      'utf8',
+    );
+    expect(declarations).toContain('current');
+    expect(declarations).toContain('authored');
+    expect(declarations).not.toContain('previous');
+  });
+
+  it('collects linked and transitive keywordified distributions', async ({
     onTestFinished,
   }) => {
     const directory = await mkdtemp(path.join(tmpdir(), 'keywords-cli-'));
@@ -27,8 +61,9 @@ describe('internal/cli', () => {
     const dependency = path.join(directory, 'library');
     const modules = path.join(root, 'node_modules');
     const ordinary = path.join(modules, 'ordinary');
+    const transitive = path.join(ordinary, 'node_modules', 'transitive');
     await Promise.all([
-      mkdir(ordinary, { recursive: true }),
+      mkdir(transitive, { recursive: true }),
       mkdir(path.join(dependency, 'dist'), { recursive: true }),
     ]);
     await Promise.all([
@@ -61,17 +96,28 @@ describe('internal/cli', () => {
         path.join(dependency, 'dist/index.d.ts'),
         "import * as K from '~keywords'; export interface Shape { [K.libraryField]: string; }",
       ),
-      writeFile(path.join(ordinary, 'package.json'), '{"name":"ordinary"}'),
+      writeFile(
+        path.join(ordinary, 'package.json'),
+        '{"name":"ordinary","dependencies":{"transitive":"1.0.0"}}',
+      ),
       writeFile(
         path.join(ordinary, 'index.js'),
         "import * as K from '~keywords'; export const ignored = K.ordinaryField;",
+      ),
+      writeFile(
+        path.join(transitive, 'package.json'),
+        '{"name":"transitive","keywordified":true,"types":"index.d.ts"}',
+      ),
+      writeFile(
+        path.join(transitive, 'index.d.ts'),
+        "import * as K from '~keywords'; export type Value = typeof K.transitiveField;",
       ),
       symlink(dependency, path.join(modules, 'keywordified'), 'junction'),
     ]);
 
     const { collect, run } = createRunner({ root, silent: true });
     expect((await collect()).local).toStrictEqual(
-      new Set(['appField', 'libraryField']),
+      new Set(['appField', 'libraryField', 'transitiveField']),
     );
     await run();
     const types = await readFile(
@@ -79,6 +125,7 @@ describe('internal/cli', () => {
       'utf8',
     );
     expect(types).toContain('libraryField');
+    expect(types).toContain('transitiveField');
     expect(types).not.toMatch(/ignoredField|ordinaryField/);
   });
 });

@@ -1,3 +1,4 @@
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
 load("@unplugin_keywords//bazel:defs.bzl", "keyword_ts_project")
 
 keyword_ts_project(
@@ -5,4 +6,33 @@ keyword_ts_project(
     srcs = ["index.ts"],
     declaration_map = True,
     tsconfig = "//config:shared",
+)
+
+keyword_ts_project(
+    name = "inferred_isolated",
+    srcs = ["inferred-isolated.ts"],
+    declaration_map = True,
+    isolated_typecheck = True,
+    tsconfig = "//config:isolated",
+)
+
+keyword_ts_project(
+    name = "mismatched_isolated",
+    srcs = ["mismatched-isolated.ts"],
+    declaration_map = True,
+    isolated_typecheck = True,
+    tsconfig = "//config:isolated",
+)
+
+ts_project(
+    name = "plain_bridge",
+    srcs = ["plain-bridge.ts"],
+    declaration = True,
+    declaration_map = True,
+    extends = "//config:shared",
+    isolated_typecheck = True,
+    supports_workers = 0,
+    transpiler = "tsc",
+    tsconfig = "plain-bridge.json",
+    deps = ["//packages/core"],
 )

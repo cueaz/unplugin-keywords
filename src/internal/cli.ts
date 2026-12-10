@@ -22,7 +22,7 @@ import {
   mergeKeywords,
   namespaces,
 } from './model.js';
-import { writeDeclarations } from './typegen.js';
+import { declarationEntries, writeDeclarations } from './typegen.js';
 
 const getIgnorer = async (dir: string): Promise<Ignore> => {
   const ig = ignore();
@@ -39,6 +39,7 @@ const getIgnorer = async (dir: string): Promise<Ignore> => {
 async function* sourceFiles(
   roots: Iterable<string>,
   project: string,
+  generated: ReadonlySet<string>,
 ): AsyncGenerator<string> {
   for (const root of roots) {
     const ignores = root === project ? await getIgnorer(root) : undefined;
@@ -55,6 +56,7 @@ async function* sourceFiles(
           } else if (
             entry.isFile() &&
             EXTENSIONS.test(entry.name) &&
+            !generated.has(file) &&
             !ignores?.ignores(relative)
           ) {
             yield file;
@@ -70,6 +72,7 @@ async function* sourceFiles(
 const collectKeywordsFromRoot = async (
   root: string,
   silent: boolean,
+  generated: ReadonlySet<string>,
 ): Promise<KeywordSet> => {
   const inventory = new KeywordInventory();
 
@@ -82,7 +85,7 @@ const collectKeywordsFromRoot = async (
   let scanned = 0;
   let processed = 0;
   await forEachInput(
-    sourceFiles([root, ...keywordifiedDirs], root),
+    sourceFiles([root, ...keywordifiedDirs], root, generated),
     async (file) => {
       scanned++;
       let keywords: KeywordSet;
@@ -127,9 +130,13 @@ export const createRunner = (options?: Partial<RunnerOptions>) => {
     silent = false,
     outDir = path.join('node_modules', '~keywords'),
   } = options ?? {};
-  const collect = () => collectKeywordsFromRoot(root, silent);
-  const save = (keywords: KeywordSet) =>
-    writeDeclarations(path.resolve(root, outDir), keywords);
+  const project = path.resolve(root);
+  const output = path.resolve(project, outDir);
+  const generated = new Set(
+    Object.values(declarationEntries).map((file) => path.join(output, file)),
+  );
+  const collect = () => collectKeywordsFromRoot(project, silent, generated);
+  const save = (keywords: KeywordSet) => writeDeclarations(output, keywords);
   return {
     collect,
     save: async (keywords: KeywordSet) => save(mergeKeywords([keywords])),

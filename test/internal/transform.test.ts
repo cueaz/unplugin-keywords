@@ -290,6 +290,25 @@ describe('internal/transform', () => {
   });
 
   describe('extractKeywords', () => {
+    it('inventories computed properties and methods inside declaration annotations', () => {
+      const code = `
+        import type * as K from '~keywords';
+        import type * as PK from '~keywords/public';
+        import type * as RK from '~keywords/raw';
+        export declare const value: {
+          readonly [K.HTML]: 1;
+          [PK.notify](): void;
+          readonly [RK["raw-field"]]: 2;
+          ordinary: string;
+        };
+      `;
+      expect(extractKeywords(code, 'fixture.d.ts')).toEqual({
+        local: new Set(['HTML']),
+        public: new Set(['notify']),
+        raw: new Set(['raw-field']),
+      });
+    });
+
     it('extracts from named imports', () => {
       const code = `import { abc, 'kebab-case' as kebab } from '~keywords';`;
       const keywords = extractKeywords(code, 'test.ts');

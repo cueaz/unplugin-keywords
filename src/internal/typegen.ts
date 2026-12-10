@@ -72,6 +72,11 @@ export const writeDeclarations = async (
       'Generated declaration package exceeds the byte limit.',
     );
   }
-  await Promise.all(files.map((file) => writeText(file.path, file.text)));
+  const writes = await Promise.allSettled(
+    files.map((file) => writeText(file.path, file.text)),
+  );
+  for (const result of writes) {
+    if (result.status === 'rejected') throw result.reason;
+  }
   await writeText(join(directory, 'package.json'), manifest);
 };
