@@ -21,6 +21,8 @@ import {
   type KeywordSet,
   limits,
   type Namespace,
+  type ObjectKeyword,
+  type ObjectPropertyCheck,
   producerMarker,
 } from './model.js';
 import {
@@ -29,6 +31,7 @@ import {
   keywordRoute,
   parseKeywordModule,
 } from './modules.js';
+import { collectObjectPropertyChecks } from './object-properties.js';
 
 export type { KeywordSet } from './model.js';
 
@@ -36,6 +39,9 @@ export interface TransformResult {
   readonly code: string;
   readonly map: string | null;
   readonly keywords: KeywordSet;
+}
+interface BindingTransformResult extends TransformResult {
+  readonly objectChecks: readonly ObjectPropertyCheck[];
 }
 type Binding = NonNullable<ReturnType<NodePath['scope']['getBinding']>>;
 interface Imported {
@@ -134,6 +140,7 @@ const analyze = (
   program: NodePath<t.Program>,
   file: string,
   published = false,
+  collectProperties = false,
 ) => {
   const inventory = new KeywordInventory(),
     bindings = new Map<Binding, Imported>(),
@@ -146,6 +153,8 @@ const analyze = (
       keyword?: string;
     }[] = [],
     seen = new Set<t.Node>();
+  const objectKeywords = new Map<t.Node, ObjectKeyword>();
+  const objects: NodePath<t.ObjectExpression>[] = [];
   let relevant = false;
   const occurrence = (
     path: NodePath,
@@ -157,6 +166,8 @@ const analyze = (
     if (!imported.typeOnly && !seen.has(path.node)) {
       seen.add(path.node);
       occurrences.push({ path, imported, key, kind });
+      if (collectProperties && kind === 'value' && imported.namespace !== 'raw')
+        objectKeywords.set(path.node, { namespace: imported.namespace, key });
     }
   };
   for (const statement of program.get('body')) {
@@ -387,6 +398,11 @@ const analyze = (
     }
   };
   program.traverse({
+    ...(objectKeywords.size && {
+      ObjectExpression(path: NodePath<t.ObjectExpression>) {
+        objects.push(path);
+      },
+    }),
     TSPropertySignature: readComputedTypeKey,
     TSMethodSignature: readComputedTypeKey,
     ...(published && {
@@ -512,6 +528,12 @@ const analyze = (
     exports,
     occurrences,
     retainedTypes,
+    objectChecks: collectObjectPropertyChecks(
+      objects,
+      objectKeywords,
+      staticString,
+      file,
+    ),
   };
 };
 
@@ -659,6 +681,7 @@ interface AnalysisContext {
   readonly published?: boolean;
   readonly preserveBindings?: boolean;
   readonly bindingRoute?: typeof keywordRoute;
+  readonly checkObjects?: boolean;
 }
 
 const compile = (
@@ -666,7 +689,7 @@ const compile = (
   id: string,
   transform: boolean,
   context: AnalysisContext = {},
-): TransformResult | null => {
+): BindingTransformResult | null => {
   if (typeof code !== 'string' || typeof id !== 'string' || !id.length)
     throw new KeywordError(
       'INVALID_OPTIONS',
@@ -683,7 +706,12 @@ const compile = (
   const plugin: PluginObject = {
     visitor: {
       Program(program) {
-        const current = analyze(program, id, context.published);
+        const current = analyze(
+          program,
+          id,
+          context.published,
+          context.checkObjects,
+        );
         analysis = current;
         if (!transform || !current.relevant) return;
         if (context.preserveBindings) {
@@ -720,6 +748,7 @@ const compile = (
           code: result.code ?? '',
           map: result.map ? JSON.stringify(result.map) : null,
           keywords: analysis.keywords,
+          objectChecks: analysis.objectChecks,
         }
       : null;
   } catch (cause) {
@@ -734,20 +763,29 @@ export const transformWithBindings = (
   code: string,
   id: string,
   bindingRoute?: typeof keywordRoute,
-): TransformResult | null =>
+): BindingTransformResult | null =>
   keywordCandidate.test(code)
-    ? compile(code, id, true, bindingRoute ? { bindingRoute } : {})
+    ? compile(code, id, true, {
+        checkObjects: true,
+        ...(bindingRoute && { bindingRoute }),
+      })
     : null;
 export const transformCode = (
   code: string,
   id: string,
-): TransformResult | null => transformWithBindings(code, id);
+): TransformResult | null => {
+  if (!keywordCandidate.test(code)) return null;
+  const result = compile(code, id, true);
+  return (
+    result && { code: result.code, map: result.map, keywords: result.keywords }
+  );
+};
 export const transformDevelopmentCode = (
   code: string,
   id: string,
-): TransformResult | null =>
+): BindingTransformResult | null =>
   keywordCandidate.test(code)
-    ? compile(code, id, true, { preserveBindings: true })
+    ? compile(code, id, true, { preserveBindings: true, checkObjects: true })
     : null;
 export const extractKeywords = (code: string, id: string): KeywordSet | null =>
   compile(code, id, false)?.keywords ?? null;

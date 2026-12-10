@@ -153,6 +153,8 @@ When you depend on keywordified libraries, the CLI includes installed direct and
 **Choosing a Module:**
 Use `K` by default. The decision to reach for `PK` should be driven by a single question: _"Can both sides of this contract pass through the same bundler?"_ If yes, use `K`. If no (e.g., two separately deployed services communicating via RPC), use `PK`.
 
+When an object literal mixes keyword properties with fixed keys, write the fixed keys as usual. The plugin reports a collision if a generated keyword matches a fixed key it can resolve in that object, including keys copied by statically resolvable object spreads. Keep keyword properties in a dedicated object when spreading keys supplied at runtime.
+
 ## Library Integration
 
 When publishing libraries intended for consumers who also use `unplugin-keywords`, do not use the plugin during your library's build step. Instead, solely use the `keywords` CLI to generate types for development experience.

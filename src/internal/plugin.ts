@@ -26,6 +26,7 @@ import {
   mergeKeywords,
   type Namespace,
   namespaces,
+  type ObjectPropertyCheck,
 } from './model.js';
 import {
   isKeywordModule,
@@ -196,14 +197,26 @@ export const createKeywordPlugin = (
             keyword,
           })
       : undefined;
-  const restoreCachedRoutes = ({
-    resolvedSources,
-    meta: cached,
-  }: {
-    resolvedSources: Record<string, { id: string; external: boolean | string }>;
-    meta: Record<string, unknown>;
-  }): true | null => {
-    if (cached.keywordInventory && cached.keywordDevelopment !== isDev)
+  function restoreCachedRoutes(
+    this: Scope,
+    {
+      id,
+      resolvedSources,
+      meta: cached,
+    }: {
+      id: string;
+      resolvedSources: Record<
+        string,
+        { id: string; external: boolean | string }
+      >;
+      meta: Record<string, unknown>;
+    },
+  ): true | null {
+    if (
+      cached.keywordInventory &&
+      (cached.keywordDevelopment !== isDev ||
+        !Array.isArray(cached.keywordObjectChecks))
+    )
       return true;
     for (const [specifier, { id, external }] of Object.entries(
       resolvedSources,
@@ -216,8 +229,12 @@ export const createKeywordPlugin = (
         return true;
       }
     }
+    const checks = cached.keywordObjectChecks as
+      | readonly ObjectPropertyCheck[]
+      | undefined;
+    if (checks?.length) allocation(this).setObjectChecks(id, checks);
     return null;
-  };
+  }
   const buildScope = (context: Scope): object | undefined => {
     const native = context.getNativeBuildContext?.();
     return (
@@ -611,6 +628,8 @@ export const createKeywordPlugin = (
               .join('') || 'export {};\n'
           );
         } catch (error) {
+          // unplugin discards esbuild's collected diagnostics when load returns null.
+          if (meta.framework === 'esbuild') throw error;
           this.error(String(error));
           return null;
         }
@@ -626,6 +645,8 @@ export const createKeywordPlugin = (
           const result = development
             ? transformDevelopmentCode(code, file)
             : transformWithBindings(code, file, nativeBindingRoute);
+          if (result?.objectChecks.length || serve)
+            allocation(this).setObjectChecks(id, result?.objectChecks);
           let keys = result?.keywords;
           if (
             meta.framework === 'vite' &&
@@ -673,6 +694,7 @@ export const createKeywordPlugin = (
             meta: keys
               ? {
                   keywordDevelopment: development,
+                  keywordObjectChecks: result?.objectChecks ?? [],
                   keywordInventory: Object.fromEntries(
                     namespaces.map((ns) => [ns, [...keys[ns]]]),
                   ),
@@ -686,6 +708,7 @@ export const createKeywordPlugin = (
       },
     },
     watchChange(id, { event }) {
+      if (serve) allocation(this).removeObjectChecks(id);
       if (event === 'delete') {
         inventory.removeFile(id);
         if (serve) inventory.schedule(onError);

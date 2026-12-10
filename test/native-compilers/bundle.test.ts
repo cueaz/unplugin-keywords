@@ -26,6 +26,7 @@ import webpackKeywords from '../../dist/webpack.js';
 
 const require = createRequire(import.meta.url);
 const secret = 'fixture-bundle-seed';
+const wireToken = 'cxDbzoG';
 const externalKeywords = /^\0m\/v\d+$/;
 const invalidExternal = /unresolved keyword import/;
 
@@ -96,6 +97,7 @@ const verifyBundle = async (root: string) => {
   };
   expect([first, second]).toStrictEqual([8, 13]);
   expect(a).not.toBe(b);
+  expect(token).toBe(wireToken);
   expect(
     JSON.parse(await readFile(pluginOptions(root).exportMap, 'utf8')),
   ).toStrictEqual({
@@ -193,6 +195,22 @@ for (const { name, createCompiler } of [
     expect(stats.hasErrors()).toBeTruthy();
     expect(stats.toString({ all: false, errors: true })).toMatch(
       invalidExternal,
+    );
+    await verifyNoOutput(root);
+  });
+
+  test(`${name} reports a fixed property collision before publishing artifacts`, async (context) => {
+    const root = await project(context);
+    await writeFile(
+      join(root, 'entry.mjs'),
+      `import * as PK from '~keywords/public';\nexport const table = { ...{ "${wireToken}": 1 }, [PK.publicWireField]: 2 };`,
+    );
+    const compiler = createCompiler(root, false);
+    expect.assert(compiler);
+    const stats = await compile(compiler);
+    expect(stats.hasErrors()).toBeTruthy();
+    expect(stats.toString({ all: false, errors: true })).toMatch(
+      /\[COLLISION\].*fixed key.*one object/,
     );
     await verifyNoOutput(root);
   });

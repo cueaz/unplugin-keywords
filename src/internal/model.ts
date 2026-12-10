@@ -4,11 +4,22 @@
  * SPDX-License-Identifier: MIT
  */
 
-import { KeywordError } from './diagnostics.js';
+import { KeywordError, type SourceLocation } from './diagnostics.js';
 
 export const namespaces = ['local', 'public', 'raw'] as const;
 export type Namespace = (typeof namespaces)[number];
 export type KeywordSet = Record<Namespace, Set<string>>;
+
+export interface ObjectKeyword {
+  readonly namespace: Exclude<Namespace, 'raw'>;
+  readonly key: string;
+}
+
+export interface ObjectPropertyCheck {
+  readonly fixed: readonly string[];
+  readonly keywords: readonly ObjectKeyword[];
+  readonly location: SourceLocation;
+}
 
 export const limits = {
   sourceBytes: 32 * 1024 * 1024,
