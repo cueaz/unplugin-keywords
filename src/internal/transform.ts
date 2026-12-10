@@ -10,6 +10,7 @@ import {
   types as t,
   transformSync,
 } from '@babel/core';
+import { tokenInitialAlphabet } from './constants.js';
 import {
   type DiagnosticCode,
   KeywordError,
@@ -19,15 +20,16 @@ import {
   emptyKeywords,
   KeywordInventory,
   type KeywordSet,
-  limits,
   type Namespace,
   type ObjectKeyword,
-  type ObjectPropertyCheck,
+  type ObjectPropertyGraph,
   producerMarker,
 } from './model.js';
 import {
   developmentRoute,
+  groupExportName,
   isKeywordModule,
+  keywordGroupRoute,
   keywordRoute,
   parseKeywordModule,
 } from './modules.js';
@@ -41,7 +43,7 @@ export interface TransformResult {
   readonly keywords: KeywordSet;
 }
 interface BindingTransformResult extends TransformResult {
-  readonly objectChecks: readonly ObjectPropertyCheck[];
+  readonly objectChecks: ObjectPropertyGraph | undefined;
 }
 type Binding = NonNullable<ReturnType<NodePath['scope']['getBinding']>>;
 interface Imported {
@@ -74,22 +76,21 @@ function fail(
   });
 }
 
-const staticString = (node: t.Node, depth = 0): string | undefined => {
-  if (depth > limits.staticDepth) return undefined;
-  if (t.isStringLiteral(node)) return node.value;
-  if (t.isTemplateLiteral(node) && !node.expressions.length)
-    return node.quasis[0]?.value.cooked ?? undefined;
-  if (t.isBinaryExpression(node, { operator: '+' })) {
-    const a = staticString(node.left, depth + 1),
-      b = staticString(node.right, depth + 1);
-    if (
-      a !== undefined &&
-      b !== undefined &&
-      a.length + b.length <= limits.keywordUnits
-    )
-      return a + b;
+const staticString = (node: t.Node): string | undefined => {
+  const expressions = [node];
+  const parts: string[] = [];
+  while (expressions.length) {
+    const part = expressions.pop()!;
+    if (t.isStringLiteral(part)) parts.push(part.value);
+    else if (t.isTemplateLiteral(part) && !part.expressions.length) {
+      const value = part.quasis[0]?.value.cooked;
+      if (value == null) return undefined;
+      parts.push(value);
+    } else if (t.isBinaryExpression(part, { operator: '+' }))
+      expressions.push(part.right, part.left);
+    else return undefined;
   }
-  return undefined;
+  return parts.join('');
 };
 
 const typeSpace = (path: NodePath): boolean => {
@@ -599,25 +600,106 @@ const lowerKeywordBindings = (
   program: NodePath<t.Program>,
   current: ReturnType<typeof analyze>,
   routeFor = keywordRoute,
+  groupRouteFor?: typeof keywordGroupRoute,
 ): void => {
-  const identifiers = new Map<string, t.Identifier>(),
-    declarations: t.ImportDeclaration[] = [];
+  const declarations: t.ImportDeclaration[] = [];
+  const identifiers = {
+    local: new Map<string, t.Identifier>(),
+    public: new Map<string, t.Identifier>(),
+    raw: new Map<string, t.Identifier>(),
+  };
+  const groupFor = (
+    ns: Namespace,
+    names: Iterable<string>,
+    useTable = false,
+  ) => {
+    if (!groupRouteFor) return undefined;
+    const keys = [...new Set(names)].sort();
+    if (keys.length < 2) return undefined;
+    return {
+      route: groupRouteFor(ns, keys, useTable),
+      indices: new Map(keys.map((key, index) => [key, index])),
+      tableBinding: useTable
+        ? program.scope.generateUidIdentifier('v')
+        : undefined,
+      imports: [] as t.ImportSpecifier[],
+    };
+  };
+  const runtimeKeys = emptyKeywords();
+  const identifierKeys = emptyKeywords();
+  const repeatedKeys = emptyKeywords();
+  if (groupRouteFor)
+    for (const {
+      imported: { namespace },
+      key,
+      kind,
+    } of current.occurrences) {
+      if (kind !== 'value') identifierKeys[namespace].add(key);
+      if (kind !== 'query') {
+        if (runtimeKeys[namespace].has(key)) repeatedKeys[namespace].add(key);
+        runtimeKeys[namespace].add(key);
+      }
+    }
+  // Value expressions can share a table. JSX names and type queries need bindings.
+  const groupBindings = (ns: Namespace) => {
+    const names: string[] = [];
+    const values: string[] = [];
+    for (const key of runtimeKeys[ns])
+      (identifierKeys[ns].has(key) ? names : values).push(key);
+    // Small reused groups benefit from short named bindings after minification.
+    // Dense groups share a table to keep their emitted binding count small.
+    const useTable =
+      values.length > tokenInitialAlphabet.length ||
+      values.every((key) => !repeatedKeys[ns].has(key));
+    if (!useTable) names.push(...values);
+    return {
+      named: groupFor(ns, names),
+      table: useTable ? groupFor(ns, values, true) : undefined,
+    };
+  };
+  const groups = {
+    local: groupBindings('local'),
+    public: groupBindings('public'),
+    raw: groupBindings('raw'),
+  };
   const identifier = (ns: Namespace, key: string): t.Identifier => {
-    const route = routeFor(ns, key);
-    let value = identifiers.get(route);
+    const byKeyword = identifiers[ns];
+    let value = byKeyword.get(key);
     if (!value) {
       value = program.scope.generateUidIdentifier('v');
-      identifiers.set(route, value);
-      declarations.push(
-        t.importDeclaration(
-          [t.importDefaultSpecifier(value)],
-          t.stringLiteral(route),
-        ),
-      );
+      byKeyword.set(key, value);
+      const group = groups[ns].named;
+      const index = group?.indices.get(key);
+      if (group && index !== undefined)
+        group.imports.push(
+          t.importSpecifier(value, t.identifier(groupExportName(index))),
+        );
+      else
+        declarations.push(
+          t.importDeclaration(
+            [t.importDefaultSpecifier(value)],
+            t.stringLiteral(routeFor(ns, key)),
+          ),
+        );
     }
     return t.cloneNode(value);
   };
   for (const occurrence of current.occurrences) {
+    const group = groups[occurrence.imported.namespace].table;
+    const index = group?.indices.get(occurrence.key);
+    if (group?.tableBinding && index !== undefined) {
+      occurrence.path.replaceWith(
+        atSource(
+          t.memberExpression(
+            t.cloneNode(group.tableBinding),
+            t.numericLiteral(index),
+            true,
+          ),
+          occurrence.path.node,
+        ),
+      );
+      continue;
+    }
     const value = identifier(occurrence.imported.namespace, occurrence.key);
     const replacement =
       occurrence.kind === 'jsx'
@@ -630,6 +712,22 @@ const lowerKeywordBindings = (
   for (const group of current.exports) {
     if (group.path.node.exportKind === 'type') continue;
     const replacements: t.ExportNamedDeclaration[] = [];
+    const getKey = (specifier: t.ExportSpecifier): string => {
+      const local = specifier.local as t.Identifier | t.StringLiteral;
+      return (
+        group.keyword ?? (t.isIdentifier(local) ? local.name : local.value)
+      );
+    };
+    const batch = groupFor(
+      group.namespace,
+      group.path.node.specifiers
+        .filter(
+          (specifier): specifier is t.ExportSpecifier =>
+            t.isExportSpecifier(specifier) && specifier.exportKind !== 'type',
+        )
+        .map(getKey),
+    );
+    const grouped: t.ExportSpecifier[] = [];
     for (const specifier of group.path.node.specifiers) {
       if (!t.isExportSpecifier(specifier)) continue;
       if (specifier.exportKind === 'type')
@@ -641,23 +739,34 @@ const lowerKeywordBindings = (
           ),
         );
       else {
-        const local = specifier.local as t.Identifier | t.StringLiteral,
-          key =
-            group.keyword ?? (t.isIdentifier(local) ? local.name : local.value);
-        replacements.push(
-          t.exportNamedDeclaration(
-            null,
-            [
-              t.exportSpecifier(
-                t.identifier('default'),
-                t.cloneNode(specifier.exported),
-              ),
-            ],
-            t.stringLiteral(routeFor(group.namespace, key)),
-          ),
-        );
+        const key = getKey(specifier);
+        const index = batch?.indices.get(key);
+        if (index !== undefined)
+          grouped.push(
+            t.exportSpecifier(
+              t.identifier(groupExportName(index)),
+              t.cloneNode(specifier.exported),
+            ),
+          );
+        else
+          replacements.push(
+            t.exportNamedDeclaration(
+              null,
+              [
+                t.exportSpecifier(
+                  t.identifier('default'),
+                  t.cloneNode(specifier.exported),
+                ),
+              ],
+              t.stringLiteral(routeFor(group.namespace, key)),
+            ),
+          );
       }
     }
+    if (batch)
+      replacements.push(
+        t.exportNamedDeclaration(null, grouped, t.stringLiteral(batch.route)),
+      );
     group.path.replaceWithMultiple(replacements);
   }
   for (const declaration of current.imports) {
@@ -674,6 +783,22 @@ const lowerKeywordBindings = (
         if (t.isImportSpecifier(specifier)) specifier.importKind = 'value';
     } else declaration.remove();
   }
+  for (const group of Object.values(groups)) {
+    if (group.table?.tableBinding)
+      declarations.push(
+        t.importDeclaration(
+          [t.importDefaultSpecifier(group.table.tableBinding)],
+          t.stringLiteral(group.table.route),
+        ),
+      );
+    if (group.named?.imports.length)
+      declarations.push(
+        t.importDeclaration(
+          group.named.imports,
+          t.stringLiteral(group.named.route),
+        ),
+      );
+  }
   program.unshiftContainer('body', declarations);
 };
 
@@ -681,6 +806,7 @@ interface AnalysisContext {
   readonly published?: boolean;
   readonly preserveBindings?: boolean;
   readonly bindingRoute?: typeof keywordRoute;
+  readonly groupRoute?: typeof keywordGroupRoute;
   readonly checkObjects?: boolean;
 }
 
@@ -694,13 +820,6 @@ const compile = (
     throw new KeywordError(
       'INVALID_OPTIONS',
       'Expected source text and a source filename.',
-    );
-  if (Buffer.byteLength(code) > limits.sourceBytes)
-    throw new KeywordError('INPUT_LIMIT', 'Source exceeds the byte limit.');
-  if (id.length > limits.pathUnits)
-    throw new KeywordError(
-      'INPUT_LIMIT',
-      'Source identity exceeds the text limit.',
     );
   let analysis: ReturnType<typeof analyze> | undefined;
   const plugin: PluginObject = {
@@ -718,7 +837,12 @@ const compile = (
           preserveDevelopmentBindings(current);
           return;
         }
-        lowerKeywordBindings(program, current, context.bindingRoute);
+        lowerKeywordBindings(
+          program,
+          current,
+          context.bindingRoute,
+          context.groupRoute,
+        );
       },
     },
   };
@@ -763,10 +887,12 @@ export const transformWithBindings = (
   code: string,
   id: string,
   bindingRoute?: typeof keywordRoute,
+  groupRoute: typeof keywordGroupRoute = keywordGroupRoute,
 ): BindingTransformResult | null =>
   keywordCandidate.test(code)
     ? compile(code, id, true, {
         checkObjects: true,
+        groupRoute,
         ...(bindingRoute && { bindingRoute }),
       })
     : null;

@@ -8,28 +8,41 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { forEachInput, readText, writeText } from '../../src/internal/io.js';
+import {
+  forEachInput,
+  readLines,
+  readText,
+  writeText,
+} from '../../src/internal/io.js';
 
 describe('internal/io', () => {
-  it('distinguishes oversized, non-regular and invalid UTF-8 inputs', async ({
+  it('distinguishes non-regular and invalid UTF-8 inputs', async ({
     onTestFinished,
   }) => {
     const root = await mkdtemp(join(tmpdir(), 'keyword-inputs-'));
     onTestFinished(() => rm(root, { recursive: true, force: true }));
     const input = join(root, 'input.ts');
     await writeFile(input, Buffer.from([0xc3, 0x28]));
-    await expect(readText(input, 1)).rejects.toMatchObject({
-      code: 'INPUT_LIMIT',
-      location: { file: input },
-    });
     await expect(readText(root)).rejects.toMatchObject({
       code: 'INPUT_LIMIT',
       location: { file: root },
     });
-    await expect(readText(input, 2)).rejects.toMatchObject({
+    await expect(readText(input)).rejects.toMatchObject({
       code: 'IO_ERROR',
       location: { file: input },
     });
+  });
+
+  it('streams large output through line boundaries without changing its text', async ({
+    onTestFinished,
+  }) => {
+    const root = await mkdtemp(join(tmpdir(), 'keyword-streams-'));
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    const file = join(root, 'table.jsonl');
+    const first = `${'x'.repeat(64 * 1024 - 1)}🧩`;
+    await writeText(file, [first, '\r\n', 'middle\n', 'end']);
+    const lines = await Array.fromAsync(readLines(file));
+    expect(lines).toEqual([first, 'middle', 'end']);
   });
 
   it('publishes complete content and removes staging files when writes compete', async ({

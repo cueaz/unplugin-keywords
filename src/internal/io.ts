@@ -4,7 +4,10 @@
  * SPDX-License-Identifier: MIT
  */
 
-import { constants } from 'node:fs';
+import { constants as bufferConstants } from 'node:buffer';
+import { createHash } from 'node:crypto';
+import { constants, createReadStream } from 'node:fs';
+import type { FileHandle } from 'node:fs/promises';
 import {
   lstat,
   mkdir,
@@ -18,7 +21,6 @@ import {
 import { availableParallelism } from 'node:os';
 import { dirname, join } from 'node:path';
 import { KeywordError } from './diagnostics.js';
-import { limits } from './model.js';
 
 export const isMissing = (error: unknown): boolean =>
   (error instanceof KeywordError
@@ -55,33 +57,58 @@ export async function forEachInput<T>(
 }
 
 let readingBytes = 0;
-const readersWaiting = new Set<() => void>();
+export const readBufferBudget = 64 * 1024 * 1024;
+const readersWaiting: { bytes: number; resume: () => void }[] = [];
+const canRead = (bytes: number): boolean =>
+  readingBytes === 0 || readingBytes + bytes <= readBufferBudget;
 
-const reserveReadBytes = async (bytes: number): Promise<void> => {
-  while (readingBytes + bytes > limits.sourceSetBytes) {
-    await new Promise<void>((resume) => readersWaiting.add(resume));
-  }
+const reserveReadBytes = (bytes: number): Promise<void> => {
+  if (readersWaiting.length || !canRead(bytes))
+    return new Promise((resume) => readersWaiting.push({ bytes, resume }));
   readingBytes += bytes;
+  return Promise.resolve();
 };
 
 const releaseReadBytes = (bytes: number): void => {
   readingBytes -= bytes;
-  for (const resume of readersWaiting) resume();
-  readersWaiting.clear();
+  while (readersWaiting.length && canRead(readersWaiting[0]!.bytes)) {
+    const next = readersWaiting.shift()!;
+    readingBytes += next.bytes;
+    next.resume();
+  }
+};
+
+const mightImportKeywords = async (
+  handle: FileHandle,
+  size: number,
+): Promise<boolean> => {
+  const block = Buffer.allocUnsafe(64 * 1024);
+  for (let position = 0; position < size; ) {
+    const { bytesRead } = await handle.read(
+      block,
+      0,
+      Math.min(block.length, size - position),
+      position,
+    );
+    if (bytesRead === 0) break;
+    const bytes = block.subarray(0, bytesRead);
+    // A module name uses either a literal tilde or a JavaScript escape.
+    if (bytes.includes(0x7e) || bytes.includes(0x5c)) return true;
+    position += bytesRead;
+  }
+  return false;
 };
 
 export const readText = async (
   file: string,
-  limit = limits.sourceBytes,
+  { skipUnmarkedLargeSource = false } = {},
 ): Promise<string> => {
   try {
     const info = await stat(file);
-    if (!info.isFile() || info.size > limit)
-      throw new KeywordError(
-        'INPUT_LIMIT',
-        'Expected a regular file within the byte limit.',
-        { location: { file } },
-      );
+    if (!info.isFile())
+      throw new KeywordError('INPUT_LIMIT', 'Expected a regular input file.', {
+        location: { file },
+      });
     const handle = await open(
       file,
       constants.O_RDONLY |
@@ -89,10 +116,29 @@ export const readText = async (
     );
     try {
       const current = await handle.stat();
-      if (!current.isFile() || current.size > limit)
+      if (!current.isFile())
+        throw new KeywordError(
+          'IO_ERROR',
+          'Input is no longer a regular file.',
+          {
+            location: { file },
+          },
+        );
+      if (
+        skipUnmarkedLargeSource &&
+        current.size > readBufferBudget &&
+        !(await mightImportKeywords(handle, current.size))
+      ) {
+        if ((await handle.stat()).size !== current.size)
+          throw new KeywordError('IO_ERROR', 'Input changed while reading.', {
+            location: { file },
+          });
+        return '';
+      }
+      if (current.size > bufferConstants.MAX_STRING_LENGTH)
         throw new KeywordError(
           'INPUT_LIMIT',
-          'Input changed or exceeds the byte limit.',
+          'Input needs a text buffer larger than the Node.js string limit.',
           { location: { file } },
         );
       await reserveReadBytes(current.size);
@@ -132,33 +178,94 @@ export const readText = async (
   }
 };
 
-/** A stable file path and atomic replacement let the language service observe complete declarations. */
-export const writeText = async (file: string, text: string): Promise<void> => {
-  if (Buffer.byteLength(text) > limits.sourceSetBytes)
-    throw new KeywordError(
-      'INPUT_LIMIT',
-      'Generated output exceeds the byte limit.',
-    );
-  try {
-    try {
-      const existing = await lstat(file);
-      if (!existing.isSymbolicLink() && !existing.isFile()) {
-        throw new KeywordError('IO_ERROR', 'Generated output must be a file.');
-      }
-      if (
-        existing.isFile() &&
-        (process.platform === 'win32' || (existing.mode & 0o777) === 0o600) &&
-        (await readText(file, limits.sourceSetBytes)) === text
-      )
-        return;
-    } catch (error) {
-      if (!isMissing(error)) throw error;
+export async function* readLines(file: string): AsyncGenerator<string> {
+  if (!(await stat(file)).isFile())
+    throw new KeywordError('IO_ERROR', 'Expected a regular input file.', {
+      location: { file },
+    });
+  const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+  let partial = '';
+  for await (const bytes of createReadStream(file)) {
+    const text = decoder.decode(bytes as Buffer, { stream: true });
+    let start = 0;
+    for (
+      let end = text.indexOf('\n');
+      end !== -1;
+      end = text.indexOf('\n', start)
+    ) {
+      yield (partial + text.slice(start, end)).replace(/\r$/, '');
+      partial = '';
+      start = end + 1;
     }
+    partial += text.slice(start);
+  }
+  partial += decoder.decode();
+  if (partial) yield partial.replace(/\r$/, '');
+}
+
+const chunks = function* (lines: Iterable<string>): Iterable<string> {
+  let buffered = '';
+  for (const line of lines) {
+    if (buffered.length + line.length > 64 * 1024) {
+      if (buffered) yield buffered;
+      buffered = line;
+    } else buffered += line;
+  }
+  if (buffered) yield buffered;
+};
+
+const fileDigest = async (file: string): Promise<string> => {
+  const hash = createHash('sha256');
+  const fileHandle = await open(
+    file,
+    constants.O_RDONLY |
+      (process.platform === 'win32'
+        ? 0
+        : constants.O_NOFOLLOW | constants.O_NONBLOCK),
+  );
+  try {
+    if (!(await fileHandle.stat()).isFile())
+      throw new KeywordError('IO_ERROR', 'Generated output must be a file.');
+    for await (const bytes of fileHandle.createReadStream({ autoClose: false }))
+      hash.update(bytes as Buffer);
+  } finally {
+    await fileHandle.close();
+  }
+  return hash.digest('hex');
+};
+
+/** A stable file path and atomic replacement let the language service observe complete declarations. */
+export const writeText = async (
+  file: string,
+  text: string | Iterable<string>,
+): Promise<void> => {
+  try {
     await mkdir(dirname(file), { recursive: true, mode: 0o700 });
     const staging = await mkdtemp(join(dirname(file), '.keywords-'));
     try {
       const temporary = join(staging, 'output');
-      await writeFile(temporary, text, { mode: 0o600 });
+      await writeFile(
+        temporary,
+        typeof text === 'string' ? text : chunks(text),
+        { mode: 0o600 },
+      );
+      try {
+        const existing = await lstat(file);
+        if (!existing.isSymbolicLink() && !existing.isFile())
+          throw new KeywordError(
+            'IO_ERROR',
+            'Generated output must be a file.',
+          );
+        if (
+          existing.isFile() &&
+          (process.platform === 'win32' || (existing.mode & 0o777) === 0o600) &&
+          existing.size === (await stat(temporary)).size &&
+          (await fileDigest(file)) === (await fileDigest(temporary))
+        )
+          return;
+      } catch (error) {
+        if (!isMissing(error)) throw error;
+      }
       await rename(temporary, file);
     } finally {
       await rm(staging, { recursive: true, force: true });

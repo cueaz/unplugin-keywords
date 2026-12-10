@@ -11,10 +11,15 @@ import { createCounter, createHasher } from '../../src/internal/hash.js';
 describe('internal/hash', () => {
   it('preserves the 2.x wire protocol for UTF-16 lengths and HMAC digits', () => {
     // Vectors calculated independently with Python hmac and integer divmod.
-    expect(createHasher('fixture-key')('field')).toBe('T4KnWYZ');
-    expect(createHasher('fixture-key')('a\0b')).toBe('D5ccfWp');
-    expect(createHasher('🔑')('🚀')).toBe('mRZoSxf');
-    expect(createHasher('')('')).toBe('wu7OEqV');
+    expect(createHasher('fixture-key', 'v1')('field')).toBe('T4KnWYZ');
+    expect(createHasher('fixture-key', 'v1')('a\0b')).toBe('D5ccfWp');
+    expect(createHasher('🔑', 'v1')('🚀')).toBe('mRZoSxf');
+    expect(createHasher('', 'v1')('')).toBe('wu7OEqV');
+  });
+
+  it('uses the separate twelve-character v2 protocol by default', () => {
+    expect(createHasher('fixture-key')('field')).toBe('csgjzESKCJgW');
+    expect(createHasher('🔑', 'v2')('🚀')).toBe('SQRb8mZJKSIm');
   });
 
   it('keeps public tokens stable when the build-time browser reservations change', () => {
@@ -23,7 +28,7 @@ describe('internal/hash', () => {
       .spyOn(blacklist, 'has')
       .mockImplementation((token) => token === 'T4KnWYZ' || isReserved(token));
     try {
-      expect(createHasher('fixture-key')('field')).toBe('T4KnWYZ');
+      expect(createHasher('fixture-key', 'v1')('field')).toBe('T4KnWYZ');
     } finally {
       reservations.mockRestore();
     }
@@ -103,19 +108,19 @@ describe('internal/hash', () => {
 
       // 1. Empty string input
       const emptyHash = hasher('');
-      expect(emptyHash.length).toBe(7);
+      expect(emptyHash.length).toBe(12);
 
       // 2. Extremely long string input
       const longInput = 'A'.repeat(10000);
       const longHash = hasher(longInput);
-      expect(longHash.length).toBe(7);
+      expect(longHash.length).toBe(12);
 
       // 3. Force a hash collision check with different parameters
       expect(emptyHash).not.toBe(longHash);
     });
 
     it('never generates a blacklisted identifier', () => {
-      const hasher = createHasher('blacklist-key');
+      const hasher = createHasher('blacklist-key', 'v1');
       for (let i = 0; i < 1000; i++) {
         const hash = hasher(`bl_${i}`);
         expect(blacklist.has(hash)).toBe(false);

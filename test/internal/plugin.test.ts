@@ -26,7 +26,7 @@ import esbuildKeywords from '../../src/esbuild.js';
 import adapters from '../../src/index.js';
 import { DeclarationInventory } from '../../src/internal/declaration-inventory.js';
 import { createCounter, createHasher } from '../../src/internal/hash.js';
-import { emptyKeywords, limits } from '../../src/internal/model.js';
+import { emptyKeywords } from '../../src/internal/model.js';
 import rolldownKeywords from '../../src/rolldown.js';
 import keywords, { type Options } from '../../src/rollup.js';
 import viteKeywords from '../../src/vite.js';
@@ -136,31 +136,21 @@ describe('Rolldown keyword integration', () => {
 });
 
 describe('declaration refresh', () => {
-  it('reports an over-limit declaration refresh through the dev logger', async () => {
+  it('reports a failed declaration write through the dev logger', async () => {
     const root = await project();
     const inventory = new DeclarationInventory(() => join(root, 'types'));
     const keys = emptyKeywords();
     keys.local.add('one').add('two');
     inventory.update('entry.js', keys);
     const onError = vi.fn();
-    const countLimit = limits.keywordCount;
-    vi.useFakeTimers();
-    try {
-      limits.keywordCount = 1;
-      inventory.schedule(onError);
-      await vi.runAllTimersAsync();
-      expect(onError).toHaveBeenCalledWith(
-        expect.objectContaining({ code: 'INPUT_LIMIT' }),
-      );
-      await expect(
-        readFile(join(root, 'types/index.d.ts')),
-      ).rejects.toMatchObject({
-        code: 'ENOENT',
-      });
-    } finally {
-      limits.keywordCount = countLimit;
-      vi.useRealTimers();
-    }
+    await mkdir(join(root, 'types/index.d.ts'), { recursive: true });
+    inventory.schedule(onError);
+    await expect
+      .poll(() => onError.mock.calls[0]?.[0])
+      .toMatchObject({ code: 'IO_ERROR' });
+    await expect(stat(join(root, 'types/package.json'))).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
   });
 });
 
@@ -646,6 +636,39 @@ describe('fixed keys in keyword objects', () => {
   });
 });
 
+it('allocates large imports and re-exports through one virtual module per group', async () => {
+  const root = await project();
+  const input = join(root, 'entry.js');
+  const keys = Array.from({ length: 512 }, (_, n) => `field_${n}`);
+  await writeFile(
+    input,
+    [
+      "import * as K from '~keywords';",
+      `export const values = [${[...keys, ...keys].map((key) => `K.${key}`).join(',')}];`,
+      "export { firstWire, secondWire } from '~keywords/public';",
+    ].join('\n'),
+  );
+  const bundle = await rollup({
+    input,
+    plugins: [rollupKeywords(root, { isDev: false, secret: 'batch' })],
+  });
+  try {
+    expect(
+      bundle.cache?.modules.filter(({ id }) => /^\0m\/v\d+$/.test(id)),
+    ).toHaveLength(2);
+    const output = await execute(bundle);
+    const values = output.exports.values as string[];
+    expect(values).toHaveLength(keys.length * 2);
+    expect(new Set(values).size).toBe(keys.length);
+    expect(output.code.match(/^(?:const|let|var) /gm)?.length).toBeLessThan(8);
+    expect(output.exports.firstWire).toBe(createHasher('batch')('firstWire'));
+    expect(output.exports.secondWire).toBe(createHasher('batch')('secondWire'));
+    expect(output.code).not.toContain('field_511');
+  } finally {
+    await bundle.close();
+  }
+});
+
 it('preserves computed keys and getter effects across real Rollup and esbuild builds', async () => {
   const root = await project();
   const entry = join(root, 'entry.js');
@@ -727,6 +750,39 @@ it('preserves computed keys and getter effects across real Rollup and esbuild bu
 });
 
 describe('Rollup keyword integration', () => {
+  it('rebuilds cached public imports when a deployment switches protocols', async () => {
+    const root = await project();
+    const input = join(root, 'entry.js');
+    await writeFile(
+      input,
+      "export { field as result } from '~keywords/public';",
+    );
+    const build = (publicProtocol: 'v1' | 'v2', cache?: RollupBuild['cache']) =>
+      rollup({
+        input,
+        ...(cache && { cache }),
+        plugins: [
+          rollupKeywords(root, {
+            isDev: false,
+            secret: 'fixture-key',
+            publicProtocol,
+          }),
+        ],
+      });
+    const previous = await build('v1');
+    try {
+      expect((await execute(previous)).exports.result).toBe('T4KnWYZ');
+      const next = await build('v2', previous.cache);
+      try {
+        expect((await execute(next)).exports.result).toBe('csgjzESKCJgW');
+      } finally {
+        await next.close();
+      }
+    } finally {
+      await previous.close();
+    }
+  });
+
   it('maps each lowered use to its authored source position, including repeated bindings', async () => {
     const root = await project();
     const entry = join(root, 'entry.js');
@@ -758,24 +814,29 @@ describe('Rollup keyword integration', () => {
       const map = new SourceMap(JSON.parse(chunk.map.toString()));
       const lines = chunk.code.split('\n');
       const line = lines.findIndex((source) => source.includes('console.log('));
-      const uses = [...lines[line]!.matchAll(/\b_v\d*\b/g)];
+      const uses = [
+        ...lines[line]!.matchAll(/(?:\(|,)\s*([\w$]+(?:\[\d+\])?)(?=,|\))/g),
+      ];
+      const positions = uses.map((use) => {
+        const position = map.findEntry(
+          line,
+          use.index + use[0].lastIndexOf(use[1]!),
+        );
+        expect.assert('originalLine' in position);
+        return position;
+      });
       expect(
-        uses.map(({ index }) => {
-          const position = map.findEntry(line, index);
-          return 'originalLine' in position
-            ? [
-                position.originalLine,
-                position.originalColumn,
-                'name' in position ? position.name : undefined,
-              ]
-            : null;
-        }),
+        positions.map(({ originalLine, originalColumn }) => [
+          originalLine,
+          originalColumn,
+        ]),
       ).toEqual([
-        [3, 2, undefined],
-        [4, 2, undefined],
-        [5, 2, undefined],
-        [6, 2, 'authoredAlias'],
+        [3, 2],
+        [4, 2],
+        [5, 2],
+        [6, 2],
       ]);
+      expect(positions.at(-1)).toMatchObject({ name: 'authoredAlias' });
     } finally {
       await build.close();
     }
@@ -1032,8 +1093,8 @@ describe('Rollup keyword integration', () => {
       try {
         const oldToken = (await execute(original)).exports.value;
         const nextToken = (await execute(next)).exports.value;
-        expect(oldToken).toMatch(/^[A-Za-z0-9]{7}$/);
-        expect(nextToken).toMatch(/^[A-Za-z0-9]{7}\.cacheWire$/);
+        expect(oldToken).toMatch(/^[A-Za-z0-9]{12}$/);
+        expect(nextToken).toMatch(/^[A-Za-z0-9]{12}\.cacheWire$/);
         expect(nextToken).not.toBe(`${oldToken}.cacheWire`);
       } finally {
         await next.close();
@@ -1059,7 +1120,7 @@ describe('Rollup keyword integration', () => {
     } finally {
       await build.close();
     }
-    expect(publicToken).toMatch(/^[a-zA-Z][a-zA-Z0-9]{6}$/);
+    expect(publicToken).toMatch(/^[a-zA-Z][a-zA-Z0-9]{11}$/);
     await writeFile(
       entry,
       [

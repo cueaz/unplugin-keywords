@@ -5,12 +5,7 @@
  */
 
 import { type NodePath, types as t } from '@babel/core';
-import { KeywordError } from './diagnostics.js';
-import {
-  limits,
-  type ObjectKeyword,
-  type ObjectPropertyCheck,
-} from './model.js';
+import type { ObjectKeyword, ObjectPropertyGraph } from './model.js';
 
 const isWrapper = (path: NodePath) =>
   path.isParenthesizedExpression() ||
@@ -47,9 +42,15 @@ const constBinding = (path: NodePath) => {
 
 const constantExpression = (path: NodePath): NodePath => {
   let expression = unwrap(path);
-  for (let depth = 0; depth <= limits.staticDepth; depth++) {
+  const visited = new Set<t.Identifier>();
+  for (;;) {
     const binding = constBinding(expression);
-    if (!binding?.path.isVariableDeclarator()) break;
+    if (
+      !binding?.path.isVariableDeclarator() ||
+      visited.has(binding.identifier)
+    )
+      break;
+    visited.add(binding.identifier);
     const value = binding.path.get('init');
     if (!value.node) break;
     expression = unwrap(value);
@@ -71,45 +72,55 @@ export const collectObjectPropertyChecks = (
   keywordKeys: ReadonlyMap<t.Node, ObjectKeyword>,
   staticString: (node: t.Node) => string | undefined,
   file: string,
-): ObjectPropertyCheck[] => {
-  if (!keywordKeys.size) return [];
+): ObjectPropertyGraph | undefined => {
+  if (!keywordKeys.size) return undefined;
 
   const spreadBindings = new Map<t.Identifier, boolean>();
   const canOnlySpread = (
-    binding: NonNullable<ReturnType<typeof constBinding>>,
-    depth: number,
+    root: NonNullable<ReturnType<typeof constBinding>>,
   ): boolean => {
-    const known = spreadBindings.get(binding.identifier);
-    if (known !== undefined) return known;
-    if (depth > limits.staticDepth || !binding.path.isVariableDeclarator())
-      return false;
-    if (binding.path.parentPath?.parentPath?.isExportNamedDeclaration())
-      return false;
-    spreadBindings.set(binding.identifier, false);
-    const safe = binding.referencePaths.every((reference) => {
-      const path = wrappedReference(reference);
-      const parent = path.parentPath;
-      if (path.key === 'argument' && parent?.isSpreadElement())
-        return parent.parentPath?.isObjectExpression() === true;
-      if (path.key !== 'init' || !parent?.isVariableDeclarator()) return false;
-      const alias = constBinding(parent.get('id'));
-      return !!alias && canOnlySpread(alias, depth + 1);
-    });
-    spreadBindings.set(binding.identifier, safe);
-    return safe;
+    const visited = new Set([root]);
+    for (const binding of visited) {
+      const known = spreadBindings.get(binding.identifier);
+      if (known === true) continue;
+      if (
+        known === false ||
+        binding.path.parentPath?.parentPath?.isExportNamedDeclaration() ||
+        !binding.referencePaths.every((reference) => {
+          const path = wrappedReference(reference);
+          const parent = path.parentPath;
+          if (path.key === 'argument' && parent?.isSpreadElement())
+            return parent.parentPath?.isObjectExpression() === true;
+          if (path.key !== 'init' || !parent?.isVariableDeclarator())
+            return false;
+          const alias = constBinding(parent.get('id'));
+          if (!alias) return false;
+          visited.add(alias);
+          return true;
+        })
+      ) {
+        spreadBindings.set(root.identifier, false);
+        return false;
+      }
+    }
+    for (const binding of visited) spreadBindings.set(binding.identifier, true);
+    return true;
   };
   const spreadObject = (
     argument: NodePath,
   ): NodePath<t.ObjectExpression> | undefined => {
     let source = unwrap(argument);
-    for (let depth = 0; depth <= limits.staticDepth; depth++) {
+    const visited = new Set<t.Identifier>();
+    for (;;) {
       if (source.isObjectExpression()) return source;
       const binding = constBinding(source);
       if (
         !binding?.path.isVariableDeclarator() ||
-        !canOnlySpread(binding, depth)
+        visited.has(binding.identifier) ||
+        !canOnlySpread(binding)
       )
         break;
+      visited.add(binding.identifier);
       const value = binding.path.get('init');
       if (!value.node) break;
       source = unwrap(value);
@@ -167,38 +178,24 @@ export const collectObjectPropertyChecks = (
     }
   }
 
-  // Only objects containing a keyword, directly or through a spread, need checks.
-  for (const shape of candidates)
+  // Preserve the spread graph rather than expanding the same source per object.
+  for (const shape of candidates) {
+    for (const source of shape.spreads) candidates.add(source);
     for (const destination of shape.spreadInto) candidates.add(destination);
-  const checks: ObjectPropertyCheck[] = [];
-  let examined = 0;
-  for (const object of candidates) {
-    const nested = new Set([object]);
-    const fixed = new Set<string>();
-    const keywords = new Map<string, ObjectKeyword>();
-    for (const shape of nested) {
-      examined += shape.fixed.size + shape.keywords.size + shape.spreads.size;
-      if (examined > limits.sourceBytes / 8)
-        throw new KeywordError(
-          'INPUT_LIMIT',
-          'Expanded object properties exceed the analysis limit.',
-          { location: { file } },
-        );
-      for (const name of shape.fixed) fixed.add(name);
-      for (const keyword of shape.keywords)
-        keywords.set(`${keyword.namespace}:${keyword.key}`, keyword);
-      for (const source of shape.spreads) nested.add(source);
-    }
-    if (!fixed.size || !keywords.size) continue;
-    const start = object.node.loc?.start;
-    checks.push({
-      fixed: [...fixed],
-      keywords: [...keywords.values()],
-      location: {
-        file,
-        ...(start && { line: start.line, column: start.column }),
-      },
-    });
   }
-  return checks;
+  const related = [...candidates];
+  if (!related.some((shape) => shape.fixed.size)) return undefined;
+  const indices = new Map(related.map((shape, index) => [shape, index]));
+  return {
+    file,
+    objects: related.map((shape) => {
+      const start = shape.node.loc?.start;
+      return {
+        fixed: [...shape.fixed],
+        keywords: [...shape.keywords],
+        spreadInto: [...shape.spreadInto].map((target) => indices.get(target)!),
+        ...(start && { line: start.line, column: start.column }),
+      };
+    }),
+  };
 };

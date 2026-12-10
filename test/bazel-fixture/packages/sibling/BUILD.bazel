@@ -3,6 +3,7 @@ load("@unplugin_keywords//bazel:defs.bzl", "keyword_ts_project")
 keyword_ts_project(
     name = "sibling",
     srcs = ["index.ts"],
+    allow_remote = True,
     composite = True,
     declaration_map = True,
     extends = "//config:shared",

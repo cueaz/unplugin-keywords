@@ -4,12 +4,12 @@
  * SPDX-License-Identifier: MIT
  */
 
+import { constants as bufferConstants } from 'node:buffer';
 import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { isMissing } from '../io.js';
-import { limits } from '../model.js';
 import { runAction } from './args.js';
 import { writeBazelConfig } from './overlay.js';
 
@@ -79,8 +79,10 @@ const configFileSystem = (inputs: readonly string[]) => {
     readFile(file: string): string | undefined {
       const info = fileInfo(file);
       if (!info?.isFile()) return;
-      if (info.size > limits.sourceBytes) {
-        throw new Error(`TypeScript config exceeds the input limit: ${file}`);
+      if (info.size > bufferConstants.MAX_STRING_LENGTH) {
+        throw new Error(
+          `TypeScript config exceeds the Node.js string limit: ${file}`,
+        );
       }
       const data = readFileSync(file);
       const encoding =
@@ -152,28 +154,28 @@ const readConfig = async (
   return config;
 };
 
-await runAction(
-  async ([output, base, metadata, declaration, compiler, ...inputs]) => {
-    if (
-      !output ||
-      !base ||
-      !metadata ||
-      !compiler ||
-      !inputs.length ||
-      (declaration !== 'true' && declaration !== 'false')
-    ) {
-      throw new Error(
-        'Expected an output, base config, keyword package, declaration setting, and TypeScript directory.',
-      );
-    }
-    const file = resolve(base);
-    const config = await readConfig(compiler, file, inputs);
-    await writeBazelConfig(
-      output,
-      file,
-      metadata,
-      declaration === 'true',
-      config,
+await runAction(async (output, args) => {
+  const [base, metadata, declaration, compiler, ...inputs] =
+    await Array.fromAsync(args);
+  if (
+    !output ||
+    !base ||
+    !metadata ||
+    !compiler ||
+    !inputs.length ||
+    (declaration !== 'true' && declaration !== 'false')
+  ) {
+    throw new Error(
+      'Expected an output, base config, keyword package, declaration setting, and TypeScript directory.',
     );
-  },
-);
+  }
+  const file = resolve(base);
+  const config = await readConfig(compiler, file, inputs);
+  await writeBazelConfig(
+    output,
+    file,
+    metadata,
+    declaration === 'true',
+    config,
+  );
+});

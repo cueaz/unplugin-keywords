@@ -8,11 +8,12 @@ _TSC = Label("@npm_typescript//:tsc")
 _TSC_WORKER = Label("@npm_typescript//:tsc_worker")
 _VALIDATOR = Label("@npm_typescript//:validator")
 _TYPESCRIPT = Label("@npm_typescript//:node_modules/typescript/dir")
-_KEYWORD_EXECUTION = {"no-remote": "1", "block-network": "1"}
+_BLOCK_NETWORK = "block-network"
+_NO_REMOTE = "no-remote"
 
 _KeywordPublicInfo = provider(
-    doc = "The public keyword interface of a keyword-aware project.",
-    fields = {"manifest": "Keywords referenced by the project's emitted declarations."},
+    doc = "The public keyword interface of a keyword-aware project and its dependencies.",
+    fields = {"manifest": "Merged keywords referenced by the project's reachable declarations."},
 )
 _KeywordDependenciesInfo = provider(
     doc = "Public keyword interfaces reachable through deps.",
@@ -23,10 +24,12 @@ def _dependency_manifests(deps):
     return [dep[_KeywordDependenciesInfo].manifests for dep in deps if _KeywordDependenciesInfo in dep]
 
 def _keyword_dependencies_impl(target, ctx):
-    # Plain rules can forward manifests through deps without running an action.
+    if _KeywordPublicInfo in target:
+        return [_KeywordDependenciesInfo(manifests = depset([target[_KeywordPublicInfo].manifest]))]
+
+    # Plain rules forward the nearest keyword summaries without running an action.
     deps = getattr(ctx.rule.attr, "deps", []) if ctx.rule else []
     manifests = depset(
-        [target[_KeywordPublicInfo].manifest] if _KeywordPublicInfo in target else [],
         transitive = _dependency_manifests(deps) if type(deps) == "list" else [],
     )
     return [_KeywordDependenciesInfo(manifests = manifests)]
@@ -52,12 +55,16 @@ def _run(ctx, executable, output, files, outputs, mnemonic, extra_inputs = depse
         outputs = outputs,
         tools = tools,
         env = {"JS_BINARY__NO_CD_BINDIR": "1"},
-        execution_requirements = _KEYWORD_EXECUTION,
+        execution_requirements = {
+            tag: "1"
+            for tag in [_BLOCK_NETWORK, _NO_REMOTE]
+            if tag in ctx.attr.tags
+        },
         mnemonic = mnemonic,
     )
 
 def _context_impl(ctx):
-    source_manifest = ctx.actions.declare_file(ctx.label.name + ".source.json")
+    source_manifest = ctx.actions.declare_file(ctx.label.name + ".source.keywords.jsonl")
     srcs = [
         f
         for f in ctx.files.srcs
@@ -136,8 +143,9 @@ def _library_impl(ctx):
     if not declared_types:
         return providers + [library[OutputGroupInfo]]
 
-    manifest = ctx.actions.declare_file(ctx.label.name + ".keyword-public.json")
-    _run(ctx, ctx.attr._extract[DefaultInfo].files_to_run, manifest, depset(declared_types), [manifest], "KeywordPublic")
+    manifest = ctx.actions.declare_file(ctx.label.name + ".public.keywords.jsonl")
+    inputs = depset(declared_types, transitive = _dependency_manifests(ctx.attr.deps))
+    _run(ctx, ctx.attr._extract[DefaultInfo].files_to_run, manifest, inputs, [manifest], "KeywordPublic")
 
     # Validate emitted declarations even when the producer is built on its own.
     groups = {key: getattr(library[OutputGroupInfo], key) for key in dir(library[OutputGroupInfo])}
@@ -148,7 +156,7 @@ _library = rule(
     implementation = _library_impl,
     attrs = {
         "library": attr.label(mandatory = True, providers = [JsInfo, TsConfigInfo]),
-        "deps": attr.label_list(),
+        "deps": attr.label_list(aspects = [_keyword_dependencies]),
         "_extract": _executable("keyword_extract"),
     },
 )
@@ -167,6 +175,7 @@ def keyword_ts_project(
         extends = None,
         tsc = None,
         typescript = None,
+        allow_remote = False,
         **kwargs):
     """Build a rules_ts project with keyword declarations and public type validation.
 
@@ -184,12 +193,13 @@ def keyword_ts_project(
         extends: Optional label for the config extended by the base config.
         tsc: Optional custom compiler executable. Defaults to the selected rules_ts compiler.
         typescript: TypeScript package directory belonging to a custom tsc executable.
+        allow_remote: Allow configured remote execution and caching of the target's source and declaration inputs.
         **kwargs: Additional ts_project attributes such as visibility or tags.
     """
 
-    # Every action owned by the keyword target stays on the local side of the boundary.
     tags = kwargs.get("tags", [])
-    kwargs["tags"] = tags + [tag for tag in _KEYWORD_EXECUTION if tag not in tags]
+    execution_tags = [_BLOCK_NETWORK] if allow_remote else [_BLOCK_NETWORK, _NO_REMOTE]
+    kwargs["tags"] = tags + [tag for tag in execution_tags if tag not in tags]
     common = {
         key: kwargs[key]
         for key in ("testonly", "tags", "target_compatible_with")

@@ -6,19 +6,31 @@
 
 import { KeywordError } from './diagnostics.js';
 import { encodeIdentifier } from './encode.js';
-import { assertKeyword, limits, type Namespace } from './model.js';
+import { assertKeyword, type Namespace } from './model.js';
 
 export const keywordRoute = (namespace: Namespace, key: string): string =>
   `${namespace === 'local' ? '~keywords-internal' : `~keywords-internal/${namespace}`}/_/${encodeIdentifier(key)}`;
 
-export const developmentRoute = (
+const groupedRoute = (
+  kind: 'dev' | 'group' | 'table',
   namespace: Namespace,
   keys: Iterable<string>,
 ): string =>
-  `~keywords-internal/dev/${namespace}/${[...new Set(keys)]
+  `~keywords-internal/${kind}/${namespace}/${[...new Set(keys)]
     .sort()
     .map((key) => `~${encodeIdentifier(key)}`)
     .join('')}`;
+
+export const developmentRoute = (
+  namespace: Namespace,
+  keys: Iterable<string>,
+): string => groupedRoute('dev', namespace, keys);
+export const keywordGroupRoute = (
+  namespace: Namespace,
+  keys: Iterable<string>,
+  table = false,
+): string => groupedRoute(table ? 'table' : 'group', namespace, keys);
+export const groupExportName = (index: number): string => `v${index}`;
 
 export const isKeywordModule = (id: string): boolean =>
   id === '~keywords' ||
@@ -43,9 +55,6 @@ export const parseKeywordModule = (
 };
 
 const readKey = (encoded: string): string => {
-  if (encoded.length > limits.keywordUnits * 5) {
-    throw new KeywordError('INPUT_LIMIT', 'Keyword exceeds the limit.');
-  }
   let keyword = '';
   for (let i = 0; i < encoded.length; ) {
     const c = encoded[i++]!;
@@ -69,54 +78,46 @@ const readKey = (encoded: string): string => {
 
 export type KeywordBinding =
   | { namespace: Namespace; keyword: string }
-  | { namespace: Namespace; keys: readonly string[] };
+  | {
+      namespace: Namespace;
+      keys: readonly string[];
+      numbered?: true;
+      table?: true;
+    };
 
 export const parseKeywordBinding = (
   id: string,
   development: boolean,
 ): KeywordBinding | null => {
-  if (development) {
-    const match =
-      /^~keywords-internal\/dev\/(local|public|raw)\/([^/\r\n]*)$/.exec(id);
-    if (match) {
-      const encoded = match[2]!;
-      if (encoded.length > limits.keywordTextUnits * 5 + limits.keywordCount) {
-        throw new KeywordError(
-          'INPUT_LIMIT',
-          'Keyword module exceeds the limit.',
-        );
-      }
-      if (encoded && !encoded.startsWith('~')) {
+  const match =
+    /^~keywords-internal\/(dev|group|table)\/(local|public|raw)\/([^/\r\n]*)$/.exec(
+      id,
+    );
+  if (match && (match[1] !== 'dev' || development)) {
+    const encoded = match[3]!;
+    if (encoded && !encoded.startsWith('~')) {
+      throw new KeywordError('INVALID_MODULE', 'Noncanonical keyword route.');
+    }
+    const keys: string[] = [];
+    for (let start = 1; start <= encoded.length; ) {
+      const separator = encoded.indexOf('~', start);
+      const end = separator < 0 ? encoded.length : separator;
+      const key = readKey(encoded.slice(start, end));
+      const previous = keys.at(-1);
+      if (previous !== undefined && previous >= key) {
         throw new KeywordError('INVALID_MODULE', 'Noncanonical keyword route.');
       }
-      const keys: string[] = [];
-      let units = 0;
-      for (let start = 1; start <= encoded.length; ) {
-        const separator = encoded.indexOf('~', start);
-        const end = separator < 0 ? encoded.length : separator;
-        const key = readKey(encoded.slice(start, end));
-        units += key.length;
-        if (
-          keys.length >= limits.keywordCount ||
-          units > limits.keywordTextUnits
-        ) {
-          throw new KeywordError(
-            'INPUT_LIMIT',
-            'Keyword module exceeds the limit.',
-          );
-        }
-        const previous = keys.at(-1);
-        if (previous !== undefined && previous >= key) {
-          throw new KeywordError(
-            'INVALID_MODULE',
-            'Noncanonical keyword route.',
-          );
-        }
-        keys.push(key);
-        start = end + 1;
-      }
-      return { namespace: match[1] as Namespace, keys };
+      keys.push(key);
+      start = end + 1;
     }
+    if (match[1] !== 'dev' && keys.length < 2)
+      throw new KeywordError('INVALID_MODULE', 'Noncanonical keyword route.');
+    return {
+      namespace: match[2] as Namespace,
+      keys,
+      ...(match[1] === 'group' && { numbered: true }),
+      ...(match[1] === 'table' && { table: true }),
+    };
   }
   const binding = parseKeywordModule(id);
   return binding?.keyword === undefined

@@ -4,18 +4,17 @@
  * SPDX-License-Identifier: MIT
  */
 
-import { extractFiles } from '../extract-files.js';
-import { writeText } from '../io.js';
-import { namespaces } from '../model.js';
+import { readKeywordSource } from '../extract-files.js';
+import { forEachInput, writeText } from '../io.js';
+import { KeywordInventory } from '../model.js';
 import { runAction } from './args.js';
+import { manifestSuffix, manifestText, mergeManifest } from './manifest.js';
 
-await runAction(async ([output, ...files]) => {
-  if (!output) throw new Error('Expected a keyword manifest output.');
-  const sets = await extractFiles(files);
-  await writeText(
-    output,
-    `${JSON.stringify(
-      Object.fromEntries(namespaces.map((ns) => [ns, [...sets[ns]].sort()])),
-    )}\n`,
-  );
+await runAction(async (output, files) => {
+  const inventory = new KeywordInventory();
+  await forEachInput(files, async (file) => {
+    if (file.endsWith(manifestSuffix)) await mergeManifest(file, inventory);
+    else inventory.merge(await readKeywordSource(file));
+  });
+  await writeText(output, manifestText(inventory.keywords));
 });

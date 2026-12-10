@@ -26,7 +26,7 @@ import webpackKeywords from '../../dist/webpack.js';
 
 const require = createRequire(import.meta.url);
 const secret = 'fixture-bundle-seed';
-const wireToken = 'cxDbzoG';
+const wireToken = 'ifejlh6bJabz';
 const externalKeywords = /^\0m\/v\d+$/;
 const invalidExternal = /unresolved keyword import/;
 
