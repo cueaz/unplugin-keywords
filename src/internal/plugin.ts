@@ -43,9 +43,9 @@ import { keywordVirtualId, VirtualKeywords } from './virtual-keywords.js';
 
 export type { Options } from './options.js';
 
-const runtimeId = /^\0|\.(?:[cm]?[jt]s|[jt]sx|svelte)(?:$|\?)/;
+const runtimeId = /^\0|\.(?:[cm]?[jt]s|[jt]sx)(?:$|\?)/;
 const declarationId = /\.d\.[cm]?ts(?:$|\?)/;
-const typedId = /\.(?:[cm]?ts|tsx|svelte)$/;
+const typedId = /\.(?:[cm]?ts|tsx)$/;
 const nativeModule = /^~keywords(?:-internal)?(?:\/|$)/;
 const nativeRequest = /^\0m\/v\d+$/;
 const viteDevModule = /^\0~keywords-internal\//;
@@ -644,12 +644,7 @@ export const createKeywordPlugin = (
               source !== code &&
               keywordCandidate.test(source)
             ) {
-              const original = await extractSourceKeywords(
-                source,
-                file,
-                false,
-                false,
-              );
+              const original = await extractSourceKeywords(source, file);
               keys = keys ? mergeKeywords([keys, original]) : original;
             }
           }

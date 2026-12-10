@@ -9,7 +9,6 @@ import { KeywordAllocation } from '../../src/internal/allocation.js';
 import { createCounter, createHasher } from '../../src/internal/hash.js';
 import {
   extractKeywords,
-  extractSourceKeywords,
   transformCode,
 } from '../../src/internal/transform.js';
 
@@ -104,30 +103,5 @@ describe('allocation and semantic boundaries', () => {
       /import _v from "~keywords-internal\/_\/privateContract"/,
     );
     expect(result?.code).toContain('export default _v;');
-  });
-});
-
-describe('Svelte keyword inventory', () => {
-  it('inventories Svelte erased types, module-to-instance references, and template uses', async () => {
-    const source = `<script module lang="ts">
-    import * as K from '~keywords';
-    export type ModuleKey = typeof K.moduleOnly;
-  </script>
-  <script lang="ts">
-    type InstanceKey = typeof K.instanceOnly;
-    const field = K.field;
-  </script>
-  <div data-key={K.templateOnly}>{field}</div>`;
-    expect(
-      (await extractSourceKeywords(source, 'Component.svelte')).local,
-    ).toEqual(new Set(['moduleOnly', 'instanceOnly', 'field', 'templateOnly']));
-  });
-
-  it('respects Svelte instance shadowing without assigning ordinary properties to the keyword inventory', async () => {
-    const source = `<script module>import * as K from '~keywords'; export const value = K.moduleField;</script>
-  <script>function render(K) { return K.ordinary; }</script><div>{render({ordinary: 'ok'})}</div>`;
-    expect(
-      (await extractSourceKeywords(source, 'Component.svelte')).local,
-    ).toEqual(new Set(['moduleField']));
   });
 });

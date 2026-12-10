@@ -20,7 +20,6 @@ import {
   KeywordInventory,
   type KeywordSet,
   limits,
-  mergeKeywords,
   type Namespace,
   producerMarker,
 } from './model.js';
@@ -631,9 +630,6 @@ const lowerKeywordBindings = (
 };
 
 interface AnalysisContext {
-  readonly inherited?: readonly t.ImportDeclaration[];
-  readonly captureImports?: (imports: readonly t.ImportDeclaration[]) => void;
-  readonly typescript?: boolean;
   readonly published?: boolean;
   readonly preserveBindings?: boolean;
   readonly bindingRoute?: typeof keywordRoute;
@@ -661,25 +657,8 @@ const compile = (
   const plugin: PluginObject = {
     visitor: {
       Program(program) {
-        // Svelte's instance script inherits module bindings, with its own lexical shadowing.
-        // Synthesize only missing keyword imports for analysis of the original script.
-        for (const declaration of context.inherited ?? []) {
-          const specifiers = declaration.specifiers.filter(
-            (specifier) => !program.scope.hasOwnBinding(specifier.local.name),
-          );
-          if (!specifiers.length) continue;
-          const inherited = t.cloneNode(declaration);
-          inherited.specifiers = specifiers.map((specifier) =>
-            t.cloneNode(specifier),
-          );
-          program.unshiftContainer('body', inherited);
-        }
-        if (context.inherited?.length) program.scope.crawl();
         const current = analyze(program, id, context.published);
         analysis = current;
-        context.captureImports?.(
-          current.imports.map((path) => t.cloneNode(path.node)),
-        );
         if (!transform || !current.relevant) return;
         if (context.preserveBindings) {
           preserveDevelopmentBindings(current);
@@ -689,6 +668,7 @@ const compile = (
       },
     },
   };
+  const typescript = /\.[cm]?tsx?$/.test(id);
   try {
     const result = transformSync(code, {
       filename: id,
@@ -701,13 +681,9 @@ const compile = (
       parserOpts: {
         sourceType: /\.cjs$/.test(id) ? 'commonjs' : 'unambiguous',
         plugins: [
-          context.typescript || /\.[cm]?tsx?$/.test(id)
-            ? 'decorators-legacy'
-            : 'decorators',
+          typescript ? 'decorators-legacy' : 'decorators',
           'decoratorAutoAccessors',
-          ...(context.typescript || /\.[cm]?tsx?$/.test(id)
-            ? ['typescript' as const]
-            : []),
+          ...(typescript ? ['typescript' as const] : []),
           ...(/\.[jt]sx$/.test(id) ? ['jsx' as const] : []),
         ],
         errorRecovery: false,
@@ -750,68 +726,11 @@ export const transformDevelopmentCode = (
 export const extractKeywords = (code: string, id: string): KeywordSet | null =>
   compile(code, id, false)?.keywords ?? null;
 
-export const preprocessForExtract = async (
-  code: string,
-  id: string,
-): Promise<string | null> => {
-  if (!id.endsWith('.svelte')) return code;
-  try {
-    const { compile } = await import('svelte/compiler');
-    return compile(code, { filename: id }).js.code;
-  } catch (cause) {
-    throw sourceError(cause, id);
-  }
-};
-
-/** Inventory both original Svelte scripts (including erased types) and compiled template uses. */
 export const extractSourceKeywords = async (
   code: string,
   id: string,
   published = false,
-  compileTemplate = true,
 ): Promise<KeywordSet> => {
   if (!published && !keywordCandidate.test(code)) return emptyKeywords();
-  if (!id.endsWith('.svelte'))
-    return compile(code, id, false, { published })?.keywords ?? emptyKeywords();
-  try {
-    const { parse, compile: compileComponent } = await import(
-      'svelte/compiler'
-    );
-    const component = parse(code, { modern: true });
-    const sets: KeywordSet[] = [];
-    let inherited: readonly t.ImportDeclaration[] = [];
-    for (const script of [component.module, component.instance]) {
-      if (!script) continue;
-      const start =
-        'start' in script.content ? script.content.start : undefined;
-      const end = 'end' in script.content ? script.content.end : undefined;
-      if (typeof start !== 'number' || typeof end !== 'number')
-        throw new KeywordError(
-          'PARSE_ERROR',
-          'Svelte did not provide script source ranges.',
-        );
-      const original =
-        code.slice(0, start).replace(/[^\r\n]/g, ' ') + code.slice(start, end);
-      const result = compile(original, id, false, {
-        typescript: true,
-        ...(script === component.instance ? { inherited } : {}),
-        ...(script === component.module
-          ? {
-              captureImports(imports: readonly t.ImportDeclaration[]) {
-                inherited = imports;
-              },
-            }
-          : {}),
-      });
-      if (result) sets.push(result.keywords);
-    }
-    if (compileTemplate) {
-      const generated = compileComponent(code, { filename: id }).js.code;
-      const runtime = extractKeywords(generated, `${id}.js`);
-      if (runtime) sets.push(runtime);
-    }
-    return mergeKeywords(sets);
-  } catch (cause) {
-    throw sourceError(cause, id);
-  }
+  return compile(code, id, false, { published })?.keywords ?? emptyKeywords();
 };

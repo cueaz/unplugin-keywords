@@ -171,7 +171,7 @@ test('builds the released Bazel module and checks its application bundles', asyn
   });
   expect(bazelFiles).not.toMatch(/(?:^|\/)\._[^/]*$/m);
   expect(bazelFiles).not.toMatch(
-    /json5\.LICENSE\.md|rules-ts-typescript-preview\.patch/,
+    /json5\.LICENSE\.md|rules-ts-typescript-preview\.patch|telemetry_disabled\//,
   );
   const hash = createHash('sha256')
     .update(await readFile(bazelArchive))
@@ -191,11 +191,12 @@ test('builds the released Bazel module and checks its application bundles', asyn
   expect(moduleContents).toMatch(
     /^module\(name = "unplugin_keywords", version = /,
   );
+  expect(moduleContents).not.toMatch(/\b(?:include|local_path_override)\(/);
   expect(archiveEntry('bazel-runtime/config.mjs')).not.toMatch(
-    /from "(?:ignore|json5|p-limit|unplugin|@babel\/core|svelte)/,
+    /from "(?:ignore|json5|p-limit|unplugin|@babel\/core)/,
   );
   expect(archiveEntry('bazel-runtime/types.mjs')).not.toMatch(
-    /from "(?:ignore|unplugin|@babel\/core|svelte)/,
+    /from "(?:ignore|unplugin|@babel\/core)/,
   );
   await writeFile(
     join(root, 'plugin.MODULE.bazel'),
@@ -424,17 +425,8 @@ local_path_override(
       `load("@unplugin_keywords//bazel:defs.bzl", "keyword_ts_project")
 keyword_ts_project(
     name = "lib",
-    srcs = ["Component.svelte", "library.mts"],
+    srcs = ["library.mts"],
 )
-`,
-    ),
-    writeStandalone(
-      'Component.svelte',
-      `<script lang="ts">
-  import * as K from '~keywords';
-  type SvelteOnly = typeof K.componentField;
-</script>
-<p>Component</p>
 `,
     ),
     writeStandalone(
@@ -497,6 +489,6 @@ export const invalid = K[process.env.DYNAMIC!];
       join(standalone, 'bazel-bin/lib_keyword_config/index.d.ts'),
       'utf8',
     ),
-  ).toMatch(/componentField/);
+  ).toMatch(/declaredInput/);
   await checkConfigDiagnostics();
 });

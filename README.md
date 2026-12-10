@@ -86,7 +86,7 @@ Install the package:
 npm install -D unplugin-keywords
 ```
 
-The plugin is built on [unplugin](https://github.com/unjs/unplugin). Adapters are available for Vite, Rollup, Rolldown, esbuild, webpack, Rspack, Rsbuild, and Bun. Use `bundle: true` with esbuild.
+The plugin handles keyword imports in JavaScript and TypeScript, including JSX and TSX. It is built on [unplugin](https://github.com/unjs/unplugin) and provides adapters for Vite, Rollup, Rolldown, esbuild, webpack, Rspack, Rsbuild, and Bun. Use `bundle: true` with esbuild.
 
 Configure your bundler. The Vite adapter excludes keyword modules and keywordified dependencies from pre-bundling automatically.
 

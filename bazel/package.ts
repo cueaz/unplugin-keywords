@@ -76,13 +76,10 @@ try {
   if (npmDestination) {
     await mkdir(dirname(npmDestination), { recursive: true });
   }
-  const moduleFile = await readFile(join(root, 'MODULE.bazel'), 'utf8');
-  const moduleDeclaration = 'module(name = "unplugin_keywords")';
-  if (!moduleFile.startsWith(`${moduleDeclaration}\n`)) {
-    throw new Error(
-      'Expected the unversioned module declaration at the top of MODULE.bazel.',
-    );
-  }
+  const moduleDeps = await readFile(
+    join(root, 'bazel/deps.MODULE.bazel'),
+    'utf8',
+  );
   const copy = (source: string, target = source) =>
     cp(join(root, source), join(stage, target), { recursive: true });
   await mkdir(join(stage, 'bazel'));
@@ -92,12 +89,11 @@ try {
     copy('bazel/defs.bzl'),
     copy('bazel/npm.bzl'),
     copy('bazel/release.BUILD.bazel', 'BUILD.bazel'),
-    copy('bazel/telemetry_disabled'),
     copy('pnpm-lock.yaml'),
     writeFile(join(stage, 'pnpm-workspace.yaml'), 'allowBuilds: {}\n'),
     writeFile(
       join(stage, 'MODULE.bazel'),
-      `module(name = "unplugin_keywords", version = ${JSON.stringify(version)})${moduleFile.slice(moduleDeclaration.length)}`,
+      `module(name = "unplugin_keywords", version = ${JSON.stringify(version)})\n\n${moduleDeps}`,
     ),
     writeFile(
       join(stage, 'bazel/version.bzl'),
@@ -114,7 +110,7 @@ try {
       platform: 'node',
       format: 'esm',
       target: 'node22',
-      external: ['@babel/core', 'svelte'],
+      external: ['@babel/core'],
       outdir: join(stage, 'bazel-runtime'),
       outExtension: { '.js': '.mjs' },
     }),
