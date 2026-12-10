@@ -427,9 +427,19 @@ use_repo(typescript, "npm_typescript")
   );
 
   const runtimeSource = join(root, 'packages/runtime/app.mts');
+  const runtimeCode = await readFile(runtimeSource, 'utf8');
+  const [wireToken] = publicTokens;
   await writeFile(
     runtimeSource,
-    `${await readFile(runtimeSource, 'utf8')}\nconst invalid: string = 42;\n`,
+    `${runtimeCode}\nexport const collision: Record<string, number> = { ...{ ${JSON.stringify(wireToken)}: 1 }, [PK.runtimeWireField]: 2 };\n`,
+  );
+  expectBuildFailure(
+    '//packages/runtime:bundles',
+    /\[COLLISION\].*fixed key.*one object/,
+  );
+  await writeFile(
+    runtimeSource,
+    `${runtimeCode}\nconst invalid: string = 42;\n`,
   );
   expectBuildFailure('//packages/runtime:bundles', /error TS2322:/);
 

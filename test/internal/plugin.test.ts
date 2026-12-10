@@ -25,6 +25,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import esbuildKeywords from '../../src/esbuild.js';
 import adapters from '../../src/index.js';
 import { DeclarationInventory } from '../../src/internal/declaration-inventory.js';
+import { createCounter, createHasher } from '../../src/internal/hash.js';
 import { emptyKeywords, limits } from '../../src/internal/model.js';
 import rolldownKeywords from '../../src/rolldown.js';
 import keywords, { type Options } from '../../src/rollup.js';
@@ -431,6 +432,219 @@ const execute = async (build: RollupBuild) => {
   new Function('exports', first.code)(exports);
   return { exports, code: first.code };
 };
+
+describe('fixed keys in keyword objects', () => {
+  const secret = 'object-properties-fixture';
+  const local = createCounter(secret)('field');
+  const publicToken = createHasher(secret)('field');
+  const collision = /\[COLLISION\].*fixed key.*one object/;
+
+  it.each([
+    ['direct', 'export default { FIXED: 1, [K.field]: 2 };'],
+    [
+      'computed alias',
+      "const key = '' + 'FIXED'; const field = K.field; export default { [field]: 2, [key]: 1 };",
+    ],
+    ['method', 'export default { [K.field]() {}, get FIXED() { return 1; } };'],
+    ['nested object', 'export default { inner: { FIXED: 1, [K.field]: 2 } };'],
+    ['inline spread', 'export default { ...{ FIXED: 1 }, [K.field]: 2 };'],
+    ['keyword in spread', 'export default { FIXED: 1, ...{ [K.field]: 2 } };'],
+    [
+      'sibling spreads',
+      'export default { ...{ FIXED: 1 }, ...{ ...{ [K.field]: 2 } } };',
+    ],
+    [
+      'const spreads',
+      'const fixed = { FIXED: 1 }; const alias = fixed; const fields = { [K.field]: 2 }; export default { ...alias, ...fields };',
+    ],
+  ])('rejects a collision through %s', async (_, code) => {
+    const root = await project();
+    const input = join(root, 'index.js');
+    await writeFile(
+      input,
+      `import * as K from '~keywords';\n${code.replaceAll('FIXED', local)}`,
+    );
+    await expect(
+      rollup({
+        input,
+        plugins: [rollupKeywords(root, { isDev: false, secret })],
+      }),
+    ).rejects.toThrow(collision);
+  });
+
+  it('rejects a stable public token colliding with a fixed key in esbuild', async () => {
+    const root = await project();
+    const entry = join(root, 'index.js');
+    await writeFile(
+      entry,
+      `import * as PK from '~keywords/public';\nexport default { ...{ ${JSON.stringify(publicToken)}: 1 }, [PK.field]: 2 };`,
+    );
+    const output = join(root, 'bundle.js');
+    await expect(
+      esbuildBuild({
+        absWorkingDir: root,
+        entryPoints: [entry],
+        bundle: true,
+        outfile: output,
+        logLevel: 'silent',
+        plugins: [esbuildKeywords({ isDev: false, secret })],
+      }),
+    ).rejects.toThrow(collision);
+    await expect(stat(output)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('reports static spread collisions in Rolldown before emitting', async () => {
+    const root = await project();
+    const input = join(root, 'entry.js');
+    await writeFile(
+      input,
+      `import * as K from '~keywords'; export const result = { ...{ ${local}: 1 }, [K.field]: 2 };`,
+    );
+    await expect(async () => {
+      const bundle = await rolldown({
+        input,
+        plugins: [rolldownKeywords({ isDev: false, secret })],
+      });
+      try {
+        await bundle.write({ dir: join(root, 'dist') });
+      } finally {
+        await bundle.close();
+      }
+    }).rejects.toThrow(collision);
+    await expect(stat(join(root, 'dist', 'entry.js'))).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+  });
+
+  it('keeps sibling, nested and escaped spread properties separate', async () => {
+    const root = await project();
+    const input = join(root, 'entry.js');
+    const unreachable = join(root, 'unreachable.js');
+    await writeFile(
+      unreachable,
+      `import * as K from '~keywords'; export default { ${local}: 1, [K.field]: 2 };`,
+    );
+    await writeFile(
+      input,
+      `import * as K from '~keywords';
+      const source = { ${local}: 1 };
+      delete source.${local};
+      const separate = { ${local}: 3 };
+      const accessor = {
+        get first() { delete this.${local}; return 1; },
+        ${local}: 11,
+      };
+      export const result = [
+        { ${local}: 4, child: { [K.field]: 5 } },
+        { ...{ child: { ${local}: 6 } }, [K.field]: 7 },
+        { ...source, [K.field]: 8 },
+        separate,
+        { ${local}: 9, child: { [K.field]: 10 } },
+        { ...accessor, [K.field]: 12 },
+      ];`,
+    );
+    const bundle = await rollup({
+      input,
+      plugins: [rollupKeywords(root, { isDev: false, secret })],
+    });
+    try {
+      expect((await execute(bundle)).exports.result).toEqual([
+        { [local]: 4, child: { [local]: 5 } },
+        { child: { [local]: 6 }, [local]: 7 },
+        { [local]: 8 },
+        { [local]: 3 },
+        { [local]: 9, child: { [local]: 10 } },
+        { first: 1, [local]: 12 },
+      ]);
+    } finally {
+      await bundle.close();
+    }
+  });
+
+  it('compares the actual emitted development key', async () => {
+    const root = await project();
+    const input = join(root, 'entry.js');
+    const plugin = () => rollupKeywords(root, { isDev: true, secret });
+    const source = "import * as K from '~keywords';";
+    await writeFile(
+      input,
+      `${source} export const result = { ${local}: 1, [K.field]: 2 };`,
+    );
+    const bundle = await rollup({ input, plugins: [plugin()] });
+    try {
+      expect((await execute(bundle)).exports.result).toEqual({
+        [local]: 1,
+        [`${local}.field`]: 2,
+      });
+    } finally {
+      await bundle.close();
+    }
+    await writeFile(
+      input,
+      `${source} export default { "${local}.field": 1, [K.field]: 2 };`,
+    );
+    await expect(rollup({ input, plugins: [plugin()] })).rejects.toThrow(
+      collision,
+    );
+  });
+
+  it('recovers the same Vite SSR keyword after editing a colliding object', async () => {
+    const root = await project();
+    const input = join(root, 'entry.js');
+    const source = "import * as K from '~keywords';";
+    const token = `${local}.field`;
+    await writeFile(
+      input,
+      `${source} export const result = { "${token}": 1, [K.field]: 2 };`,
+    );
+    const server = await createServer({
+      root,
+      configFile: false,
+      logLevel: 'silent',
+      server: { middlewareMode: true, watch: null, ws: false },
+      optimizeDeps: { noDiscovery: true },
+      plugins: [viteKeywords({ isDev: true, secret })],
+    });
+    try {
+      await expect(server.ssrLoadModule('/entry.js')).rejects.toThrow(
+        collision,
+      );
+      await writeFile(
+        input,
+        `${source} export const result = { untouched: 1, [K.field]: 2 };`,
+      );
+      const { pluginContainer, moduleGraph } = server.environments.ssr;
+      await pluginContainer.watchChange(input, { event: 'update' });
+      moduleGraph.invalidateAll();
+      const updated = await server.ssrLoadModule('/entry.js');
+      expect(updated.result).toEqual({ untouched: 1, [token]: 2 });
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('checks unchanged source after a cached Rollup build changes the seed', async () => {
+    const root = await project();
+    const input = join(root, 'entry.js');
+    const otherSecret = ['other', 'different'].find(
+      (seed) => createCounter(seed)('field') !== local,
+    )!;
+    const plugin = (seed: string) =>
+      rollupKeywords(root, { isDev: false, secret: seed });
+    await writeFile(
+      input,
+      `import * as K from '~keywords'; export default { ${local}: 1, [K.field]: 2 };`,
+    );
+    const initial = await rollup({ input, plugins: [plugin(otherSecret)] });
+    try {
+      await expect(
+        rollup({ input, cache: initial.cache, plugins: [plugin(secret)] }),
+      ).rejects.toThrow(collision);
+    } finally {
+      await initial.close();
+    }
+  });
+});
 
 it('preserves computed keys and getter effects across real Rollup and esbuild builds', async () => {
   const root = await project();

@@ -13,6 +13,49 @@ import {
 } from '../../src/internal/transform.js';
 
 describe('allocation and semantic boundaries', () => {
+  it('rejects fixed property collisions on either side of allocation', () => {
+    const secret = 'object-property-order';
+    const fixed = createCounter(secret)('field');
+    const checks = [
+      {
+        fixed: [fixed],
+        keywords: [{ namespace: 'local' as const, key: 'field' }],
+        location: { file: '/project/entry.js', line: 7, column: 3 },
+      },
+    ];
+    const before = new KeywordAllocation(secret, false);
+    before.setObjectChecks('/project/entry.js', checks);
+    expect(() => before.value('local', 'field')).toThrow(
+      /\[COLLISION\].*entry\.js:7:4/,
+    );
+    before.removeObjectChecks('/project/entry.js');
+    expect(before.value('local', 'field')).toBe(fixed);
+
+    const after = new KeywordAllocation(secret, false);
+    expect(after.value('local', 'field')).toBe(fixed);
+    expect(() => after.setObjectChecks('/project/entry.js', checks)).toThrow(
+      /\[COLLISION\].*entry\.js:7:4/,
+    );
+  });
+
+  it('drops pending checks when a module is replaced or removed', () => {
+    const secret = 'object-property-reload';
+    const fixed = createCounter(secret)('field');
+    const check = {
+      fixed: [fixed],
+      keywords: [{ namespace: 'local' as const, key: 'field' }],
+      location: { file: '/project/entry.js' },
+    };
+    const build = new KeywordAllocation(secret, false);
+    build.setObjectChecks('/project/entry.js?view=one', [check]);
+    build.setObjectChecks('/project/entry.js?view=two', [check]);
+    build.setObjectChecks('/project/entry.js?view=one', [
+      { ...check, fixed: ['unrelated'] },
+    ]);
+    build.removeObjectChecks('/project/entry.js');
+    expect(build.value('local', 'field')).toBe(fixed);
+  });
+
   it('preserves legacy public tokens across applications and fails both collision orders', () => {
     const seed = 'shared';
     const expected = createHasher(seed)('wire');
