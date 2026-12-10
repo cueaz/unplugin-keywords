@@ -92,7 +92,6 @@
     }
   },
   "devDependencies": {
-    "@bazel/bazelisk": "catalog:",
     "@biomejs/biome": "catalog:",
     "@mdn/browser-compat-data": "catalog:",
     "@tsconfig/bases": "catalog:",

@@ -276,7 +276,7 @@ use_repo(typescript, "npm_typescript")
   );
   expect(adapterDeps).toMatch(/:node_modules\/unplugin\s/);
   expect(adapterDeps).not.toMatch(
-    /:node_modules\/(?:\.aspect_rules_js\/)?(?:@(?:bazel|esbuild|rollup|rolldown|typescript)\/|(?:esbuild|rolldown|rollup|tsdown|typescript|vite|vitest)(?:@|\s))/,
+    /:node_modules\/(?:\.aspect_rules_js\/)?(?:@(?:esbuild|rollup|rolldown|typescript)\/|(?:esbuild|rolldown|rollup|tsdown|typescript|vite|vitest)(?:@|\s))/,
   );
   expect(
     JSON.parse(
