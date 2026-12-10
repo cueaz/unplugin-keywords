@@ -26,7 +26,7 @@ import webpackKeywords from '../../dist/webpack.js';
 
 const require = createRequire(import.meta.url);
 const secret = 'fixture-bundle-seed';
-const wireToken = 'ifejlh6bJabz';
+const wireToken = 'haAGmBXZA';
 const externalKeywords = /^\0m\/v\d+$/;
 const invalidExternal = /unresolved keyword import/;
 
@@ -101,6 +101,7 @@ const verifyBundle = async (root: string) => {
   expect(
     JSON.parse(await readFile(pluginOptions(root).exportMap, 'utf8')),
   ).toStrictEqual({
+    format: 'unplugin-keywords/key-map',
     local: { privateFieldA: a, privateFieldB: b },
     public: { publicWireField: token },
     raw: {},

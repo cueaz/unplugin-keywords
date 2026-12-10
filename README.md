@@ -106,12 +106,12 @@ export default defineConfig(({ mode }) => ({
 
 **Plugin Options:**
 
-- **`isDev`** _(boolean)_: When `true`, adds a URL-safe suffix derived from the original keyword for debugging (e.g., `"csgjzESKCJgW.SET_USER"`). Use the same mode across independent builds that share public keywords.
+- **`isDev`** _(boolean)_: When `true`, adds a URL-safe suffix derived from the original keyword for debugging (e.g., `"b4XjqtKvT.SET_USER"`). Use the same mode across independent builds that share public keywords.
 - **`secret`** _(string)_: Seed for the hashing and counter algorithms. Changing the secret rotates identifiers across both `~keywords` and `~keywords/public`. Coordinate a secret change across every deployment that shares public keywords.
-- **`publicProtocol`** _(`'v1' | 'v2'`)_. The default `'v2'` produces 12-character public tokens. Select `'v1'` to keep the seven-character tokens used by 2.x. All producers and consumers of the same public contract must use the same version, including readers of persisted tokens.
 - **`exportMap`** _(boolean | string)_: Exports a JSON file containing the generated keyword mappings for each namespace. When `true`, defaults to `keywords.json` in the project root. When a `string` is provided, it uses that as the file path. Default is `false`.
 
-Keep exported keyword maps outside directories that ship with your bundle. If you publish source maps with original source content, they can include original keyword names.
+Keep exported keyword maps and source maps with original sources outside the files you deploy. An existing keyword map can be refreshed at the same path. Use a new path if it is occupied by another file or an older map without the format marker.
+Vite adds the environment name to the map filename for non-client builds, for example `keywords.ssr.json`.
 
 To enable type checking and IDE auto-completion, execute the CLI. It will automatically generate type declarations and a `package.json` inside `node_modules/~keywords`, allowing your project to resolve the virtual modules:
 
@@ -120,7 +120,7 @@ npx keywords
 ```
 
 > [!TIP]
-> During development, the plugin generates declarations for the files it processes. Run the CLI before standalone type checking or declaration emit on a clean checkout, or to include files outside the bundle.
+> During development, the plugin generates declarations for the files it processes. Run the CLI before standalone type checking or declaration emit on a clean checkout, or to include files outside the bundle. Rerun the CLI to refresh the declarations it collected from outside the bundle.
 
 When you depend on keywordified libraries, the CLI includes installed direct and transitive dependencies marked `"keywordified": true`. TypeScript must resolve keyword imports in their `.d.ts` files even when your app never imports a keyword module itself. With `NodeNext` or `Bundler`, the generated package resolves when it is reachable from the importing file. If resolution fails, for example through a library linked from outside the project, add these `paths` in the consuming app’s `tsconfig.json`.
 
@@ -144,7 +144,7 @@ When you depend on keywordified libraries, the CLI includes installed direct and
   _Convention:_ `import * as K from '~keywords';`
 
 - **`~keywords/public` (Stable Hash):**
-  Generates deterministic, key-derived hashes (e.g., `"csgjzESKCJgW"`). Reserved for contracts between **independently built applications** where dictionary synchronization is impossible—such as RPC schemas between separately deployed services, or `globalThis` variable sharing between isolated bundles. If both sides can pass through the same bundler, prefer `~keywords` instead.\
+  Generates deterministic nine-character tokens (e.g., `"b4XjqtKvT"`). Reserved for contracts between **independently built applications** where dictionary synchronization is impossible—such as RPC schemas between separately deployed services, or `globalThis` variable sharing between isolated bundles. Coordinate the upgrade to 3.x across deployments that share or persist these tokens. If both sides can pass through the same bundler, prefer `~keywords` instead.\
   _Convention:_ `import * as PK from '~keywords/public';`
 
 - **`~keywords/raw` (Literal String):**

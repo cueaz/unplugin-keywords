@@ -15,12 +15,12 @@ import {
   sep,
 } from 'node:path';
 import type { UnpluginFactory } from 'unplugin';
-import { KeywordAllocation } from './allocation.js';
+import { KeywordAllocation, keywordMapHeader } from './allocation.js';
 import { PLUGIN_NAME, VIRTUAL_MODULE_ID } from './constants.js';
 import { DeclarationInventory } from './declaration-inventory.js';
 import { KeywordError } from './diagnostics.js';
 import { getKeywordifiedDependencies } from './discovery.js';
-import { isMissing, readText, writeText } from './io.js';
+import { isMissing, readText, verifyGeneratedFile, writeText } from './io.js';
 import {
   type KeywordSet,
   mergeKeywords,
@@ -52,6 +52,7 @@ const typedId = /\.(?:[cm]?ts|tsx)$/;
 const nativeModule = /^~keywords(?:-internal)?(?:\/|$)/;
 const nativeRequest = /^\0m\/v\d+$/;
 const viteDevModule = /^\0~keywords-internal\//;
+const mapHeader = Buffer.from(keywordMapHeader);
 
 const isKeywordRequest = (id: string): boolean =>
   isKeywordModule(id) || nativeRequest.test(id);
@@ -175,7 +176,7 @@ type Scope = {
 interface KeywordProject {
   root: string;
   serve?: boolean;
-  inventory?: DeclarationInventory;
+  inventory?: () => DeclarationInventory;
   onError?: (error: unknown) => void;
 }
 
@@ -185,30 +186,41 @@ export const createKeywordPlugin = (
   project: KeywordProject = { root: process.cwd() },
 ): ReturnType<UnpluginFactory<Options, false>> => {
   validateOptions(options);
-  const { isDev, secret, publicProtocol, exportMap = false } = options;
+  const { isDev, secret, exportMap = false } = options;
   let root = project.root;
   let serve = project.serve ?? false;
   const esbuildSources =
     meta.framework === 'esbuild' ? new Set<string>() : undefined;
   const virtualKeywords = new VirtualKeywords(esbuildSources ? '' : '\0');
-  const nativeBindingRoute =
-    meta.framework === 'webpack' || meta.framework === 'rspack'
-      ? (namespace: Namespace, keyword: string) =>
+  const usesOpaqueRequests =
+    meta.framework === 'esbuild' ||
+    meta.framework === 'bun' ||
+    meta.framework === 'webpack' ||
+    meta.framework === 'rspack';
+  const toRequest = (id: string): string => (esbuildSources ? `\0${id}` : id);
+  const fromRequest = (id: string): string =>
+    esbuildSources ? id.slice(1) : id;
+  const nativeBindingRoute = usesOpaqueRequests
+    ? (namespace: Namespace, keyword: string) =>
+        toRequest(
           virtualKeywords.resolve(keywordRoute(namespace, keyword), {
             namespace,
             keyword,
-          })
-      : undefined;
+          }),
+        )
+    : undefined;
   const nativeGroupRoute = nativeBindingRoute
     ? (namespace: Namespace, keys: Iterable<string>, table = false) => {
         const ordered = [...keys];
-        return virtualKeywords.resolve(
-          keywordGroupRoute(namespace, ordered, table),
-          {
-            namespace,
-            keys: ordered,
-            ...(table ? { table: true } : { numbered: true }),
-          },
+        return toRequest(
+          virtualKeywords.resolve(
+            keywordGroupRoute(namespace, ordered, table),
+            {
+              namespace,
+              keys: ordered,
+              ...(table ? { table: true } : { numbered: true }),
+            },
+          ),
         );
       }
     : undefined;
@@ -262,8 +274,7 @@ export const createKeywordPlugin = (
   };
   const scopes = new WeakMap<object, KeywordAllocation>();
   // Rollup and Rolldown can supply different hook contexts for the same build.
-  const createAllocation = () =>
-    new KeywordAllocation(secret, isDev, publicProtocol);
+  const createAllocation = () => new KeywordAllocation(secret, isDev);
   let allocationForBuild = createAllocation();
   const allocation = (context: Scope): KeywordAllocation => {
     const scope = buildScope(context);
@@ -275,11 +286,18 @@ export const createKeywordPlugin = (
     }
     return current;
   };
-  const inventory =
-    project.inventory ??
-    new DeclarationInventory(() =>
+  // rules_js sets this for js_binary tools. keyword_ts_project produces
+  // declarations as target outputs, so the bundle action owns no type files.
+  const managedByBazel = Boolean(process.env.JS_BINARY__TARGET);
+  let fallbackInventory: DeclarationInventory | undefined;
+  const inventoryForBuild = (): DeclarationInventory | undefined => {
+    if (managedByBazel) return;
+    if (project.inventory) return project.inventory();
+    fallbackInventory ??= new DeclarationInventory(() =>
       join(root, 'node_modules', VIRTUAL_MODULE_ID),
     );
+    return fallbackInventory;
+  };
   let onError =
     project.onError ??
     ((error: unknown): void => {
@@ -289,7 +307,8 @@ export const createKeywordPlugin = (
     error?: unknown,
     ids?: Iterable<string>,
   ): Promise<void> => {
-    if (error) return;
+    const inventory = inventoryForBuild();
+    if (error || !inventory) return;
     if (ids && !serve) inventory.retain(ids);
     await inventory.flush();
   };
@@ -331,6 +350,7 @@ export const createKeywordPlugin = (
         'Place the private keyword map outside the bundle outputs.',
       );
     }
+    verifyGeneratedFile(path, mapHeader);
   };
   const verifyNativeMap = (compiler: NativeCompiler): void => {
     if (compiler.outputPath)
@@ -338,7 +358,7 @@ export const createKeywordPlugin = (
   };
   const writeMap = async (context: Scope): Promise<void> => {
     const file = mapPath();
-    if (file) await writeText(file, allocation(context).mapText());
+    if (file) await writeText(file, allocation(context).mapText(), mapHeader);
   };
   const outputHooks = {
     generateBundle: {
@@ -372,6 +392,8 @@ export const createKeywordPlugin = (
     id: string;
     meta: Record<string, unknown>;
   }): void => {
+    const inventory = inventoryForBuild();
+    if (!inventory) return;
     const keys = data.keywordInventory as
       | Record<keyof KeywordSet, readonly string[]>
       | undefined;
@@ -576,7 +598,8 @@ export const createKeywordPlugin = (
       handler(id) {
         try {
           if (nativeBindingRoute && nativeRequest.test(id)) {
-            if (virtualKeywords.get(id)) return id;
+            const resolved = fromRequest(id);
+            if (virtualKeywords.get(resolved)) return resolved;
             throw new KeywordError(
               'INVALID_MODULE',
               'Unknown keyword binding.',
@@ -677,8 +700,10 @@ export const createKeywordPlugin = (
               );
           if (result?.objectChecks || serve)
             allocation(this).setObjectChecks(id, result?.objectChecks);
+          const inventory = inventoryForBuild();
           let keys = result?.keywords;
           if (
+            inventory &&
             meta.framework === 'vite' &&
             id === file &&
             typedId.test(file) &&
@@ -700,8 +725,8 @@ export const createKeywordPlugin = (
             }
           }
           if (keys) esbuildSources?.add(id);
-          inventory.update(id, keys);
-          if (serve) inventory.schedule(onError);
+          inventory?.update(id, keys);
+          if (serve) inventory?.schedule(onError);
           if (!result && !keys) return null;
           const native = this.getNativeBuildContext?.();
           if (
@@ -741,8 +766,9 @@ export const createKeywordPlugin = (
     watchChange(id, { event }) {
       if (serve) allocation(this).removeObjectChecks(id);
       if (event === 'delete') {
-        inventory.removeFile(id);
-        if (serve) inventory.schedule(onError);
+        const inventory = inventoryForBuild();
+        inventory?.removeFile(id);
+        if (serve) inventory?.schedule(onError);
       }
     },
   };

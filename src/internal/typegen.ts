@@ -6,8 +6,14 @@
 
 import { join } from 'node:path';
 import { encodeIdentifier, toSafeVarName } from './encode.js';
-import { writeText } from './io.js';
-import { type KeywordSet, namespaces, producerMarker } from './model.js';
+import { isMissing, writeText } from './io.js';
+import { manifestText, mergeManifest } from './keyword-manifest.js';
+import {
+  KeywordInventory,
+  type KeywordSet,
+  namespaces,
+  producerMarker,
+} from './model.js';
 
 function* declarationText(
   keywords: Set<string>,
@@ -67,4 +73,29 @@ export const writeDeclarations = async (
     if (result.status === 'rejected') throw result.reason;
   }
   await writeText(join(directory, 'package.json'), manifest);
+};
+
+const workspaceManifest = '.workspace.keywords.jsonl';
+
+export const writeWorkspaceDeclarations = async (
+  directory: string,
+  keywords: KeywordSet,
+): Promise<void> => {
+  await writeText(join(directory, workspaceManifest), manifestText(keywords));
+  await writeDeclarations(directory, keywords);
+};
+
+export const writeGraphDeclarations = async (
+  directory: string,
+  keywords: KeywordSet,
+): Promise<void> => {
+  const inventory = new KeywordInventory();
+  try {
+    await mergeManifest(join(directory, workspaceManifest), inventory);
+  } catch (error) {
+    if (!isMissing(error)) throw error;
+    return writeDeclarations(directory, keywords);
+  }
+  inventory.merge(keywords);
+  return writeDeclarations(directory, inventory.keywords);
 };

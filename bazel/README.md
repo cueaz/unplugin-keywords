@@ -158,10 +158,6 @@ js_run_binary(
         "$(execpath :app.bundle.mjs)",
     ],
     env = {"JS_BINARY__NO_CD_BINDIR": "1"},
-    execution_requirements = {
-        "block-network": "1",
-        "no-remote": "1",
-    },
     tool = "//:bundle_tool",
 )
 ```
@@ -170,9 +166,9 @@ The action passes paths relative to Bazel's execution root with `$(execpath ...)
 
 Build the final artifact with `bazel build //app:bundle`. The bundle is written to `bazel-bin/app/app.bundle.mjs`. Add application libraries to `keyword_ts_project.deps` so their emitted JavaScript is available to the action. Configure the bundler to resolve any application aliases that remain in the emitted JavaScript. Reusable libraries can ship the intermediate ESM and validated declarations with their keyword imports intact.
 
-Rolldown and esbuild use the same Bazel target layout. Link the selected npm package and register `unplugin-keywords/rolldown` or `unplugin-keywords/esbuild` in that bundler's plugin list. See the [runtime target](../test/bazel-fixture/packages/runtime/BUILD.bazel) and [bundler entry point](../test/bazel-fixture/bundle.mts).
+`keyword_ts_project` owns declaration generation. When run through `rules_js`, the keyword plugin in the bundler uses the JavaScript graph directly and leaves declaration generation to the TypeScript targets.
 
-Keyword-aware TypeScript targets and the example bundle default to local execution and caching. Set `allow_remote = True` on `keyword_ts_project` to use a trusted remote executor and cache configured in your workspace. Remote services receive the action's declared inputs, including source and declaration files from its dependency graph. The bundle action follows the execution requirements you set on it. Debug mode, original sources in source maps, and the mapping export can carry original names.
+Rolldown and esbuild use the same Bazel target layout. Link the selected npm package and register `unplugin-keywords/rolldown` or `unplugin-keywords/esbuild` in that bundler's plugin list. See the [runtime target](../test/bazel-fixture/packages/runtime/BUILD.bazel) and [bundler entry point](../test/bazel-fixture/bundle.mts).
 
 ### Export a private keyword map
 

@@ -67,17 +67,17 @@ describe('allocation and semantic boundaries', () => {
     expect(build.value('local', 'field')).toBe(fixed);
   });
 
-  it('preserves legacy public tokens across applications and fails both collision orders', () => {
+  it('keeps public tokens stable across applications and fails both collision orders', () => {
     const seed = 'shared';
-    const expected = createHasher(seed, 'v1')('wire');
-    const application = new KeywordAllocation(seed, false, 'v1');
-    const other = new KeywordAllocation(seed, false, 'v1');
+    const expected = createHasher(seed)('wire');
+    const application = new KeywordAllocation(seed, false);
+    const other = new KeywordAllocation(seed, false);
     application.value('local', 'one');
     expect(application.value('public', 'wire')).toBe(expected);
     expect(other.value('public', 'wire')).toBe(expected);
     expect(() => application.value('raw', expected)).toThrow('[COLLISION]');
 
-    const reverse = new KeywordAllocation(seed, false, 'v1');
+    const reverse = new KeywordAllocation(seed, false);
     reverse.value('raw', expected);
     expect(() => reverse.value('public', 'wire')).toThrow('[COLLISION]');
   });

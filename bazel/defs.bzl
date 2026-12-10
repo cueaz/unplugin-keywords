@@ -8,8 +8,6 @@ _TSC = Label("@npm_typescript//:tsc")
 _TSC_WORKER = Label("@npm_typescript//:tsc_worker")
 _VALIDATOR = Label("@npm_typescript//:validator")
 _TYPESCRIPT = Label("@npm_typescript//:node_modules/typescript/dir")
-_BLOCK_NETWORK = "block-network"
-_NO_REMOTE = "no-remote"
 
 _KeywordPublicInfo = provider(
     doc = "The public keyword interface of a keyword-aware project and its dependencies.",
@@ -55,11 +53,7 @@ def _run(ctx, executable, output, files, outputs, mnemonic, extra_inputs = depse
         outputs = outputs,
         tools = tools,
         env = {"JS_BINARY__NO_CD_BINDIR": "1"},
-        execution_requirements = {
-            tag: "1"
-            for tag in [_BLOCK_NETWORK, _NO_REMOTE]
-            if tag in ctx.attr.tags
-        },
+        execution_requirements = {"block-network": "1"},
         mnemonic = mnemonic,
     )
 
@@ -175,7 +169,6 @@ def keyword_ts_project(
         extends = None,
         tsc = None,
         typescript = None,
-        allow_remote = False,
         **kwargs):
     """Build a rules_ts project with keyword declarations and public type validation.
 
@@ -193,13 +186,9 @@ def keyword_ts_project(
         extends: Optional label for the config extended by the base config.
         tsc: Optional custom compiler executable. Defaults to the selected rules_ts compiler.
         typescript: TypeScript package directory belonging to a custom tsc executable.
-        allow_remote: Allow configured remote execution and caching of the target's source and declaration inputs.
         **kwargs: Additional ts_project attributes such as visibility or tags.
     """
 
-    tags = kwargs.get("tags", [])
-    execution_tags = [_BLOCK_NETWORK] if allow_remote else [_BLOCK_NETWORK, _NO_REMOTE]
-    kwargs["tags"] = tags + [tag for tag in execution_tags if tag not in tags]
     common = {
         key: kwargs[key]
         for key in ("testonly", "tags", "target_compatible_with")

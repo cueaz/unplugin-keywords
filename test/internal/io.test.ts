@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: MIT
  */
 
+import { writeFileSync } from 'node:fs';
 import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -56,6 +57,24 @@ describe('internal/io', () => {
     await Promise.all(contents.map((content) => writeText(output, content)));
     expect(contents).toContain(await readFile(output, 'utf8'));
     expect(await readdir(root)).toEqual(['index.d.ts']);
+  });
+
+  it('leaves a destination created during staging intact', async ({
+    onTestFinished,
+  }) => {
+    const root = await mkdtemp(join(tmpdir(), 'keyword-outputs-'));
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    const output = join(root, 'keywords.json');
+    const header = 'generated-map\n';
+    function* content() {
+      writeFileSync(output, 'external file');
+      yield header;
+    }
+    await expect(
+      writeText(output, content(), Buffer.from(header)),
+    ).rejects.toMatchObject({ code: 'INVALID_OPTIONS' });
+    expect(await readFile(output, 'utf8')).toBe('external file');
+    expect(await readdir(root)).toEqual(['keywords.json']);
   });
 
   it('stops pulling files and closes the iterator after a failed batch', async () => {
