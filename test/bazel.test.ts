@@ -168,9 +168,11 @@ test('builds the released Bazel module and checks its application bundles', asyn
     env: { ...process.env, COPYFILE_DISABLE: '1' },
   });
   expect(bazelFiles).not.toMatch(/(?:^|\/)\._[^/]*$/m);
-  const integrity = `sha256-${createHash('sha256')
+  const hash = createHash('sha256')
     .update(await readFile(bazelArchive))
-    .digest('base64')}`;
+    .digest();
+  const sha256 = hash.toString('hex');
+  const integrity = `sha256-${hash.toString('base64')}`;
   const archiveSource = pathToFileURL(bazelArchive).href;
   const archiveEntry = (file: string) =>
     execFileSync('tar', ['-xOf', bazelArchive, `./${file}`], {
@@ -196,7 +198,7 @@ test('builds the released Bazel module and checks its application bundles', asyn
     `archive_override(
     module_name = "unplugin_keywords",
     urls = [${JSON.stringify(archiveSource)}],
-    integrity = ${JSON.stringify(integrity)},
+    sha256 = ${JSON.stringify(sha256)},
 )\n`,
   );
   execFileSync(

@@ -1,6 +1,6 @@
 # Bazel integration
 
-Use the `unplugin-keywords-bazel.tar.gz` asset from a GitHub release. It includes the Bazel rules, compiled action tools, bundler adapters, and the pinned npm dependency graph. Use the matching `.integrity` asset for the integrity value.
+Use the `unplugin-keywords-bazel.tar.gz` asset from a GitHub release. It includes the Bazel rules, compiled action tools, bundler adapters, and the pinned npm dependency graph. Copy the first field from the matching `.sha256` file into `sha256` below.
 
 Select a [supported Node.js version](../README.md#integration) for the Bazel Node toolchain.
 
@@ -9,7 +9,7 @@ bazel_dep(name = "unplugin_keywords", version = "<version>")
 archive_override(
     module_name = "unplugin_keywords",
     urls = ["https://github.com/cueaz/unplugin-keywords/releases/download/v<version>/unplugin-keywords-bazel.tar.gz"],
-    integrity = "sha256-<value>",
+    sha256 = "<hex checksum>",
 )
 ```
 
