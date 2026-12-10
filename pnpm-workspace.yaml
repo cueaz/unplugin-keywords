@@ -6,7 +6,6 @@ allowBuilds:
 
 catalog:
   '@babel/core': ^8.1.5
-  '@bazel/bazelisk': 1.28.1
   '@biomejs/biome': ^2.5.15
   '@expo-google-fonts/jetbrains-mono': ^0.4.1
   '@mdn/browser-compat-data': ^8.1.12
