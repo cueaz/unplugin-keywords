@@ -32,19 +32,17 @@ jobs:
         if: ${{ steps.release.outputs.release_created }}
       - run: pnpm run build
         if: ${{ steps.release.outputs.release_created }}
-      - name: Package npm and Bazel artifacts
+      - run: |
+          archive=unplugin-keywords-bazel.tar.gz
+          node bazel/package.ts "$RUNNER_TEMP/$archive" "$RUNNER_TEMP/unplugin-keywords.tgz"
+          (cd "$RUNNER_TEMP" && sha256sum "$archive" > "$archive.sha256")
         if: ${{ steps.release.outputs.release_created }}
-        run: |
+      - run: |
           archive="$RUNNER_TEMP/unplugin-keywords-bazel.tar.gz"
-          node bazel/package.ts "$archive" "$RUNNER_TEMP/unplugin-keywords.tgz"
-          printf 'sha256-%s\n' "$(openssl dgst -sha256 -binary "$archive" | openssl base64 -A)" > "$archive.integrity"
-      - name: Upload the Bazel module
+          gh release upload "$RELEASE_TAG" "$archive" "$archive.sha256"
         if: ${{ steps.release.outputs.release_created }}
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ steps.release.outputs.tag_name }}
-        run: |
-          archive="$RUNNER_TEMP/unplugin-keywords-bazel.tar.gz"
-          gh release upload "$RELEASE_TAG" "$archive" "$archive.integrity"
       - run: pnpm publish "$RUNNER_TEMP/unplugin-keywords.tgz"
         if: ${{ steps.release.outputs.release_created }}
