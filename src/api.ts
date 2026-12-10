@@ -11,7 +11,6 @@ export {
   extractSourceKeywords,
   type KeywordSet,
   keywordCandidate,
-  preprocessForExtract,
   type TransformResult,
   transformCode,
 } from './internal/transform.js';

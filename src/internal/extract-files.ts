@@ -8,7 +8,7 @@ import { forEachInput, readText } from './io.js';
 import { KeywordInventory, type KeywordSet } from './model.js';
 import { extractSourceKeywords } from './transform.js';
 
-export const EXTENSIONS = /\.(?:[cm]?[jt]s|[jt]sx|svelte)$/;
+export const EXTENSIONS = /\.(?:[cm]?[jt]s|[jt]sx)$/;
 export const DECLARATION = /\.d\.[cm]?ts$/;
 
 export const readKeywordSource = async (file: string): Promise<KeywordSet> => {

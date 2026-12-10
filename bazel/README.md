@@ -192,7 +192,7 @@ The same action writes the bundle and `bazel-bin/app/app.keywords.json`. The JSO
 
 ## Aspect telemetry
 
-This repository replaces the Aspect telemetry extension with a local stub that emits an empty report. Bazel applies module overrides from the root workspace. To use the same policy in a consuming workspace, vendor `bazel/telemetry_disabled` from the Bazel source repository and point the root `MODULE.bazel` at it.
+This repository replaces the Aspect telemetry extension with a local stub that emits an empty report. To use the same policy, copy [`bazel/telemetry_disabled`](./telemetry_disabled) from this source repository to `third_party/aspect_tools_telemetry` in your workspace and add the override to your root `MODULE.bazel`.
 
 ```starlark
 local_path_override(

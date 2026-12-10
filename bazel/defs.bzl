@@ -61,10 +61,9 @@ def _context_impl(ctx):
     srcs = [
         f
         for f in ctx.files.srcs
-        if f.extension in ("ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs", "svelte")
+        if f.extension in ("ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs")
     ]
-    extractor = ctx.attr._extract_svelte if any([f.extension == "svelte" for f in srcs]) else ctx.attr._extract
-    _run(ctx, extractor[DefaultInfo].files_to_run, source_manifest, depset(srcs), [source_manifest], "KeywordSource")
+    _run(ctx, ctx.attr._extract[DefaultInfo].files_to_run, source_manifest, depset(srcs), [source_manifest], "KeywordSource")
 
     directory = ctx.label.name
     types = [
@@ -117,7 +116,6 @@ _context = rule(
         "typescript": attr.label(allow_single_file = True, cfg = "exec", mandatory = True),
         "_config": _executable("keyword_config"),
         "_extract": _executable("keyword_extract"),
-        "_extract_svelte": _executable("keyword_extract_svelte"),
         "_types": _executable("keyword_types"),
     },
 )
