@@ -19,6 +19,9 @@
   "license": "MIT",
   "author": "cueaz",
   "type": "module",
+  "engines": {
+    "node": "^22.18.0 || >=24.11.0"
+  },
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
@@ -35,10 +38,6 @@
     "./esbuild": {
       "types": "./dist/esbuild.d.ts",
       "default": "./dist/esbuild.js"
-    },
-    "./farm": {
-      "types": "./dist/farm.d.ts",
-      "default": "./dist/farm.js"
     },
     "./rolldown": {
       "types": "./dist/rolldown.d.ts",
@@ -70,38 +69,32 @@
     "dist"
   ],
   "scripts": {
-    "prepack": "clean-pkg-json",
-    "precheck": "pnpm --filter \"./demo/*\" typegen",
+    "precheck": "pnpm run build && pnpm --filter \"./demo/*\" typegen",
     "check": "tsc --build && biome check",
     "format": "biome check --write",
     "build": "tsdown",
     "build:demo": "pnpm --filter \"./demo/*\" build",
-    "test": "vitest run",
+    "test": "vitest run --project unit",
+    "test:integration": "vitest run --project integration",
     "test:demo": "pnpm --filter \"./demo/*\" test"
   },
   "dependencies": {
     "@babel/core": "catalog:",
     "ignore": "catalog:",
-    "p-limit": "catalog:",
     "unplugin": "catalog:"
-  },
-  "peerDependencies": {
-    "svelte": ">=5.0.0"
-  },
-  "peerDependenciesMeta": {
-    "svelte": {
-      "optional": true
-    }
   },
   "devDependencies": {
     "@biomejs/biome": "catalog:",
     "@mdn/browser-compat-data": "catalog:",
     "@tsconfig/bases": "catalog:",
     "@types/node": "catalog:",
-    "clean-pkg-json": "catalog:",
+    "esbuild": "catalog:",
     "globals": "catalog:",
+    "rolldown": "catalog:",
+    "rollup": "catalog:",
     "tsdown": "catalog:",
     "typescript": "catalog:",
+    "vite": "catalog:",
     "vitest": "catalog:"
   }
 }

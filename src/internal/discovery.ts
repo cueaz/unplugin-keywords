@@ -3,115 +3,144 @@
  * Copyright 2026-present cueaz
  * SPDX-License-Identifier: MIT
  */
+import { realpath, stat } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
+import { KeywordError } from './diagnostics.js';
+import { forEachInput, isMissing, readText } from './io.js';
 
-import { readFile, realpath } from 'node:fs/promises';
-import { createRequire } from 'node:module';
-import * as path from 'node:path';
-import type { LimitFunction } from 'p-limit';
+const packageName = /^(?:@[A-Za-z0-9_.-]+\/)?[A-Za-z0-9_.-]+$/;
+const record = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === 'object' && !Array.isArray(value);
 
-const require = createRequire(import.meta.url);
-
-const getPackageRoot = async (
-  pkgName: string,
-  startDir: string,
-): Promise<string | null> => {
+const metadata = async (file: string): Promise<Record<string, unknown>> => {
   try {
-    return path.dirname(
-      require.resolve(`${pkgName}/package.json`, { paths: [startDir] }),
-    );
-  } catch (err: unknown) {
-    const code = (err as { code?: string })?.code;
-    if (
-      code === 'ERR_PACKAGE_PATH_NOT_EXPORTED' ||
-      code === 'MODULE_NOT_FOUND'
-    ) {
-      try {
-        const mainPath = require.resolve(pkgName, { paths: [startDir] });
-        let current = path.dirname(mainPath);
-        while (current !== path.dirname(current)) {
-          try {
-            const pkgPath = path.join(current, 'package.json');
-            const pkgContent = await readFile(pkgPath, 'utf-8');
-            const pkg = JSON.parse(pkgContent);
-            if (pkg.name === pkgName) {
-              return current;
-            }
-          } catch {}
-          current = path.dirname(current);
-        }
-      } catch {
-        return null;
-      }
-    }
-    return null;
+    const text = await readText(file);
+    const value: unknown = JSON.parse(text);
+    if (!record(value)) throw new Error('Expected package metadata.');
+    return value;
+  } catch (cause) {
+    if (isMissing(cause)) throw cause;
+    if (cause instanceof KeywordError && cause.code === 'INPUT_LIMIT')
+      throw cause;
+    throw new KeywordError('DISCOVERY_ERROR', 'Cannot read package metadata.', {
+      cause,
+      location: { file },
+    });
   }
+};
+
+const dependencyRoot = async (
+  name: string,
+  start: string,
+  manifests: Map<string, Promise<string | undefined>>,
+): Promise<string | null> => {
+  if (
+    !packageName.test(name) ||
+    name.split('/').some((part) => part === '.' || part === '..')
+  )
+    throw new KeywordError(
+      'DISCOVERY_ERROR',
+      'Invalid dependency package name.',
+    );
+  let dir = start;
+  for (;;) {
+    const file = join(dir, 'node_modules', name, 'package.json');
+    let pending = manifests.get(file);
+    if (!pending) {
+      pending = stat(file)
+        .then((info) => (info.isFile() ? realpath(dirname(file)) : undefined))
+        .catch((error: unknown) => {
+          if (!isMissing(error)) throw error;
+          return undefined;
+        });
+      manifests.set(file, pending);
+    }
+    const located = await pending;
+    if (located) return located;
+    const parent = dirname(dir);
+    if (parent === dir) return null;
+    dir = parent;
+  }
+};
+
+export interface KeywordifiedDependency {
+  readonly root: string;
+  readonly names: readonly string[];
+}
+/** Read installed metadata directly: exports conditions do not control build-time inventory. */
+export const getKeywordifiedDependencies = async (
+  root: string,
+): Promise<KeywordifiedDependency[]> => {
+  const project = await realpath(resolve(root));
+  const namesByRoot = new Map([[project, new Set<string>()]]);
+  const found = new Set<string>();
+  const manifests = new Map<string, Promise<string | undefined>>();
+  let frontier = [project];
+  while (frontier.length) {
+    const edges = new Map<string, Set<string>>();
+    await forEachInput(frontier, async (dir) => {
+      const file = join(dir, 'package.json');
+      let pkg: Record<string, unknown>;
+      try {
+        pkg = await metadata(file);
+      } catch (error) {
+        if (dir === project && isMissing(error)) return;
+        throw error;
+      }
+      if (
+        pkg.keywordified !== undefined &&
+        typeof pkg.keywordified !== 'boolean'
+      )
+        throw new KeywordError(
+          'DISCOVERY_ERROR',
+          'keywordified must be a boolean.',
+          { location: { file } },
+        );
+      if (dir !== project && pkg.keywordified === true) found.add(dir);
+      const dependencies = new Set<string>();
+      for (const field of [
+        'dependencies',
+        'peerDependencies',
+        'optionalDependencies',
+        ...(dir === project ? ['devDependencies'] : []),
+      ]) {
+        const values = pkg[field];
+        if (values === undefined) continue;
+        if (!record(values))
+          throw new KeywordError(
+            'DISCOVERY_ERROR',
+            'Invalid dependency metadata.',
+            { location: { file } },
+          );
+        for (const name of Object.keys(values)) dependencies.add(name);
+      }
+      if (dependencies.size) edges.set(dir, dependencies);
+    });
+    const next: string[] = [];
+    function* outgoing() {
+      for (const [dir, dependencies] of edges)
+        for (const name of dependencies) yield { dir, name };
+    }
+    await forEachInput(outgoing(), async ({ dir, name }) => {
+      const linked = await dependencyRoot(name, dir, manifests);
+      if (!linked) return;
+      const names = namesByRoot.get(linked);
+      if (names) names.add(name);
+      else {
+        namesByRoot.set(linked, new Set([name]));
+        next.push(linked);
+      }
+    });
+    frontier = next;
+  }
+  return [...found]
+    .sort()
+    .map((root) => ({ root, names: [...namesByRoot.get(root)!].sort() }));
 };
 
 export const getKeywordifiedPackages = async (
   root: string,
-  limit: LimitFunction,
-): Promise<string[]> => {
-  const realRoot = await realpath(root).catch(() => root);
-  const targetDirs = new Set<string>();
-  const visited = new Set<string>();
-
-  let active = 0;
-  return new Promise((resolve, reject) => {
-    const enqueue = (dir: string) => {
-      if (visited.has(dir)) {
-        return;
-      }
-      visited.add(dir);
-      active++;
-
-      limit(async () => {
-        try {
-          const resolvedDir = await realpath(dir).catch(() => dir);
-          if (dir !== resolvedDir) {
-            if (visited.has(resolvedDir)) {
-              return;
-            }
-            visited.add(resolvedDir);
-          }
-
-          const pkgPath = path.join(resolvedDir, 'package.json');
-          const pkgContent = await readFile(pkgPath, 'utf-8');
-          const pkg = JSON.parse(pkgContent);
-          if (pkg.keywordified === true && resolvedDir !== realRoot) {
-            targetDirs.add(resolvedDir);
-          }
-
-          const allDeps = {
-            ...pkg.dependencies,
-            ...pkg.peerDependencies,
-            ...pkg.optionalDependencies,
-            ...(resolvedDir === realRoot ? pkg.devDependencies : {}),
-          };
-          const depRoots = await Promise.all(
-            Object.keys(allDeps).map((dep) => getPackageRoot(dep, resolvedDir)),
-          );
-          for (const depRoot of depRoots) {
-            if (depRoot && !visited.has(depRoot)) {
-              enqueue(depRoot);
-            }
-          }
-        } catch {
-        } finally {
-          active--;
-          if (active === 0) {
-            resolve(Array.from(targetDirs));
-          }
-        }
-      });
-    };
-
-    try {
-      enqueue(realRoot);
-      if (active === 0) {
-        resolve(Array.from(targetDirs));
-      }
-    } catch (err) {
-      reject(err);
-    }
-  });
-};
+): Promise<string[]> =>
+  (await getKeywordifiedDependencies(root)).map(
+    (dependency) => dependency.root,
+  );

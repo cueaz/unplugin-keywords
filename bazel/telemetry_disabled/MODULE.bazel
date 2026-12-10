@@ -1,0 +1,2 @@
+# Local replacement for the extension API used by rules_js and rules_ts.
+module(name = "aspect_tools_telemetry")

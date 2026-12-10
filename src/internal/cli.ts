@@ -4,145 +4,109 @@
  * SPDX-License-Identifier: MIT
  */
 
-import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { opendir } from 'node:fs/promises';
 import * as path from 'node:path';
 import ignore, { type Ignore } from 'ignore';
-import pLimit, { type LimitFunction } from 'p-limit';
 import { getKeywordifiedPackages } from './discovery.js';
 import {
-  extractKeywords,
+  DECLARATION,
+  EXTENSIONS,
+  extractFiles,
+  readKeywordSource,
+} from './extract-files.js';
+import { forEachInput, isMissing, readLines, readText } from './io.js';
+import {
+  KeywordInventory,
   type KeywordSet,
-  preprocessForExtract,
-} from './transform.js';
-import { generateTypeDeclaration } from './typegen.js';
+  mergeKeywords,
+  namespaces,
+} from './model.js';
+import { declarationEntries, writeWorkspaceDeclarations } from './typegen.js';
 
-const EXTENSIONS = /\.(?:m?[jt]sx?|svelte)$/;
-
-const getIgnorer = async (
-  dir: string,
-  defaultIgnores: string[] = [],
-): Promise<Ignore> => {
-  const ig = ignore().add(defaultIgnores);
+const getIgnorer = async (dir: string): Promise<Ignore> => {
+  const ig = ignore();
   try {
     const gitignorePath = path.join(dir, '.gitignore');
-    const content = await readFile(gitignorePath, 'utf-8');
+    const content = await readText(gitignorePath);
     ig.add(content);
-  } catch {}
+  } catch (error) {
+    if (!isMissing(error)) throw error;
+  }
   return ig;
 };
 
-const walkDir = async (
-  startDir: string,
-  baseDir: string,
-  ig: Ignore,
-  files: string[],
-  limit: LimitFunction,
-): Promise<void> => {
-  let active = 0;
-  return new Promise((resolve, reject) => {
-    const enqueue = (dir: string) => {
-      active++;
-      limit(async () => {
-        try {
-          const entries = await readdir(dir, { withFileTypes: true });
-          for (const entry of entries) {
-            if (entry.name === '.git' || entry.name === 'node_modules') {
-              continue;
-            }
-            const fullPath = path.join(dir, entry.name);
-            const relPath = path
-              .relative(baseDir, fullPath)
-              .replace(/\\/g, '/');
-            if (ig.ignores(relPath)) {
-              continue;
-            }
-            if (entry.isDirectory()) {
-              enqueue(fullPath);
-            } else if (entry.isFile() && EXTENSIONS.test(entry.name)) {
-              files.push(fullPath);
-            }
-          }
-        } catch {
-        } finally {
-          active--;
-          if (active === 0) {
-            resolve();
+async function* sourceFiles(
+  roots: Iterable<string>,
+  project: string,
+  generated: ReadonlySet<string>,
+): AsyncGenerator<string> {
+  for (const root of roots) {
+    const ignores = root === project ? await getIgnorer(root) : undefined;
+    const directories = [root];
+    while (directories.length) {
+      const dir = directories.pop()!;
+      try {
+        for await (const entry of await opendir(dir)) {
+          if (entry.name === '.git' || entry.name === 'node_modules') continue;
+          const file = path.join(dir, entry.name);
+          const relative = path.relative(root, file).split(path.sep).join('/');
+          if (entry.isDirectory()) {
+            if (!ignores?.ignores(`${relative}/`)) directories.push(file);
+          } else if (
+            entry.isFile() &&
+            EXTENSIONS.test(entry.name) &&
+            !generated.has(file) &&
+            !ignores?.ignores(relative)
+          ) {
+            yield file;
           }
         }
-      });
-    };
-    try {
-      enqueue(startDir);
-      if (active === 0) {
-        resolve();
+      } catch (error) {
+        if (!isMissing(error)) throw error;
       }
-    } catch (err) {
-      reject(err);
     }
-  });
-};
+  }
+}
 
 const collectKeywordsFromRoot = async (
   root: string,
   silent: boolean,
-  ignorePatterns: string[] = [],
-  concurrency: number = 100,
+  generated: ReadonlySet<string>,
 ): Promise<KeywordSet> => {
-  const collectedKeywords: KeywordSet = {
-    local: new Set(),
-    public: new Set(),
-    raw: new Set(),
-  };
+  const inventory = new KeywordInventory();
 
   const start = performance.now();
   if (!silent) {
     console.error('Scanning project files for keywords...');
   }
 
-  const limit = pLimit({ concurrency });
-  const keywordifiedDirs = await getKeywordifiedPackages(root, limit);
-  const targetDirs = [root, ...keywordifiedDirs];
-
-  const allFiles: string[] = [];
-  await Promise.all(
-    targetDirs.map(async (dir) => {
-      const ig = await getIgnorer(dir, dir === root ? ignorePatterns : []);
-      await walkDir(dir, dir, ig, allFiles, limit);
-    }),
+  const keywordifiedDirs = await getKeywordifiedPackages(root);
+  let scanned = 0;
+  let processed = 0;
+  await forEachInput(
+    sourceFiles([root, ...keywordifiedDirs], root, generated),
+    async (file) => {
+      scanned++;
+      let keywords: KeywordSet;
+      try {
+        keywords = await readKeywordSource(file);
+      } catch (error) {
+        if (!isMissing(error)) throw error;
+        return;
+      }
+      if (namespaces.every((ns) => !keywords[ns].size)) {
+        return;
+      }
+      inventory.merge(keywords);
+      processed++;
+    },
   );
 
-  let processed = 0;
-  await limit.map(allFiles, async (file) => {
-    let code: string | null;
-    try {
-      code = await readFile(file, 'utf-8');
-    } catch {
-      return;
-    }
-    code = await preprocessForExtract(code, file);
-    if (!code) {
-      return;
-    }
-    const keywords = extractKeywords(code, file);
-    if (!keywords) {
-      return;
-    }
-    for (const keyword of keywords.local) {
-      collectedKeywords.local.add(keyword);
-    }
-    for (const keyword of keywords.public) {
-      collectedKeywords.public.add(keyword);
-    }
-    for (const keyword of keywords.raw) {
-      collectedKeywords.raw.add(keyword);
-    }
-    processed++;
-  });
-
+  const collectedKeywords = inventory.keywords;
   const elapsed = performance.now() - start;
   if (!silent) {
     console.error(
-      `Scan complete: ${processed}/${allFiles.length} files, ` +
+      `Scan complete: ${processed}/${scanned} files, ` +
         `${collectedKeywords.local.size} local, ` +
         `${collectedKeywords.public.size} public, ` +
         `${collectedKeywords.raw.size} raw keywords ` +
@@ -151,26 +115,6 @@ const collectKeywordsFromRoot = async (
   }
 
   return collectedKeywords;
-};
-
-const pkgJson = {
-  private: true,
-  type: 'module',
-  sideEffects: false,
-  exports: {
-    '.': {
-      types: './index.d.ts',
-      default: './dummy.js',
-    },
-    './public': {
-      types: './public.d.ts',
-      default: './dummy.js',
-    },
-    './raw': {
-      types: './raw.d.ts',
-      default: './dummy.js',
-    },
-  },
 };
 
 interface RunnerOptions {
@@ -185,33 +129,45 @@ export const createRunner = (options?: Partial<RunnerOptions>) => {
     silent = false,
     outDir = path.join('node_modules', '~keywords'),
   } = options ?? {};
+  const project = path.resolve(root);
+  const output = path.resolve(project, outDir);
+  const generated = new Set(
+    Object.values(declarationEntries).map((file) => path.join(output, file)),
+  );
+  const collect = () => collectKeywordsFromRoot(project, silent, generated);
+  const save = (keywords: KeywordSet) =>
+    writeWorkspaceDeclarations(output, keywords);
   return {
-    async collect(): Promise<KeywordSet> {
-      return collectKeywordsFromRoot(root, silent);
-    },
-
-    async save(keywords: KeywordSet): Promise<void> {
-      const content = generateTypeDeclaration(keywords.local);
-      const publicContent = generateTypeDeclaration(keywords.public, 'public');
-      const rawContent = generateTypeDeclaration(keywords.raw, 'raw');
-      const outPath = path.join(root, outDir);
-      await mkdir(outPath, { recursive: true });
-      await writeFile(path.join(outPath, 'index.d.ts'), `${content.trim()}\n`);
-      await writeFile(
-        path.join(outPath, 'public.d.ts'),
-        `${publicContent.trim()}\n`,
-      );
-      await writeFile(path.join(outPath, 'raw.d.ts'), `${rawContent.trim()}\n`);
-      await writeFile(
-        path.join(outPath, 'package.json'),
-        `${JSON.stringify(pkgJson, null, 2)}\n`,
-      );
-      await writeFile(path.join(outPath, 'dummy.js'), 'export {};\n');
-    },
-
+    collect,
+    save: async (keywords: KeywordSet) => save(mergeKeywords([keywords])),
     async run(): Promise<void> {
-      const keywords = await this.collect();
-      await this.save(keywords);
+      await save(await collect());
     },
   };
+};
+
+export const writeTypesFromFiles = async (
+  files: readonly string[],
+  directory: string,
+): Promise<void> =>
+  writeWorkspaceDeclarations(directory, await extractFiles(files));
+
+export const runCli = async (input: readonly string[]): Promise<void> => {
+  let args = [...input];
+  if (args.length === 1 && args[0]?.startsWith('@')) {
+    args = await Array.fromAsync(readLines(args[0].slice(1)));
+  }
+
+  const [command, ...files] = args;
+  if (args.length === 0 && input.length === 0) {
+    await createRunner().run();
+  } else if (command === '--check' && args.length > 1) {
+    await forEachInput(files, async (file) => {
+      if (!DECLARATION.test(file))
+        throw new Error(`Expected a declaration file: ${file}`);
+      await readKeywordSource(file);
+    });
+  } else {
+    throw new Error('Usage: keywords [--check DECLARATION ...]');
+  }
 };

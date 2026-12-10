@@ -1,0 +1,69 @@
+/**
+ * @license
+ * Copyright 2026-present cueaz
+ * SPDX-License-Identifier: MIT
+ */
+
+import { KeywordError } from './diagnostics.js';
+
+export const namespaces = ['local', 'public', 'raw'] as const;
+export type Namespace = (typeof namespaces)[number];
+export type KeywordSet = Record<Namespace, Set<string>>;
+
+export interface ObjectKeyword {
+  readonly namespace: Exclude<Namespace, 'raw'>;
+  readonly key: string;
+}
+
+export interface ObjectPropertyGraph {
+  readonly file: string;
+  readonly objects: readonly {
+    readonly fixed: readonly string[];
+    readonly keywords: readonly ObjectKeyword[];
+    readonly spreadInto: readonly number[];
+    readonly line?: number;
+    readonly column?: number;
+  }[];
+}
+
+export const producerMarker = '\0unplugin-keywords/';
+
+export function assertKeyword(key: unknown): asserts key is string {
+  if (
+    typeof key !== 'string' ||
+    !key.isWellFormed() ||
+    key.includes(producerMarker)
+  ) {
+    throw new KeywordError(
+      'INVALID_KEYWORD',
+      'Expected well-formed keyword text without a reserved declaration marker.',
+    );
+  }
+}
+
+export const emptyKeywords = (): KeywordSet => ({
+  local: new Set(),
+  public: new Set(),
+  raw: new Set(),
+});
+
+export class KeywordInventory {
+  readonly keywords = emptyKeywords();
+
+  add(namespace: Namespace, key: unknown): void {
+    assertKeyword(key);
+    this.keywords[namespace].add(key);
+  }
+
+  merge(keys: KeywordSet): void {
+    for (const namespace of namespaces) {
+      for (const key of keys[namespace]) this.add(namespace, key);
+    }
+  }
+}
+
+export const mergeKeywords = (sets: Iterable<KeywordSet>): KeywordSet => {
+  const inventory = new KeywordInventory();
+  for (const keys of sets) inventory.merge(keys);
+  return inventory.keywords;
+};

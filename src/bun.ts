@@ -5,7 +5,19 @@
  */
 
 import { createBunPlugin } from 'unplugin';
-import { type Options, unpluginFactory } from './internal/plugin.js';
+import { PLUGIN_NAME } from './internal/constants.js';
+import type { Options } from './internal/options.js';
+import { unpluginFactory } from './internal/plugin.js';
+import type { SetupPlugin } from './internal/registration.js';
 
-export default createBunPlugin(unpluginFactory);
+const adapter = createBunPlugin<Options, false>(unpluginFactory);
+const keywords = (options: Options): SetupPlugin => ({
+  name: PLUGIN_NAME,
+  setup(context) {
+    const plugin = adapter(options);
+    return plugin.setup(context as Parameters<typeof plugin.setup>[0]);
+  },
+});
+
+export default keywords;
 export type { Options };

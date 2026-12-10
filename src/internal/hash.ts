@@ -7,55 +7,47 @@
 import { createHmac, hkdfSync } from 'node:crypto';
 import blacklist from 'virtual:blacklist';
 import {
-  HASH_LENGTH,
+  publicTokenLength,
+  tokenInitialAlphabet,
   VIRTUAL_MODULE_ID,
-  VIRTUAL_PUBLIC_MODULE_ID,
 } from './constants.js';
 
-const ALPHA_CHARS = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ';
-const BASE62_CHARS = `${ALPHA_CHARS}0123456789`;
+const BASE62_CHARS = `${tokenInitialAlphabet}0123456789`;
 
-const ALPHA_LEN = BigInt(ALPHA_CHARS.length); // 52n
+const ALPHA_LEN = BigInt(tokenInitialAlphabet.length); // 52n
 const BASE62_LEN = BigInt(BASE62_CHARS.length); // 62n
 
 export type Hasher = (input: string) => string;
 
-// Format: [1 Alpha] + [N Base62]
-export const createHasher = (secret: string): Hasher => {
-  const base62TailLength = HASH_LENGTH - 1;
-
+const memoize = (valueFor: Hasher): Hasher => {
   const cache = new Map<string, string>();
   return (input) => {
-    if (cache.has(input)) {
-      return cache.get(input)!;
-    }
-
-    const info = VIRTUAL_PUBLIC_MODULE_ID;
-    let retry = 0;
-    let result: string;
-
-    do {
-      const r = retry.toString();
-      retry++;
-      const payload = `${info.length}:${info}|${input.length}:${input}|${r.length}:${r}`;
-      const hasher = createHmac('sha256', secret);
-      const buffer = hasher.update(payload).digest('hex');
-
-      let entropy = BigInt(`0x${buffer}`);
-      result = '';
-
-      result += ALPHA_CHARS[Number(entropy % ALPHA_LEN)];
-      entropy /= ALPHA_LEN;
-      for (let i = 0; i < base62TailLength; i++) {
-        result += BASE62_CHARS[Number(entropy % BASE62_LEN)];
-        entropy /= BASE62_LEN;
-      }
-    } while (blacklist.has(result));
-
-    cache.set(input, result);
-    return result;
+    const cached = cache.get(input);
+    if (cached !== undefined) return cached;
+    const value = valueFor(input);
+    cache.set(input, value);
+    return value;
   };
 };
+
+export const derivePublicToken =
+  (secret: string): Hasher =>
+  (input) => {
+    const digest = createHmac('sha256', secret)
+      .update('unplugin-keywords/public/v3\0')
+      .update(input)
+      .digest('hex');
+    let entropy = BigInt(`0x${digest}`);
+    let result = tokenInitialAlphabet[Number(entropy % ALPHA_LEN)]!;
+    entropy /= ALPHA_LEN;
+    for (let position = 1; position < publicTokenLength; position++) {
+      result += BASE62_CHARS[Number(entropy % BASE62_LEN)];
+      entropy /= BASE62_LEN;
+    }
+    return result;
+  };
+export const createHasher = (secret: string): Hasher =>
+  memoize(derivePublicToken(secret));
 
 // Fisher-Yates based deterministic shuffle
 const shuffle = (str: string, secret: string, salt: string): string => {
@@ -79,8 +71,11 @@ const shuffle = (str: string, secret: string, salt: string): string => {
   return arr.join('');
 };
 
-export const createCounter = (secret: string): Hasher => {
-  const shuffledAlpha = shuffle(ALPHA_CHARS, secret, 'pos-0');
+export const createTokenSequence = (
+  secret: string,
+  occupied: (token: string) => boolean = () => false,
+): (() => string) => {
+  const shuffledAlpha = shuffle(tokenInitialAlphabet, secret, 'pos-0');
 
   const base62Shuffles: string[] = [];
   const getBase62Shuffle = (pos: number) => {
@@ -93,12 +88,7 @@ export const createCounter = (secret: string): Hasher => {
   };
 
   let index = 0;
-  const cache = new Map<string, string>();
-  return (input) => {
-    if (cache.has(input)) {
-      return cache.get(input)!;
-    }
-
+  return () => {
     let result: string;
     do {
       result = '';
@@ -116,9 +106,12 @@ export const createCounter = (secret: string): Hasher => {
         result += shuffledBase62[current % shuffledBase62.length];
         current = Math.floor(current / shuffledBase62.length);
       }
-    } while (blacklist.has(result));
+    } while (blacklist.has(result) || occupied(result));
 
-    cache.set(input, result);
     return result;
   };
 };
+export const createCounter = (
+  secret: string,
+  occupied?: (token: string) => boolean,
+): Hasher => memoize(createTokenSequence(secret, occupied));

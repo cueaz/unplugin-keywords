@@ -1,0 +1,35 @@
+load("@aspect_rules_js//js:defs.bzl", "js_binary")
+load("@aspect_rules_js//npm:defs.bzl", "npm_link_package")
+load("@aspect_tools_telemetry_report//:defs.bzl", "TELEMETRY")
+load("@npm//:defs.bzl", "npm_link_all_packages")
+load("@unplugin_keywords//bazel:npm.bzl", "npm_link_unplugin_keywords")
+
+npm_link_all_packages(name = "node_modules")
+
+genrule(
+    name = "telemetry_contract",
+    srcs = ["@aspect_tools_telemetry_report//:report.json"],
+    outs = ["aspect_telemetry_report.json"],
+    cmd = "cp $(SRCS) $@" if TELEMETRY == 0 else "exit 1",
+)
+
+npm_link_unplugin_keywords()
+
+npm_link_package(
+    name = "node_modules/fixture-tsconfig",
+    src = "//config/preset",
+    package = "fixture-tsconfig",
+    version = "1.0.0",
+)
+
+js_binary(
+    name = "bundle_tool",
+    data = [
+        ":node_modules/esbuild",
+        ":node_modules/rolldown",
+        ":node_modules/rollup",
+        ":node_modules/unplugin-keywords",
+    ],
+    entry_point = "bundle.mts",
+    visibility = ["//visibility:public"],
+)

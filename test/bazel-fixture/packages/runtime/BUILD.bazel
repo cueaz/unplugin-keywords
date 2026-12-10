@@ -1,0 +1,44 @@
+load("@aspect_rules_js//js:defs.bzl", "js_run_binary")
+load("@unplugin_keywords//bazel:defs.bzl", "keyword_ts_project")
+
+keyword_ts_project(
+    name = "lib",
+    srcs = ["lib.mts"],
+    declaration_map = True,
+    tsconfig = "//config:shared",
+)
+
+keyword_ts_project(
+    name = "app",
+    srcs = ["app.mts"],
+    declaration_map = True,
+    tsconfig = "//config:shared",
+    deps = [":lib"],
+)
+
+js_run_binary(
+    name = "bundles",
+    srcs = [
+        ":app",
+        ":app.mjs",
+    ],
+    outs = [
+        "esbuild.bundle.mjs",
+        "esbuild.keywords.json",
+        "rolldown.bundle.mjs",
+        "rolldown.keywords.json",
+        "rollup.bundle.mjs",
+        "rollup.keywords.json",
+    ],
+    args = [
+        "$(execpath :app.mjs)",
+        "$(execpath :esbuild.bundle.mjs)",
+        "$(execpath :esbuild.keywords.json)",
+        "$(execpath :rolldown.bundle.mjs)",
+        "$(execpath :rolldown.keywords.json)",
+        "$(execpath :rollup.bundle.mjs)",
+        "$(execpath :rollup.keywords.json)",
+    ],
+    env = {"JS_BINARY__NO_CD_BINDIR": "1"},
+    tool = "//:bundle_tool",
+)

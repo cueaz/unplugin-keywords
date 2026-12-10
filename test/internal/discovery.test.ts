@@ -6,7 +6,6 @@
 
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import * as path from 'node:path';
-import pLimit from 'p-limit';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { getKeywordifiedPackages } from '../../src/internal/discovery.js';
 
@@ -133,8 +132,7 @@ describe('internal/discovery', () => {
     });
 
     it('should handle complex graphs, circular dependencies, exports restrictions, and missing packages', async () => {
-      const limit = pLimit(50);
-      const packages = await getKeywordifiedPackages(tmpDir, limit);
+      const packages = await getKeywordifiedPackages(tmpDir);
 
       expect(packages.length).toBe(4); // lib-b, lib-c, lib-peer, lib-circ
       expect(packages).toContain(path.join(tmpDir, 'node_modules', 'lib-b'));

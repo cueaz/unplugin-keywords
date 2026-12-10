@@ -1,0 +1,170 @@
+/**
+ * @license
+ * Copyright 2026-present cueaz
+ * SPDX-License-Identifier: MIT
+ */
+
+import { execFileSync } from 'node:child_process';
+import { createReadStream, createWriteStream } from 'node:fs';
+import {
+  access,
+  chmod,
+  cp,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  stat,
+  utimes,
+  writeFile,
+} from 'node:fs/promises';
+import { dirname, join, relative, resolve } from 'node:path';
+import { pipeline } from 'node:stream/promises';
+import { fileURLToPath } from 'node:url';
+import { createGzip } from 'node:zlib';
+import { build } from 'esbuild';
+
+const root = fileURLToPath(new URL('..', import.meta.url));
+const [output, npmOutput, ...rest] = process.argv.slice(2);
+if (!output || rest.length) {
+  throw new Error('Usage: node bazel/package.ts BAZEL.tar.gz [NPM.tgz]');
+}
+
+const destination = resolve(output);
+const npmDestination = npmOutput && resolve(npmOutput);
+if (destination === npmDestination) {
+  throw new Error(
+    'The Bazel module and npm package need different output paths.',
+  );
+}
+await mkdir(dirname(destination), { recursive: true });
+const scratch = await mkdtemp(join(dirname(destination), '.keywords-archive-'));
+const tarEnv = { ...process.env, COPYFILE_DISABLE: '1' };
+try {
+  const npmArchive = join(scratch, 'npm.tgz');
+  const stage = join(scratch, 'release');
+  await mkdir(stage);
+  execFileSync('pnpm', ['pack', '--ignore-scripts', '--out', npmArchive], {
+    cwd: root,
+    stdio: 'inherit',
+  });
+  execFileSync(
+    'tar',
+    ['-xf', npmArchive, '-C', stage, '--strip-components', '1'],
+    { env: tarEnv },
+  );
+
+  const manifest = JSON.parse(
+    await readFile(join(stage, 'package.json'), 'utf8'),
+  ) as {
+    exports: Record<string, string | Record<string, string>>;
+    version: string;
+  };
+  if ('scripts' in manifest || 'devDependencies' in manifest) {
+    throw new Error('The npm archive contains development metadata.');
+  }
+  const { exports, version } = manifest;
+  await Promise.all(
+    Object.values(exports)
+      .flatMap((entry) =>
+        typeof entry === 'string' ? [entry] : Object.values(entry),
+      )
+      .map((entry) => access(join(stage, entry))),
+  );
+  if (
+    typeof version !== 'string' ||
+    !/^\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(version)
+  ) {
+    throw new Error('Expected a package version that can be used in Bzlmod.');
+  }
+
+  if (npmDestination) {
+    await mkdir(dirname(npmDestination), { recursive: true });
+  }
+  const moduleDeps = await readFile(
+    join(root, 'bazel/deps.MODULE.bazel'),
+    'utf8',
+  );
+  const copy = (source: string, target = source) =>
+    cp(join(root, source), join(stage, target), { recursive: true });
+  await mkdir(join(stage, 'bazel'));
+  await Promise.all([
+    copy('REPO.bazel'),
+    copy('bazel/BUILD.bazel'),
+    copy('bazel/defs.bzl'),
+    copy('bazel/npm.bzl'),
+    copy('bazel/release.BUILD.bazel', 'BUILD.bazel'),
+    copy('pnpm-lock.yaml'),
+    writeFile(join(stage, 'pnpm-workspace.yaml'), 'allowBuilds: {}\n'),
+    writeFile(
+      join(stage, 'MODULE.bazel'),
+      `module(name = "unplugin_keywords", version = ${JSON.stringify(version)})\n\n${moduleDeps}`,
+    ),
+    writeFile(
+      join(stage, 'bazel/version.bzl'),
+      `VERSION = ${JSON.stringify(version)}\n`,
+    ),
+    build({
+      absWorkingDir: root,
+      entryPoints: [
+        'src/internal/bazel/config.ts',
+        'src/internal/bazel/extract.ts',
+        'src/internal/bazel/types.ts',
+      ],
+      bundle: true,
+      platform: 'node',
+      format: 'esm',
+      target: 'node22',
+      external: ['@babel/core'],
+      outdir: join(stage, 'bazel-runtime'),
+      outExtension: { '.js': '.mjs' },
+    }),
+  ]);
+  const entries = await readdir(stage, {
+    recursive: true,
+    withFileTypes: true,
+  });
+  const files = entries
+    .flatMap((entry) => {
+      if (entry.isDirectory()) return [];
+      if (!entry.isFile())
+        throw new Error('The Bazel module may only contain regular files.');
+      return [relative(stage, join(entry.parentPath, entry.name))];
+    })
+    .sort();
+  await Promise.all(
+    files.map(async (file) => {
+      const path = join(stage, file);
+      const { mode } = await stat(path);
+      await chmod(path, mode & 0o111 ? 0o755 : 0o644);
+      await utimes(path, 0, 0);
+    }),
+  );
+
+  const tar = join(scratch, 'module.tar');
+  execFileSync(
+    'tar',
+    [
+      '-cf',
+      tar,
+      '--format=ustar',
+      '--numeric-owner',
+      '-C',
+      stage,
+      ...files.map((file) => `./${file}`),
+    ],
+    { env: tarEnv, stdio: 'inherit' },
+  );
+  const archive = join(scratch, 'module.tar.gz');
+  await pipeline(
+    createReadStream(tar),
+    createGzip(),
+    createWriteStream(archive),
+  );
+  await rename(archive, destination);
+  if (npmDestination) await rename(npmArchive, npmDestination);
+} finally {
+  await rm(scratch, { recursive: true, force: true });
+}

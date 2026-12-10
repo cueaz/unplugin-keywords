@@ -5,545 +5,922 @@
  */
 
 import {
-  type FileResult,
   type NodePath,
-  type PluginItem,
   type PluginObject,
-  type PluginPass,
   types as t,
   transformSync,
 } from '@babel/core';
+import { tokenInitialAlphabet } from './constants.js';
 import {
-  KEYWORD_ROUTE,
-  PLUGIN_NAME,
-  VIRTUAL_INTERNAL_MODULE_ID,
-  VIRTUAL_INTERNAL_PUBLIC_MODULE_ID,
-  VIRTUAL_INTERNAL_RAW_MODULE_ID,
-  VIRTUAL_MODULE_ID,
-  VIRTUAL_PUBLIC_MODULE_ID,
-  VIRTUAL_RAW_MODULE_ID,
-} from './constants.js';
-import { encodeIdentifier, toSafeVarName } from './encode.js';
+  type DiagnosticCode,
+  KeywordError,
+  sourceError,
+} from './diagnostics.js';
+import {
+  emptyKeywords,
+  KeywordInventory,
+  type KeywordSet,
+  type Namespace,
+  type ObjectKeyword,
+  type ObjectPropertyGraph,
+  producerMarker,
+} from './model.js';
+import {
+  developmentRoute,
+  groupExportName,
+  isKeywordModule,
+  keywordGroupRoute,
+  keywordRoute,
+  parseKeywordModule,
+} from './modules.js';
+import { collectObjectPropertyChecks } from './object-properties.js';
 
-export interface KeywordSet {
-  local: Set<string>;
-  public: Set<string>;
-  raw: Set<string>;
+export type { KeywordSet } from './model.js';
+
+export interface TransformResult {
+  readonly code: string;
+  readonly map: string | null;
+  readonly keywords: KeywordSet;
+}
+interface BindingTransformResult extends TransformResult {
+  readonly objectChecks: ObjectPropertyGraph | undefined;
+}
+type Binding = NonNullable<ReturnType<NodePath['scope']['getBinding']>>;
+interface Imported {
+  readonly declaration: t.ImportDeclaration;
+  readonly namespace: Namespace;
+  readonly keyword?: string;
+  readonly typeOnly: boolean;
 }
 
-const isPureTypeSpace = (path: NodePath): boolean => {
-  let current: NodePath | null = path;
-  while (current) {
+interface Occurrence {
+  readonly path: NodePath;
+  readonly imported: Imported;
+  readonly key: string;
+  readonly kind: 'value' | 'query' | 'jsx';
+}
+
+function fail(
+  path: NodePath,
+  file: string,
+  code: DiagnosticCode,
+  message: string,
+): never {
+  const start = path.node.loc?.start;
+  throw new KeywordError(code, message, {
+    location: {
+      file,
+      ...(start ? { line: start.line, column: start.column } : {}),
+    },
+    frame: path.buildCodeFrameError(message).message,
+  });
+}
+
+const staticString = (node: t.Node): string | undefined => {
+  const expressions = [node];
+  const parts: string[] = [];
+  while (expressions.length) {
+    const part = expressions.pop()!;
+    if (t.isStringLiteral(part)) parts.push(part.value);
+    else if (t.isTemplateLiteral(part) && !part.expressions.length) {
+      const value = part.quasis[0]?.value.cooked;
+      if (value == null) return undefined;
+      parts.push(value);
+    } else if (t.isBinaryExpression(part, { operator: '+' }))
+      expressions.push(part.right, part.left);
+    else return undefined;
+  }
+  return parts.join('');
+};
+
+const typeSpace = (path: NodePath): boolean => {
+  let current = path;
+  while (current.parentPath) {
     const parent = current.parentPath;
-    if (!parent) {
-      break;
-    }
-    // 1. Value crossings via `typeof`
-    if (parent.isTSTypeQuery()) {
+    if (parent.isTSTypeQuery()) return false;
+    if (
+      'computed' in parent.node &&
+      parent.node.computed &&
+      (current.key === 'key' || current.key === 'property')
+    )
       return false;
-    }
-    // 2. Computed keys (e.g., interface I { [Abc]: string })
-    if ('computed' in parent.node && parent.node.computed) {
-      if (current.key === 'key' || current.key === 'property') {
-        return false;
-      }
-    }
-    // 3-A. Definitive Type Contexts
-    if (
-      parent.isTSType() ||
-      parent.isTSTypeParameterDeclaration() ||
-      parent.isTSTypeParameterInstantiation() ||
-      parent.isTSClassImplements() ||
-      parent.isTSInterfaceHeritage()
-    ) {
-      return true;
-    }
-    // 3-B. Type Declaration Identifiers (e.g., interface Abc {}, type Abc = {})
-    if (
-      parent.isTSInterfaceDeclaration() ||
-      parent.isTSTypeAliasDeclaration() ||
-      parent.isTSEnumDeclaration() ||
-      parent.isTSModuleDeclaration()
-    ) {
-      if (current.key === 'id') {
-        return true;
-      }
-    }
-    // 4. Continue up structural TS nodes (A.B.C)
-    if (parent.isTSQualifiedName() || parent.isTSEntityName()) {
-      current = current.parentPath;
-      continue;
-    }
-    // 5. If we reach standard JS statements/expressions, it implies Value Space.
-    if (parent.isExpression() || parent.isStatement()) {
-      break;
-    }
-    current = current.parentPath;
+    if (parent.isTSType()) return true;
+    if (parent.isExpression() || parent.isStatement()) return false;
+    current = parent;
   }
   return false;
 };
 
-interface TransformState extends PluginPass {
-  keywords: KeywordSet;
-  keywordUids: {
-    local: Map<string, t.Identifier>;
-    public: Map<string, t.Identifier>;
-    raw: Map<string, t.Identifier>;
+const assertRead = (path: NodePath, file: string): void => {
+  let current = path;
+  while (current.parentPath) {
+    const parent = current.parentPath;
+    if (
+      (parent.isAssignmentExpression() && current.key === 'left') ||
+      parent.isUpdateExpression() ||
+      parent.isUnaryExpression({ operator: 'delete' }) ||
+      ((parent.isForInStatement() || parent.isForOfStatement()) &&
+        current.key === 'left')
+    )
+      fail(path, file, 'KEYWORD_WRITE', 'Keyword bindings are read-only.');
+    if (
+      parent.isObjectPattern() ||
+      parent.isArrayPattern() ||
+      parent.isRestElement() ||
+      (parent.isAssignmentPattern() && current.key === 'left') ||
+      (parent.isObjectProperty() && current.key === 'value')
+    ) {
+      current = parent;
+      continue;
+    }
+    break;
+  }
+};
+
+const analyze = (
+  program: NodePath<t.Program>,
+  file: string,
+  published = false,
+  collectProperties = false,
+) => {
+  const inventory = new KeywordInventory(),
+    bindings = new Map<Binding, Imported>(),
+    occurrences: Occurrence[] = [],
+    imports: NodePath<t.ImportDeclaration>[] = [],
+    retainedTypes = new Set<t.Identifier>(),
+    exports: {
+      path: NodePath<t.ExportNamedDeclaration>;
+      namespace: Namespace;
+      keyword?: string;
+    }[] = [],
+    seen = new Set<t.Node>();
+  const objectKeywords = new Map<t.Node, ObjectKeyword>();
+  const objects: NodePath<t.ObjectExpression>[] = [];
+  let relevant = false;
+  const occurrence = (
+    path: NodePath,
+    imported: Imported,
+    key: string,
+    kind: Occurrence['kind'],
+  ): void => {
+    inventory.add(imported.namespace, key);
+    if (!imported.typeOnly && !seen.has(path.node)) {
+      seen.add(path.node);
+      occurrences.push({ path, imported, key, kind });
+      if (collectProperties && kind === 'value' && imported.namespace !== 'raw')
+        objectKeywords.set(path.node, { namespace: imported.namespace, key });
+    }
   };
+  for (const statement of program.get('body')) {
+    if (statement.isImportDeclaration()) {
+      const route = parseKeywordModule(statement.node.source.value);
+      if (!route) continue;
+      relevant = true;
+      if (
+        !statement.node.specifiers.length ||
+        statement.node.attributes?.length ||
+        statement.node.phase
+      )
+        fail(
+          statement,
+          file,
+          'UNSUPPORTED_SYNTAX',
+          'Keyword imports require bindings and do not accept attributes or phases.',
+        );
+      imports.push(statement);
+      for (const specifier of statement.get('specifiers')) {
+        let key: string | undefined;
+        const typeOnly =
+          statement.node.importKind === 'type' ||
+          (specifier.isImportSpecifier() &&
+            specifier.node.importKind === 'type');
+        if (specifier.isImportDefaultSpecifier())
+          key = route.keyword ?? 'default';
+        else if (specifier.isImportSpecifier()) {
+          const name = specifier.node.imported;
+          key = t.isIdentifier(name) ? name.name : name.value;
+          if (route.keyword !== undefined) {
+            if (key !== 'default')
+              fail(
+                specifier,
+                file,
+                'UNSUPPORTED_SYNTAX',
+                'A deferred route exports only its default value.',
+              );
+            key = route.keyword;
+          }
+        } else if (route.keyword !== undefined)
+          fail(
+            specifier,
+            file,
+            'UNSUPPORTED_SYNTAX',
+            'A deferred route cannot be imported as a namespace.',
+          );
+        if (key !== undefined) inventory.add(route.namespace, key);
+        const binding = statement.scope.getBinding(specifier.node.local.name);
+        if (!binding)
+          fail(
+            specifier,
+            file,
+            'UNSUPPORTED_SYNTAX',
+            'Cannot resolve keyword binding.',
+          );
+        if (binding.constantViolations.length)
+          fail(
+            specifier,
+            file,
+            'KEYWORD_WRITE',
+            'Keyword bindings are read-only.',
+          );
+        bindings.set(binding, {
+          declaration: statement.node,
+          namespace: route.namespace,
+          ...(key !== undefined ? { keyword: key } : {}),
+          typeOnly,
+        });
+      }
+    } else if (statement.isExportNamedDeclaration() && statement.node.source) {
+      const route = parseKeywordModule(statement.node.source.value);
+      if (!route) continue;
+      relevant = true;
+      if (
+        !statement.node.specifiers.length ||
+        statement.node.attributes?.length
+      )
+        fail(
+          statement,
+          file,
+          'UNSUPPORTED_SYNTAX',
+          'Export explicit keyword bindings without attributes.',
+        );
+      for (const specifier of statement.node.specifiers) {
+        if (!t.isExportSpecifier(specifier))
+          fail(
+            statement,
+            file,
+            'UNSUPPORTED_SYNTAX',
+            'Namespace exports are not supported.',
+          );
+        const local = specifier.local as t.Identifier | t.StringLiteral,
+          key = t.isIdentifier(local) ? local.name : local.value;
+        if (route.keyword !== undefined && key !== 'default')
+          fail(
+            statement,
+            file,
+            'UNSUPPORTED_SYNTAX',
+            'A deferred route exports only its default value.',
+          );
+        inventory.add(route.namespace, route.keyword ?? key);
+      }
+      exports.push({
+        path: statement,
+        namespace: route.namespace,
+        ...(route.keyword !== undefined ? { keyword: route.keyword } : {}),
+      });
+    } else if (
+      statement.isExportAllDeclaration() &&
+      isKeywordModule(statement.node.source.value)
+    )
+      fail(
+        statement,
+        file,
+        'UNSUPPORTED_SYNTAX',
+        'Export an explicit set of keyword bindings.',
+      );
+  }
+  const readReference = (
+    reference: NodePath,
+    binding: Binding,
+    imported: Imported,
+  ): void => {
+    const parent = reference.parentPath;
+    if (!parent) return;
+    if (
+      reference.key === 'id' &&
+      (parent.isTSInterfaceDeclaration() || parent.isTSTypeAliasDeclaration())
+    )
+      return;
+    if (
+      parent.isTSTypeQuery() ||
+      (parent.isTSQualifiedName() && parent.parentPath.isTSTypeQuery())
+    )
+      return;
+    if (typeSpace(reference)) {
+      retainedTypes.add(binding.identifier);
+      return;
+    }
+    if (
+      imported.typeOnly &&
+      !reference.findParent(
+        (p) =>
+          p.isTSInterfaceDeclaration() ||
+          p.isTSTypeAliasDeclaration() ||
+          p.isTSTypeAnnotation() ||
+          ('declare' in p.node && p.node.declare === true),
+      )
+    )
+      fail(
+        reference,
+        file,
+        'UNSUPPORTED_SYNTAX',
+        'A type-only keyword import cannot be used at runtime.',
+      );
+    assertRead(reference, file);
+    if (imported.keyword !== undefined)
+      occurrence(
+        reference,
+        imported,
+        imported.keyword,
+        reference.isJSXIdentifier() ? 'jsx' : 'value',
+      );
+    else if (
+      parent.isMemberExpression() &&
+      parent.node.object === reference.node
+    ) {
+      assertRead(parent, file);
+      const property = parent.node.property;
+      const key = parent.node.computed
+        ? staticString(property)
+        : t.isIdentifier(property)
+          ? property.name
+          : undefined;
+      if (key === undefined)
+        fail(
+          parent,
+          file,
+          'UNSUPPORTED_SYNTAX',
+          'Use a literal key, static template, or literal-only concatenation.',
+        );
+      occurrence(parent, imported, key, 'value');
+    } else if (
+      parent.isJSXMemberExpression() &&
+      parent.node.object === reference.node
+    )
+      occurrence(parent, imported, parent.node.property.name, 'jsx');
+    else
+      fail(
+        reference,
+        file,
+        'UNSUPPORTED_SYNTAX',
+        'Keyword namespaces cannot escape static accesses.',
+      );
+  };
+
+  for (const [binding, imported] of bindings)
+    for (const reference of binding.referencePaths)
+      readReference(reference, binding, imported);
+
+  const readComputedTypeKey = (
+    path: NodePath<t.TSPropertySignature | t.TSMethodSignature>,
+  ): void => {
+    if (!path.node.computed) return;
+    const read = (reference: NodePath<t.Identifier | t.JSXIdentifier>) => {
+      const binding = reference.scope.getBinding(reference.node.name);
+      const imported = binding && bindings.get(binding);
+      if (binding && imported) readReference(reference, binding, imported);
+    };
+    // Babel's scope collector skips TSTypeAnnotation subtrees.
+    const key = path.get('key');
+    if (key.isReferencedIdentifier()) read(key);
+    else key.traverse({ ReferencedIdentifier: read });
+  };
+
+  const validateLiteral = (
+    path: NodePath,
+    value: string | null | undefined,
+  ): void => {
+    if (value?.includes(producerMarker)) {
+      fail(
+        path,
+        file,
+        'UNSAFE_DECLARATION',
+        'A producer placeholder was flattened into a published literal. Use an explicit type annotation that preserves the keyword reference.',
+      );
+    }
+  };
+  program.traverse({
+    ...(objectKeywords.size && {
+      ObjectExpression(path: NodePath<t.ObjectExpression>) {
+        objects.push(path);
+      },
+    }),
+    TSPropertySignature: readComputedTypeKey,
+    TSMethodSignature: readComputedTypeKey,
+    ...(published && {
+      StringLiteral(path: NodePath<t.StringLiteral>) {
+        validateLiteral(path, path.node.value);
+      },
+      TemplateElement(path: NodePath<t.TemplateElement>) {
+        validateLiteral(path, path.node.value.cooked);
+      },
+    }),
+    TSExternalModuleReference(path) {
+      if (isKeywordModule(path.node.expression.value))
+        fail(
+          path,
+          file,
+          'UNSUPPORTED_SYNTAX',
+          'TypeScript import-equals keyword bindings are not supported. Use an ESM import.',
+        );
+    },
+    TSImportType(path) {
+      const route = parseKeywordModule(path.node.source.value);
+      if (!route) return;
+      relevant = true;
+      const query = path.parentPath;
+      if (
+        query.isTSTypeQuery() &&
+        !path.node.qualifier &&
+        !path.node.options &&
+        !path.node.typeArguments
+      ) {
+        if (route.keyword !== undefined)
+          inventory.add(route.namespace, route.keyword);
+        return;
+      }
+      if (
+        !query.isTSTypeQuery() ||
+        !t.isIdentifier(path.node.qualifier) ||
+        path.node.options ||
+        path.node.typeArguments
+      )
+        fail(
+          path,
+          file,
+          'UNSUPPORTED_SYNTAX',
+          'Use typeof import(module).keyword for an inline keyword type query.',
+        );
+      const name = path.node.qualifier.name;
+      if (route.keyword !== undefined && name !== 'default')
+        fail(
+          path,
+          file,
+          'UNSUPPORTED_SYNTAX',
+          'A deferred route exports only its default value.',
+        );
+      inventory.add(route.namespace, route.keyword ?? name);
+    },
+    TSTypeQuery(path) {
+      const expr = path.node.exprName,
+        name = t.isIdentifier(expr)
+          ? expr.name
+          : t.isTSQualifiedName(expr) && t.isIdentifier(expr.left)
+            ? expr.left.name
+            : undefined;
+      if (name === undefined) return;
+      const binding = path.scope.getBinding(name),
+        imported = binding && bindings.get(binding);
+      if (!binding || !imported) return;
+      if (imported.keyword !== undefined) {
+        if (!t.isIdentifier(expr))
+          fail(
+            path,
+            file,
+            'UNSUPPORTED_SYNTAX',
+            'Use a direct keyword type query.',
+          );
+        occurrence(path, imported, imported.keyword, 'query');
+      } else if (t.isTSQualifiedName(expr))
+        occurrence(path, imported, expr.right.name, 'query');
+      else {
+        const parent = path.parentPath,
+          key =
+            parent.isTSIndexedAccessType() &&
+            parent.node.objectType === path.node &&
+            t.isTSLiteralType(parent.node.indexType)
+              ? staticString(parent.node.indexType.literal)
+              : undefined;
+        if (key === undefined) retainedTypes.add(binding.identifier);
+        else occurrence(parent, imported, key, 'query');
+      }
+    },
+    ImportExpression(path) {
+      const source = staticString(path.node.source);
+      if (source !== undefined && isKeywordModule(source))
+        fail(
+          path,
+          file,
+          'UNSUPPORTED_SYNTAX',
+          'Dynamic keyword imports are not supported.',
+        );
+    },
+    CallExpression(path) {
+      if (
+        !t.isIdentifier(path.node.callee, { name: 'require' }) ||
+        path.scope.getBinding('require')
+      )
+        return;
+      const argument = path.node.arguments[0];
+      const source =
+        argument && t.isNode(argument) ? staticString(argument) : undefined;
+      if (source !== undefined && isKeywordModule(source))
+        fail(
+          path,
+          file,
+          'UNSUPPORTED_SYNTAX',
+          'CommonJS keyword imports are not supported.',
+        );
+    },
+  });
+  return {
+    keywords: inventory.keywords,
+    relevant,
+    imports,
+    exports,
+    occurrences,
+    retainedTypes,
+    objectChecks: collectObjectPropertyChecks(
+      objects,
+      objectKeywords,
+      staticString,
+      file,
+    ),
+  };
+};
+
+const atSource = <T extends t.Node>(replacement: T, original: t.Node): T => {
+  if (original.loc) replacement.loc = original.loc;
+  return replacement;
+};
+
+const preserveDevelopmentBindings = ({
+  imports,
+  exports,
+  occurrences,
+}: ReturnType<typeof analyze>): void => {
+  const runtimeKeys = new Map<t.ImportDeclaration, Set<string>>();
+  for (const { node } of imports) {
+    if (node.importKind === 'type') continue;
+    const keys = new Set<string>();
+    let hasValue = false;
+    for (const specifier of node.specifiers) {
+      if (t.isImportSpecifier(specifier)) {
+        if (specifier.importKind === 'type') continue;
+        const name = specifier.imported;
+        keys.add(t.isIdentifier(name) ? name.name : name.value);
+      } else if (t.isImportDefaultSpecifier(specifier)) keys.add('default');
+      hasValue = true;
+    }
+    if (hasValue) runtimeKeys.set(node, keys);
+  }
+  for (const { imported, key, kind } of occurrences) {
+    if (kind !== 'query') runtimeKeys.get(imported.declaration)?.add(key);
+  }
+  for (const { node } of imports) {
+    const keys = runtimeKeys.get(node);
+    if (!keys) continue;
+    const route = parseKeywordModule(node.source.value);
+    if (route && route.keyword === undefined) {
+      node.source = atSource(
+        t.stringLiteral(developmentRoute(route.namespace, keys)),
+        node.source,
+      );
+    }
+  }
+  for (const { path, namespace, keyword } of exports) {
+    const { node } = path;
+    if (keyword !== undefined || node.exportKind === 'type' || !node.source)
+      continue;
+    const keys = node.specifiers.flatMap((specifier) => {
+      if (!t.isExportSpecifier(specifier) || specifier.exportKind === 'type')
+        return [];
+      const local = specifier.local as t.Identifier | t.StringLiteral;
+      return [t.isIdentifier(local) ? local.name : local.value];
+    });
+    if (keys.length) {
+      node.source = atSource(
+        t.stringLiteral(developmentRoute(namespace, keys)),
+        node.source,
+      );
+    }
+  }
+};
+
+const lowerKeywordBindings = (
+  program: NodePath<t.Program>,
+  current: ReturnType<typeof analyze>,
+  routeFor = keywordRoute,
+  groupRouteFor?: typeof keywordGroupRoute,
+): void => {
+  const declarations: t.ImportDeclaration[] = [];
+  const identifiers = {
+    local: new Map<string, t.Identifier>(),
+    public: new Map<string, t.Identifier>(),
+    raw: new Map<string, t.Identifier>(),
+  };
+  const groupFor = (
+    ns: Namespace,
+    names: Iterable<string>,
+    useTable = false,
+  ) => {
+    if (!groupRouteFor) return undefined;
+    const keys = [...new Set(names)].sort();
+    if (keys.length < 2) return undefined;
+    return {
+      route: groupRouteFor(ns, keys, useTable),
+      indices: new Map(keys.map((key, index) => [key, index])),
+      tableBinding: useTable
+        ? program.scope.generateUidIdentifier('v')
+        : undefined,
+      imports: [] as t.ImportSpecifier[],
+    };
+  };
+  const runtimeKeys = emptyKeywords();
+  const identifierKeys = emptyKeywords();
+  const repeatedKeys = emptyKeywords();
+  if (groupRouteFor)
+    for (const {
+      imported: { namespace },
+      key,
+      kind,
+    } of current.occurrences) {
+      if (kind !== 'value') identifierKeys[namespace].add(key);
+      if (kind !== 'query') {
+        if (runtimeKeys[namespace].has(key)) repeatedKeys[namespace].add(key);
+        runtimeKeys[namespace].add(key);
+      }
+    }
+  // Value expressions can share a table. JSX names and type queries need bindings.
+  const groupBindings = (ns: Namespace) => {
+    const names: string[] = [];
+    const values: string[] = [];
+    for (const key of runtimeKeys[ns])
+      (identifierKeys[ns].has(key) ? names : values).push(key);
+    // Small reused groups benefit from short named bindings after minification.
+    // Dense groups share a table to keep their emitted binding count small.
+    const useTable =
+      values.length > tokenInitialAlphabet.length ||
+      values.every((key) => !repeatedKeys[ns].has(key));
+    if (!useTable) names.push(...values);
+    return {
+      named: groupFor(ns, names),
+      table: useTable ? groupFor(ns, values, true) : undefined,
+    };
+  };
+  const groups = {
+    local: groupBindings('local'),
+    public: groupBindings('public'),
+    raw: groupBindings('raw'),
+  };
+  const identifier = (ns: Namespace, key: string): t.Identifier => {
+    const byKeyword = identifiers[ns];
+    let value = byKeyword.get(key);
+    if (!value) {
+      value = program.scope.generateUidIdentifier('v');
+      byKeyword.set(key, value);
+      const group = groups[ns].named;
+      const index = group?.indices.get(key);
+      if (group && index !== undefined)
+        group.imports.push(
+          t.importSpecifier(value, t.identifier(groupExportName(index))),
+        );
+      else
+        declarations.push(
+          t.importDeclaration(
+            [t.importDefaultSpecifier(value)],
+            t.stringLiteral(routeFor(ns, key)),
+          ),
+        );
+    }
+    return t.cloneNode(value);
+  };
+  for (const occurrence of current.occurrences) {
+    const group = groups[occurrence.imported.namespace].table;
+    const index = group?.indices.get(occurrence.key);
+    if (group?.tableBinding && index !== undefined) {
+      occurrence.path.replaceWith(
+        atSource(
+          t.memberExpression(
+            t.cloneNode(group.tableBinding),
+            t.numericLiteral(index),
+            true,
+          ),
+          occurrence.path.node,
+        ),
+      );
+      continue;
+    }
+    const value = identifier(occurrence.imported.namespace, occurrence.key);
+    const replacement =
+      occurrence.kind === 'jsx'
+        ? t.jsxIdentifier(value.name)
+        : occurrence.kind === 'query'
+          ? t.tsTypeQuery(value)
+          : value;
+    occurrence.path.replaceWith(atSource(replacement, occurrence.path.node));
+  }
+  for (const group of current.exports) {
+    if (group.path.node.exportKind === 'type') continue;
+    const replacements: t.ExportNamedDeclaration[] = [];
+    const getKey = (specifier: t.ExportSpecifier): string => {
+      const local = specifier.local as t.Identifier | t.StringLiteral;
+      return (
+        group.keyword ?? (t.isIdentifier(local) ? local.name : local.value)
+      );
+    };
+    const batch = groupFor(
+      group.namespace,
+      group.path.node.specifiers
+        .filter(
+          (specifier): specifier is t.ExportSpecifier =>
+            t.isExportSpecifier(specifier) && specifier.exportKind !== 'type',
+        )
+        .map(getKey),
+    );
+    const grouped: t.ExportSpecifier[] = [];
+    for (const specifier of group.path.node.specifiers) {
+      if (!t.isExportSpecifier(specifier)) continue;
+      if (specifier.exportKind === 'type')
+        replacements.push(
+          t.exportNamedDeclaration(
+            null,
+            [t.cloneNode(specifier)],
+            t.cloneNode(group.path.node.source!),
+          ),
+        );
+      else {
+        const key = getKey(specifier);
+        const index = batch?.indices.get(key);
+        if (index !== undefined)
+          grouped.push(
+            t.exportSpecifier(
+              t.identifier(groupExportName(index)),
+              t.cloneNode(specifier.exported),
+            ),
+          );
+        else
+          replacements.push(
+            t.exportNamedDeclaration(
+              null,
+              [
+                t.exportSpecifier(
+                  t.identifier('default'),
+                  t.cloneNode(specifier.exported),
+                ),
+              ],
+              t.stringLiteral(routeFor(group.namespace, key)),
+            ),
+          );
+      }
+    }
+    if (batch)
+      replacements.push(
+        t.exportNamedDeclaration(null, grouped, t.stringLiteral(batch.route)),
+      );
+    group.path.replaceWithMultiple(replacements);
+  }
+  for (const declaration of current.imports) {
+    if (declaration.node.importKind === 'type') continue;
+    const retained = declaration.node.specifiers.filter(
+      (s) =>
+        (t.isImportSpecifier(s) && s.importKind === 'type') ||
+        current.retainedTypes.has(s.local),
+    );
+    if (retained.length) {
+      declaration.node.specifiers = retained;
+      declaration.node.importKind = 'type';
+      for (const specifier of retained)
+        if (t.isImportSpecifier(specifier)) specifier.importKind = 'value';
+    } else declaration.remove();
+  }
+  for (const group of Object.values(groups)) {
+    if (group.table?.tableBinding)
+      declarations.push(
+        t.importDeclaration(
+          [t.importDefaultSpecifier(group.table.tableBinding)],
+          t.stringLiteral(group.table.route),
+        ),
+      );
+    if (group.named?.imports.length)
+      declarations.push(
+        t.importDeclaration(
+          group.named.imports,
+          t.stringLiteral(group.named.route),
+        ),
+      );
+  }
+  program.unshiftContainer('body', declarations);
+};
+
+interface AnalysisContext {
+  readonly published?: boolean;
+  readonly preserveBindings?: boolean;
+  readonly bindingRoute?: typeof keywordRoute;
+  readonly groupRoute?: typeof keywordGroupRoute;
+  readonly checkObjects?: boolean;
 }
 
-interface TransformMetadata {
-  keywords?: { local: string[]; public: string[]; raw: string[] };
-}
-
-const transformPlugin = (mode: 'extract' | 'transform'): PluginItem => {
-  const plugin: PluginObject<TransformState> = {
-    name: `${PLUGIN_NAME}:${mode}`,
-
+const compile = (
+  code: string,
+  id: string,
+  transform: boolean,
+  context: AnalysisContext = {},
+): BindingTransformResult | null => {
+  if (typeof code !== 'string' || typeof id !== 'string' || !id.length)
+    throw new KeywordError(
+      'INVALID_OPTIONS',
+      'Expected source text and a source filename.',
+    );
+  let analysis: ReturnType<typeof analyze> | undefined;
+  const plugin: PluginObject = {
     visitor: {
-      Program: {
-        enter(_, state) {
-          state.keywords = {
-            local: new Set(),
-            public: new Set(),
-            raw: new Set(),
-          };
-          state.keywordUids = {
-            local: new Map(),
-            public: new Map(),
-            raw: new Map(),
-          };
-        },
-
-        exit(path, state) {
-          const metadata = state.file.metadata as TransformMetadata;
-          metadata.keywords = {
-            local: Array.from(state.keywords.local),
-            public: Array.from(state.keywords.public),
-            raw: Array.from(state.keywords.raw),
-          };
-
-          if (mode === 'transform') {
-            const newImports = [];
-            for (const [keyword, safeId] of state.keywordUids.local.entries()) {
-              const encoded = encodeIdentifier(keyword);
-              newImports.push(
-                t.importDeclaration(
-                  [t.importDefaultSpecifier(safeId)],
-                  t.stringLiteral(
-                    `${VIRTUAL_INTERNAL_MODULE_ID}/${KEYWORD_ROUTE}/${encoded}`,
-                  ),
-                ),
-              );
-            }
-            for (const [
-              keyword,
-              safeId,
-            ] of state.keywordUids.public.entries()) {
-              const encoded = encodeIdentifier(keyword);
-              newImports.push(
-                t.importDeclaration(
-                  [t.importDefaultSpecifier(safeId)],
-                  t.stringLiteral(
-                    `${VIRTUAL_INTERNAL_PUBLIC_MODULE_ID}/${KEYWORD_ROUTE}/${encoded}`,
-                  ),
-                ),
-              );
-            }
-            for (const [keyword, safeId] of state.keywordUids.raw.entries()) {
-              const encoded = encodeIdentifier(keyword);
-              newImports.push(
-                t.importDeclaration(
-                  [t.importDefaultSpecifier(safeId)],
-                  t.stringLiteral(
-                    `${VIRTUAL_INTERNAL_RAW_MODULE_ID}/${KEYWORD_ROUTE}/${encoded}`,
-                  ),
-                ),
-              );
-            }
-            if (newImports.length > 0) {
-              path.unshiftContainer('body', newImports);
-            }
-          }
-        },
-      },
-
-      ImportDeclaration(path, state) {
-        const sourceValue = path.node.source.value;
-        if (
-          sourceValue !== VIRTUAL_MODULE_ID &&
-          sourceValue !== VIRTUAL_PUBLIC_MODULE_ID &&
-          sourceValue !== VIRTUAL_RAW_MODULE_ID
-        ) {
+      Program(program) {
+        const current = analyze(
+          program,
+          id,
+          context.published,
+          context.checkObjects,
+        );
+        analysis = current;
+        if (!transform || !current.relevant) return;
+        if (context.preserveBindings) {
+          preserveDevelopmentBindings(current);
           return;
         }
-        const isPublic = sourceValue === VIRTUAL_PUBLIC_MODULE_ID;
-        const isRaw = sourceValue === VIRTUAL_RAW_MODULE_ID;
-        const targetSet = isRaw
-          ? state.keywords.raw
-          : isPublic
-            ? state.keywords.public
-            : state.keywords.local;
-        const targetMap = isRaw
-          ? state.keywordUids.raw
-          : isPublic
-            ? state.keywordUids.public
-            : state.keywordUids.local;
-
-        const programScope = path.scope.getProgramParent();
-        const processKeyword = (keyword: string): t.Identifier | null => {
-          targetSet.add(keyword);
-          if (mode === 'extract') {
-            return null;
-          }
-          if (targetMap.has(keyword)) {
-            return targetMap.get(keyword)!;
-          }
-          const encoded = encodeIdentifier(keyword);
-          const safeName = toSafeVarName(encoded);
-          const uid = programScope.generateUidIdentifier(safeName);
-          targetMap.set(keyword, uid);
-          return uid;
-        };
-
-        for (const specifierPath of path.get('specifiers')) {
-          const localName = specifierPath.node.local.name;
-          const binding = path.scope.getBinding(localName);
-          if (!binding) {
-            continue;
-          }
-
-          // Case A: Default & Named Imports
-          if (
-            specifierPath.isImportDefaultSpecifier() ||
-            specifierPath.isImportSpecifier()
-          ) {
-            let keyword: string;
-            if (specifierPath.isImportDefaultSpecifier()) {
-              keyword = 'default';
-            } else {
-              const imported = specifierPath.node.imported;
-              keyword = t.isIdentifier(imported)
-                ? imported.name
-                : imported.value;
-            }
-            const uidNode = processKeyword(keyword);
-            if (!uidNode) {
-              continue;
-            }
-
-            // 1) Fast Path: Values & JSX
-            for (const refPath of binding.referencePaths) {
-              if (isPureTypeSpace(refPath)) {
-                continue;
-              }
-              if (refPath.isJSXIdentifier()) {
-                refPath.replaceWith(t.jsxIdentifier(uidNode.name));
-              } else {
-                refPath.replaceWith(t.cloneNode(uidNode));
-              }
-            }
-
-            // 2) Slow Path: TS Types
-            // NOTE: Can be skipped due to type erasure, but for consistency
-            path.parentPath.traverse({
-              // e.g., type T = typeof abc;
-              TSTypeQuery(tsPath) {
-                if (
-                  t.isIdentifier(tsPath.node.exprName) &&
-                  tsPath.node.exprName.name === localName &&
-                  tsPath.scope.getBinding(localName) === binding
-                ) {
-                  tsPath.get('exprName').replaceWith(t.cloneNode(uidNode));
-                }
-              },
-            });
-          }
-
-          // Case B: Namespace Imports
-          else if (specifierPath.isImportNamespaceSpecifier()) {
-            // 1) Fast Path: JS Values & JSX accesses
-            for (const refPath of binding.referencePaths) {
-              if (isPureTypeSpace(refPath)) {
-                continue;
-              }
-              const parentPath = refPath.parentPath;
-              if (!parentPath) {
-                continue;
-              }
-              if (
-                parentPath.isMemberExpression() &&
-                parentPath.node.object === refPath.node
-              ) {
-                const propNode = parentPath.node.property;
-                let keyword: string | undefined;
-                if (!parentPath.node.computed && t.isIdentifier(propNode)) {
-                  keyword = propNode.name;
-                } else if (parentPath.node.computed) {
-                  const propPath = parentPath.get('property');
-                  const evalResult = Array.isArray(propPath)
-                    ? { confident: false, value: null }
-                    : propPath.evaluate();
-                  if (
-                    evalResult.confident &&
-                    typeof evalResult.value === 'string'
-                  ) {
-                    keyword = evalResult.value;
-                  }
-                }
-                if (keyword) {
-                  const uidNode = processKeyword(keyword);
-                  if (uidNode) {
-                    parentPath.replaceWith(t.cloneNode(uidNode));
-                  }
-                }
-              } else if (
-                parentPath.isJSXMemberExpression() &&
-                parentPath.node.object === refPath.node
-              ) {
-                const keyword = parentPath.node.property.name;
-                const uidNode = processKeyword(keyword);
-                if (uidNode) {
-                  parentPath.replaceWith(t.jsxIdentifier(uidNode.name));
-                }
-              }
-            }
-
-            // 2) Slow Path: TS Namespace Types
-            path.parentPath.traverse({
-              // e.g., type T = typeof A.abc;
-              TSTypeQuery(tsPath) {
-                const expr = tsPath.node.exprName;
-                if (
-                  t.isTSQualifiedName(expr) &&
-                  t.isIdentifier(expr.left) &&
-                  expr.left.name === localName &&
-                  tsPath.scope.getBinding(localName) === binding
-                ) {
-                  const keyword = expr.right.name;
-                  const uidNode = processKeyword(keyword);
-                  if (uidNode) {
-                    tsPath.get('exprName').replaceWith(t.cloneNode(uidNode));
-                  }
-                }
-              },
-
-              // e.g., type T = ((typeof A))['prop'];
-              TSIndexedAccessType(tsPath) {
-                const objPath = tsPath.get('objectType');
-                if (
-                  objPath.isTSTypeQuery() &&
-                  t.isIdentifier(objPath.node.exprName) &&
-                  objPath.node.exprName.name === localName &&
-                  tsPath.scope.getBinding(localName) === binding
-                ) {
-                  const indexNode = tsPath.node.indexType;
-                  let keyword: string | undefined;
-                  if (t.isTSLiteralType(indexNode)) {
-                    if (t.isStringLiteral(indexNode.literal)) {
-                      keyword = indexNode.literal.value;
-                    } else if (
-                      t.isTemplateLiteral(indexNode.literal) &&
-                      indexNode.literal.quasis.length === 1 &&
-                      indexNode.literal.quasis[0]?.value?.cooked
-                    ) {
-                      keyword = indexNode.literal.quasis[0].value.cooked;
-                    }
-                  }
-                  if (keyword) {
-                    const uidNode = processKeyword(keyword);
-                    if (uidNode) {
-                      tsPath.replaceWith(t.tsTypeQuery(t.cloneNode(uidNode)));
-                    }
-                  }
-                }
-              },
-            });
-          }
-        }
-
-        if (mode === 'transform') {
-          path.remove();
-        }
-      },
-
-      ExportNamedDeclaration(path, state) {
-        const sourceValue = path.node.source?.value;
-        if (
-          sourceValue !== VIRTUAL_MODULE_ID &&
-          sourceValue !== VIRTUAL_PUBLIC_MODULE_ID &&
-          sourceValue !== VIRTUAL_RAW_MODULE_ID
-        ) {
-          return;
-        }
-        const isPublic = sourceValue === VIRTUAL_PUBLIC_MODULE_ID;
-        const isRaw = sourceValue === VIRTUAL_RAW_MODULE_ID;
-        const targetSet = isRaw
-          ? state.keywords.raw
-          : isPublic
-            ? state.keywords.public
-            : state.keywords.local;
-
-        if (mode === 'extract') {
-          for (const specifierPath of path.get('specifiers')) {
-            if (specifierPath.isExportSpecifier()) {
-              const local = specifierPath.node.local as
-                | t.Identifier
-                | t.StringLiteral; // local can be a StringLiteral in ES2022
-              const keyword = t.isIdentifier(local) ? local.name : local.value;
-              targetSet.add(keyword);
-            }
-          }
-          return;
-        }
-
-        const newExports = path
-          .get('specifiers')
-          .map((specifierPath) => {
-            if (specifierPath.isExportSpecifier()) {
-              const local = specifierPath.node.local as
-                | t.Identifier
-                | t.StringLiteral; // local can be a StringLiteral in ES2022
-              const keyword = t.isIdentifier(local) ? local.name : local.value;
-              targetSet.add(keyword);
-              const encoded = encodeIdentifier(keyword);
-              const targetModuleId = isRaw
-                ? VIRTUAL_INTERNAL_RAW_MODULE_ID
-                : isPublic
-                  ? VIRTUAL_INTERNAL_PUBLIC_MODULE_ID
-                  : VIRTUAL_INTERNAL_MODULE_ID;
-              return t.exportNamedDeclaration(
-                null,
-                [
-                  t.exportSpecifier(
-                    t.identifier('default'),
-                    specifierPath.node.exported,
-                  ),
-                ],
-                t.stringLiteral(
-                  `${targetModuleId}/${KEYWORD_ROUTE}/${encoded}`,
-                ),
-              );
-            }
-            return null;
-          })
-          .filter((node): node is t.ExportNamedDeclaration => node !== null);
-
-        if (newExports.length > 0) {
-          path.replaceWithMultiple(newExports);
-        } else {
-          path.remove();
-        }
+        lowerKeywordBindings(
+          program,
+          current,
+          context.bindingRoute,
+          context.groupRoute,
+        );
       },
     },
   };
-
-  return () => plugin as PluginObject;
+  const typescript = /\.[cm]?tsx?$/.test(id);
+  try {
+    const result = transformSync(code, {
+      filename: id,
+      babelrc: false,
+      configFile: false,
+      sourceMaps: transform,
+      ast: false,
+      code: transform,
+      plugins: [() => plugin],
+      parserOpts: {
+        sourceType: /\.cjs$/.test(id) ? 'commonjs' : 'unambiguous',
+        plugins: [
+          typescript ? 'decorators-legacy' : 'decorators',
+          'decoratorAutoAccessors',
+          ...(typescript ? ['typescript' as const] : []),
+          ...(/\.[jt]sx$/.test(id) ? ['jsx' as const] : []),
+        ],
+        errorRecovery: false,
+      },
+    });
+    return result && analysis?.relevant
+      ? {
+          code: result.code ?? '',
+          map: result.map ? JSON.stringify(result.map) : null,
+          keywords: analysis.keywords,
+          objectChecks: analysis.objectChecks,
+        }
+      : null;
+  } catch (cause) {
+    throw sourceError(cause, id);
+  }
 };
+// Escapes can spell the tilde without leaving a literal "~keywords".
+export const keywordCandidate =
+  /~(?:k|['"\x60\\])|\\(?:x7[eE]|u007[eE]|u\{0*7[eE]\}|176)/;
 
-const isJsx = (id: string): boolean => /\.m?[jt]sx$/.test(id);
-
+export const transformWithBindings = (
+  code: string,
+  id: string,
+  bindingRoute?: typeof keywordRoute,
+  groupRoute: typeof keywordGroupRoute = keywordGroupRoute,
+): BindingTransformResult | null =>
+  keywordCandidate.test(code)
+    ? compile(code, id, true, {
+        checkObjects: true,
+        groupRoute,
+        ...(bindingRoute && { bindingRoute }),
+      })
+    : null;
 export const transformCode = (
   code: string,
   id: string,
-): {
-  code: string;
-  map: NonNullable<FileResult['map']> | null;
-  keywords: KeywordSet;
-} | null => {
-  if (
-    !code.includes(VIRTUAL_MODULE_ID) &&
-    !code.includes(VIRTUAL_PUBLIC_MODULE_ID) &&
-    !code.includes(VIRTUAL_RAW_MODULE_ID)
-  ) {
-    return null;
-  }
-  const result = transformSync(code, {
-    babelrc: false,
-    configFile: false,
-    filename: id,
-    sourceMaps: true,
-    ast: false,
-    plugins: [transformPlugin('transform')],
-    parserOpts: {
-      plugins: ['typescript', ...(isJsx(id) ? (['jsx'] as const) : [])],
-    },
-  });
-  if (!result) {
-    return null;
-  }
-  const metadata = result.metadata as TransformMetadata | undefined;
-  const keywords: KeywordSet = {
-    local: new Set(metadata?.keywords?.local ?? []),
-    public: new Set(metadata?.keywords?.public ?? []),
-    raw: new Set(metadata?.keywords?.raw ?? []),
-  };
-  return {
-    code: result.code ?? '',
-    map: result.map ?? null,
-    keywords,
-  };
+): TransformResult | null => {
+  if (!keywordCandidate.test(code)) return null;
+  const result = compile(code, id, true);
+  return (
+    result && { code: result.code, map: result.map, keywords: result.keywords }
+  );
 };
-
-export const extractKeywords = (
+export const transformDevelopmentCode = (
   code: string,
   id: string,
-): KeywordSet | null => {
-  if (
-    !code.includes(VIRTUAL_MODULE_ID) &&
-    !code.includes(VIRTUAL_PUBLIC_MODULE_ID) &&
-    !code.includes(VIRTUAL_RAW_MODULE_ID)
-  ) {
-    return null;
-  }
-  let result: FileResult | null;
-  try {
-    result = transformSync(code, {
-      babelrc: false,
-      configFile: false,
-      sourceMaps: false,
-      ast: false,
-      code: false,
-      plugins: [transformPlugin('extract')],
-      parserOpts: {
-        plugins: ['typescript', ...(isJsx(id) ? (['jsx'] as const) : [])],
-        errorRecovery: true,
-      },
-    });
-  } catch {
-    return null;
-  }
-  if (!result) {
-    return null;
-  }
-  const metadata = result.metadata as TransformMetadata | undefined;
-  return {
-    local: new Set(metadata?.keywords?.local ?? []),
-    public: new Set(metadata?.keywords?.public ?? []),
-    raw: new Set(metadata?.keywords?.raw ?? []),
-  };
-};
+): BindingTransformResult | null =>
+  keywordCandidate.test(code)
+    ? compile(code, id, true, { preserveBindings: true, checkObjects: true })
+    : null;
+export const extractKeywords = (code: string, id: string): KeywordSet | null =>
+  compile(code, id, false)?.keywords ?? null;
 
-export const preprocessForExtract = async (
+export const extractSourceKeywords = async (
   code: string,
   id: string,
-): Promise<string | null> => {
-  let finalCode = code;
-  if (
-    !code.includes(VIRTUAL_MODULE_ID) &&
-    !code.includes(VIRTUAL_PUBLIC_MODULE_ID) &&
-    !code.includes(VIRTUAL_RAW_MODULE_ID)
-  ) {
-    return null;
-  }
-  if (/\.svelte$/.test(id)) {
-    try {
-      const compiler = await import('svelte/compiler');
-      const result = compiler.compile(finalCode, { filename: id });
-      finalCode = result.js.code;
-    } catch {
-      return null;
-    }
-  }
-  return finalCode;
+  published = false,
+): Promise<KeywordSet> => {
+  if (!published && !keywordCandidate.test(code)) return emptyKeywords();
+  return compile(code, id, false, { published })?.keywords ?? emptyKeywords();
 };

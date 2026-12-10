@@ -1,0 +1,8 @@
+module(name = "unplugin_keywords")
+
+include("//bazel:deps.MODULE.bazel")
+
+local_path_override(
+    module_name = "aspect_tools_telemetry",
+    path = "bazel/telemetry_disabled",
+)

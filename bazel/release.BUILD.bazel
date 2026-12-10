@@ -1,0 +1,40 @@
+load("@aspect_rules_js//js:defs.bzl", "js_binary", "js_library")
+load("@keywords_npm//:defs.bzl", "npm_link_all_packages")
+
+package(default_visibility = ["//bazel:__pkg__"])
+
+npm_link_all_packages(dev = False)
+
+js_binary(
+    name = "keyword_config",
+    entry_point = "bazel-runtime/config.mjs",
+)
+
+js_binary(
+    name = "keyword_extract",
+    data = [
+        ":node_modules/@babel/core",
+    ],
+    entry_point = "bazel-runtime/extract.mjs",
+)
+
+js_binary(
+    name = "keyword_types",
+    entry_point = "bazel-runtime/types.mjs",
+)
+
+js_library(
+    name = "adapters",
+    srcs = glob(["dist/**"]) + [
+        "LICENSE",
+        "README.md",
+        "bin/cli.js",
+        "package.json",
+    ],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":node_modules/@babel/core",
+        ":node_modules/ignore",
+        ":node_modules/unplugin",
+    ],
+)

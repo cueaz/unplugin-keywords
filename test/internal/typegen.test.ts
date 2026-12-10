@@ -4,10 +4,78 @@
  * SPDX-License-Identifier: MIT
  */
 
-import { describe, expect, it } from 'vitest';
-import { generateTypeDeclaration } from '../../src/internal/typegen.js';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
+import { DeclarationInventory } from '../../src/internal/declaration-inventory.js';
+import * as io from '../../src/internal/io.js';
+import { emptyKeywords, KeywordInventory } from '../../src/internal/model.js';
+import {
+  generateTypeDeclaration,
+  writeDeclarations,
+} from '../../src/internal/typegen.js';
 
 describe('internal/typegen', () => {
+  it('waits for sibling writes after a failure before publishing the next snapshot', async ({
+    onTestFinished,
+  }) => {
+    const firstWrite = Promise.withResolvers<void>();
+    const releaseWrite = Promise.withResolvers<void>();
+    const output = new Map<string, string>();
+    const refusal = new Error('Cannot write the first snapshot');
+    const directory = 'generated';
+    const local = join(directory, 'index.d.ts');
+    const publicTypes = join(directory, 'public.d.ts');
+    const writer = vi
+      .spyOn(io, 'writeText')
+      .mockImplementation(async (file, input) => {
+        const text = typeof input === 'string' ? input : [...input].join('');
+        if (file === local && text.includes('previous')) throw refusal;
+        if (file === publicTypes && text.includes('previous')) {
+          firstWrite.resolve();
+          await releaseWrite.promise;
+        }
+        output.set(file, text);
+      });
+    onTestFinished(() => writer.mockRestore());
+
+    const inventory = new DeclarationInventory(() => directory);
+    const update = (key: string) => {
+      const keywords = emptyKeywords();
+      keywords.local.add(key);
+      keywords.public.add(key);
+      inventory.update('entry.ts', keywords);
+    };
+    update('previous');
+    const failed = inventory.flush().catch((error: unknown) => error);
+    await firstWrite.promise;
+    update('current');
+    const next = inventory.flush();
+    await new Promise((resolve) => setImmediate(resolve));
+    releaseWrite.resolve();
+
+    expect(await failed).toBe(refusal);
+    await next;
+    expect(output.get(local)).toContain('current');
+    expect(output.get(publicTypes)).toContain('current');
+    expect(output.get(publicTypes)).not.toContain('previous');
+  });
+
+  it('streams declarations for more than one hundred thousand distinct keys', async ({
+    onTestFinished,
+  }) => {
+    const directory = await mkdtemp(join(tmpdir(), 'keyword-typegen-'));
+    onTestFinished(() => rm(directory, { recursive: true, force: true }));
+    const inventory = new KeywordInventory();
+    for (let index = 0; index <= 100_000; index++)
+      inventory.add('local', `field_${index}`);
+    await writeDeclarations(directory, inventory.keywords);
+    const declaration = await readFile(join(directory, 'index.d.ts'), 'utf8');
+    expect(inventory.keywords.local.size).toBe(100_001);
+    expect(declaration).toContain('_$field_100000 as "field_100000"');
+  });
+
   describe('generateTypeDeclaration', () => {
     it('generates correct typescript definitions for an empty set', () => {
       const keywords = new Set<string>();
@@ -21,8 +89,12 @@ describe('internal/typegen', () => {
       const keywords = new Set(['abc', 'SET_USER']);
       const output = generateTypeDeclaration(keywords);
 
-      expect(output).toContain('declare const _$SET_USER: "==.SET_USER";');
-      expect(output).toContain('declare const _$abc: "==.abc";');
+      expect(output).toContain(
+        'declare const _$SET_USER: "\\u0000unplugin-keywords/local/SET_USER";',
+      );
+      expect(output).toContain(
+        'declare const _$abc: "\\u0000unplugin-keywords/local/abc";',
+      );
       expect(output).toContain('_$SET_USER as "SET_USER",');
       expect(output).toContain('_$abc as "abc",');
     });
@@ -31,8 +103,12 @@ describe('internal/typegen', () => {
       const keywords = new Set(['abc', 'SET_USER']);
       const output = generateTypeDeclaration(keywords, 'public');
 
-      expect(output).toContain('declare const _$SET_USER: "*******.SET_USER";');
-      expect(output).toContain('declare const _$abc: "*******.abc";');
+      expect(output).toContain(
+        'declare const _$SET_USER: "\\u0000unplugin-keywords/public/SET_USER";',
+      );
+      expect(output).toContain(
+        'declare const _$abc: "\\u0000unplugin-keywords/public/abc";',
+      );
       expect(output).toContain('_$SET_USER as "SET_USER",');
       expect(output).toContain('_$abc as "abc",');
     });
@@ -52,9 +128,11 @@ describe('internal/typegen', () => {
       const output = generateTypeDeclaration(keywords);
 
       expect(output).toContain(
-        'declare const _$kebab$002dcase: "==.kebab-case";',
+        'declare const _$kebab$002dcase: "\\u0000unplugin-keywords/local/kebab-case";',
       );
-      expect(output).toContain('declare const _$$0040special: "==.@special";');
+      expect(output).toContain(
+        'declare const _$$0040special: "\\u0000unplugin-keywords/local/@special";',
+      );
       expect(output).toContain('_$kebab$002dcase as "kebab-case",');
       expect(output).toContain('_$$0040special as "@special",');
     });

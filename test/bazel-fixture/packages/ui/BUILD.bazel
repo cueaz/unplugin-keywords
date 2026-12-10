@@ -1,0 +1,11 @@
+load("@unplugin_keywords//bazel:defs.bzl", "keyword_ts_project")
+
+keyword_ts_project(
+    name = "ui",
+    srcs = ["index.ts"],
+    declaration_map = True,
+    isolated_typecheck = True,
+    tsconfig = "//config:isolated",
+    visibility = ["//visibility:public"],
+    deps = ["//packages/core"],
+)

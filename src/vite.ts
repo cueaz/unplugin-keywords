@@ -4,8 +4,66 @@
  * SPDX-License-Identifier: MIT
  */
 
-import { createVitePlugin } from 'unplugin';
-import { type Options, unpluginFactory } from './internal/plugin.js';
+import { extname, join, resolve } from 'node:path';
+import { createUnplugin } from 'unplugin';
+import type { Plugin, ResolvedConfig } from 'vite';
+import { VIRTUAL_MODULE_ID } from './internal/constants.js';
+import { DeclarationInventory } from './internal/declaration-inventory.js';
+import type { Options } from './internal/options.js';
+import { createKeywordPlugin, unpluginFactory } from './internal/plugin.js';
 
-export default createVitePlugin(unpluginFactory);
+const adapter = createUnplugin<Options, false>(unpluginFactory).vite;
+const keywords = (options: Options): Plugin => {
+  const registration = adapter(options);
+  const inventories = new WeakMap<ResolvedConfig, DeclarationInventory>();
+  const createInventory = (root: string) =>
+    new DeclarationInventory(() =>
+      join(root, 'node_modules', VIRTUAL_MODULE_ID),
+    );
+
+  registration.sharedDuringBuild = true;
+  registration.buildApp = {
+    order: 'pre',
+    async handler({ config, environments }) {
+      const inventory = createInventory(config.root);
+      for (const environment of Object.values(environments))
+        inventories.set(environment.getTopLevelConfig(), inventory);
+    },
+  };
+  registration.applyToEnvironment = (environment) => {
+    const config = environment.getTopLevelConfig();
+    const inventory = () => {
+      let current = inventories.get(config);
+      if (!current) {
+        current = createInventory(config.root);
+        inventories.set(config, current);
+      }
+      return current;
+    };
+    let { exportMap } = options;
+    if (exportMap && environment.name !== 'client') {
+      const file = resolve(
+        config.root,
+        exportMap === true ? 'keywords.json' : exportMap,
+      );
+      const extension = extname(file);
+      const stem = file.slice(0, file.length - extension.length);
+      exportMap = `${stem}.${environment.name}${extension}`;
+    }
+    const create = createUnplugin<Options, false>((selected, meta) =>
+      createKeywordPlugin(selected, meta, {
+        root: config.root,
+        serve: config.command === 'serve',
+        inventory,
+        onError: (error) => config.logger.error(String(error)),
+      }),
+    ).vite;
+    return create({
+      ...options,
+      ...(exportMap !== undefined && { exportMap }),
+    });
+  };
+  return registration;
+};
+export default keywords;
 export type { Options };
