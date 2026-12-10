@@ -14,11 +14,10 @@ import {
   extractFiles,
   readKeywordSource,
 } from './extract-files.js';
-import { forEachInput, isMissing, readText } from './io.js';
+import { forEachInput, isMissing, readLines, readText } from './io.js';
 import {
   KeywordInventory,
   type KeywordSet,
-  limits,
   mergeKeywords,
   namespaces,
 } from './model.js';
@@ -154,10 +153,7 @@ export const writeTypesFromFiles = async (
 export const runCli = async (input: readonly string[]): Promise<void> => {
   let args = [...input];
   if (args.length === 1 && args[0]?.startsWith('@')) {
-    args = (await readText(args[0].slice(1), limits.sourceSetBytes)).split(
-      /\r?\n/,
-    );
-    if (args.at(-1) === '') args.pop();
+    args = await Array.fromAsync(readLines(args[0].slice(1)));
   }
 
   const [command, ...files] = args;

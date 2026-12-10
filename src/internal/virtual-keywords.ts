@@ -4,8 +4,6 @@
  * SPDX-License-Identifier: MIT
  */
 
-import { KeywordError } from './diagnostics.js';
-import { limits } from './model.js';
 import { type KeywordBinding, parseKeywordBinding } from './modules.js';
 
 export const keywordVirtualId = /^(?:\0)?m\/v\d+$/;
@@ -50,12 +48,6 @@ export class VirtualKeywords {
   }
 
   #register(specifier: string, id: string, binding: KeywordBinding): void {
-    if (this.#bindings.size >= limits.keywordCount) {
-      throw new KeywordError(
-        'INPUT_LIMIT',
-        'Keyword inventory exceeds the limit.',
-      );
-    }
     this.#ids.set(specifier, id);
     this.#bindings.set(id, binding);
   }

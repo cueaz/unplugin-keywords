@@ -15,10 +15,11 @@ export const readKeywordSource = async (file: string): Promise<KeywordSet> => {
   if (!EXTENSIONS.test(file)) {
     throw new Error(`Unsupported keyword source: ${file}`);
   }
+  const published = DECLARATION.test(file);
   return extractSourceKeywords(
-    await readText(file),
+    await readText(file, { skipUnmarkedLargeSource: !published }),
     file,
-    DECLARATION.test(file),
+    published,
   );
 };
 

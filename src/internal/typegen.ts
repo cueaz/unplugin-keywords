@@ -5,24 +5,15 @@
  */
 
 import { join } from 'node:path';
-import { KeywordError } from './diagnostics.js';
 import { encodeIdentifier, toSafeVarName } from './encode.js';
 import { writeText } from './io.js';
-import {
-  type KeywordSet,
-  limits,
-  namespaces,
-  producerMarker,
-} from './model.js';
+import { type KeywordSet, namespaces, producerMarker } from './model.js';
 
-export const generateTypeDeclaration = (
+function* declarationText(
   keywords: Set<string>,
   mode: 'local' | 'public' | 'raw' = 'local',
-): string => {
-  const sortedKeywords = Array.from(keywords).sort();
-  const declarations: string[] = [];
-  const exports: string[] = [];
-
+): Generator<string> {
+  const sortedKeywords = [...keywords].sort();
   for (const keyword of sortedKeywords) {
     const safeName = toSafeVarName(encodeIdentifier(keyword));
     const name = JSON.stringify(keyword);
@@ -30,12 +21,18 @@ export const generateTypeDeclaration = (
       mode === 'raw'
         ? name
         : JSON.stringify(`${producerMarker}${mode}/${keyword}`);
-    declarations.push(`declare const ${safeName}: ${literal};`);
-    exports.push(`  ${safeName} as ${name},`);
+    yield `declare const ${safeName}: ${literal};\n`;
   }
+  yield '\nexport {\n';
+  for (const keyword of sortedKeywords)
+    yield `  ${toSafeVarName(encodeIdentifier(keyword))} as ${JSON.stringify(keyword)},\n`;
+  yield '};\n';
+}
 
-  return [...declarations, '', 'export {', ...exports, '};', ''].join('\n');
-};
+export const generateTypeDeclaration = (
+  keywords: Set<string>,
+  mode?: keyof KeywordSet,
+): string => [...declarationText(keywords, mode)].join('');
 
 export const declarationEntries = {
   local: 'index.d.ts',
@@ -57,23 +54,14 @@ export const writeDeclarations = async (
   directory: string,
   keywords: KeywordSet,
 ): Promise<void> => {
-  const files = namespaces.map((ns) => ({
-    path: join(directory, declarationEntries[ns]),
-    text: generateTypeDeclaration(keywords[ns], ns),
-  }));
   const manifest = `${JSON.stringify(metadata)}\n`;
-  const size = files.reduce(
-    (bytes, file) => bytes + Buffer.byteLength(file.text),
-    Buffer.byteLength(manifest),
-  );
-  if (size > limits.sourceSetBytes) {
-    throw new KeywordError(
-      'INPUT_LIMIT',
-      'Generated declaration package exceeds the byte limit.',
-    );
-  }
   const writes = await Promise.allSettled(
-    files.map((file) => writeText(file.path, file.text)),
+    namespaces.map((ns) =>
+      writeText(
+        join(directory, declarationEntries[ns]),
+        declarationText(keywords[ns], ns),
+      ),
+    ),
   );
   for (const result of writes) {
     if (result.status === 'rejected') throw result.reason;

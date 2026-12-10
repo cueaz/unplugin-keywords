@@ -277,11 +277,31 @@ use_repo(typescript, "npm_typescript")
       mnemonic,
     ).toBe(true);
   }
-  for (const { mnemonic, executionInfo = [] } of keywordActions) {
+  const remotelyEligible = keywordActions.filter(({ targetId }) =>
+    labels.get(targetId)?.startsWith('//packages/sibling:'),
+  );
+  expect(remotelyEligible.map(({ mnemonic }) => mnemonic)).toContain(
+    'KeywordTypes',
+  );
+  for (const { mnemonic, targetId, executionInfo = [] } of keywordActions) {
     const requirements = executionInfo.map(({ key }) => key);
-    expect(requirements.includes('no-remote'), mnemonic).toBe(true);
+    expect(requirements.includes('no-remote'), mnemonic).toBe(
+      !labels.get(targetId)?.startsWith('//packages/sibling:'),
+    );
     expect(requirements.includes('block-network'), mnemonic).toBe(true);
   }
+  const appInputs = bazel(
+    [
+      'aquery',
+      'mnemonic("KeywordTypes", //packages/app:app_keyword_config)',
+      '--output=text',
+      '--include_commandline=false',
+    ],
+    'pipe',
+  );
+  expect(appInputs).toContain('ui.public.keywords.jsonl');
+  expect(appInputs).toContain('sibling.public.keywords.jsonl');
+  expect(appInputs).not.toContain('core.public.keywords.jsonl');
   const adapterDeps = bazel(
     ['cquery', 'deps(@unplugin_keywords//:adapters)', '--output=label'],
     'pipe',
@@ -364,7 +384,7 @@ use_repo(typescript, "npm_typescript")
     expect(result.localToken, backend).toMatch(/^[A-Za-z][A-Za-z0-9]*$/);
     expect(result.secondLocalToken, backend).toMatch(/^[A-Za-z][A-Za-z0-9]*$/);
     expect(result.localToken, backend).not.toBe(result.secondLocalToken);
-    expect(result.wireToken, backend).toMatch(/^[A-Za-z][A-Za-z0-9]{6}$/);
+    expect(result.wireToken, backend).toMatch(/^[A-Za-z][A-Za-z0-9]{11}$/);
     expect(
       JSON.parse(
         await readFile(join(runtime, `${backend}.keywords.json`), 'utf8'),
@@ -396,10 +416,13 @@ use_repo(typescript, "npm_typescript")
   bazel(['build', '//packages/app:app']);
   const core = join(root, 'bazel-bin/packages/core');
   expect(
-    await readFile(join(core, 'core_keyword_config.source.json'), 'utf8'),
+    await readFile(
+      join(core, 'core_keyword_config.source.keywords.jsonl'),
+      'utf8',
+    ),
   ).toMatch(/corePrivateRenamed/);
   expect(
-    await readFile(join(core, 'core.keyword-public.json'), 'utf8'),
+    await readFile(join(core, 'core.public.keywords.jsonl'), 'utf8'),
   ).not.toMatch(/corePrivate/);
   expect(await readFile(typesPath, 'utf8')).toBe(types);
   expect((await stat(typesPath, { bigint: true })).mtimeNs).toBe(

@@ -5,7 +5,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { limits, namespaces } from '../../src/internal/model.js';
+import { namespaces } from '../../src/internal/model.js';
 import {
   developmentRoute,
   keywordRoute,
@@ -66,14 +66,14 @@ describe('keyword module routes', () => {
     expect(() => parseKeywordBinding(id, true)).toThrow('[INVALID_MODULE]');
   });
 
-  it('rejects malformed Unicode and oversized encodings before resolution', () => {
+  it('rejects malformed Unicode and preserves long canonical names', () => {
     expect(() => parseKeywordModule('~keywords-internal/_/$d801')).toThrow(
       '[INVALID_KEYWORD]',
     );
-    expect(() =>
-      parseKeywordModule(
-        `~keywords-internal/_/${'a'.repeat(limits.keywordUnits * 5 + 1)}`,
-      ),
-    ).toThrow('[INPUT_LIMIT]');
+    const name = '🧩'.repeat(20_000);
+    expect(parseKeywordModule(keywordRoute('raw', name))).toEqual({
+      namespace: 'raw',
+      keyword: name,
+    });
   });
 });

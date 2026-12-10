@@ -4,15 +4,19 @@
  * SPDX-License-Identifier: MIT
  */
 
-import { DEBUG_SEPARATOR, HASH_LENGTH } from './constants.js';
-import { KeywordError, type SourceLocation } from './diagnostics.js';
-import { createCounter, createHasher } from './hash.js';
 import {
-  limits,
+  DEBUG_SEPARATOR,
+  defaultPublicProtocol,
+  type PublicProtocol,
+  publicTokenLengths,
+} from './constants.js';
+import { KeywordError } from './diagnostics.js';
+import { createTokenSequence, derivePublicToken } from './hash.js';
+import {
   type Namespace,
   namespaces,
   type ObjectKeyword,
-  type ObjectPropertyCheck,
+  type ObjectPropertyGraph,
 } from './model.js';
 
 const debugSuffix = (key: string): string =>
@@ -23,27 +27,55 @@ const debugSuffix = (key: string): string =>
 
 interface PendingPropertyCheck extends ObjectKeyword {
   readonly id: string;
-  readonly fixed: ReadonlySet<string>;
-  readonly location: SourceLocation;
+  readonly graph: ObjectPropertyGraph;
+  readonly fixed: ReadonlyMap<string, readonly number[]>;
+  readonly objects: readonly number[];
 }
 
 const verifyProperty = (
-  check: Pick<PendingPropertyCheck, 'fixed' | 'location'>,
+  { graph, fixed, objects }: PendingPropertyCheck,
   value: string,
 ): void => {
-  if (check.fixed.has(value))
-    throw new KeywordError(
-      'COLLISION',
-      'A generated keyword and a fixed key produce the same property on one object.',
-      { location: check.location },
-    );
+  const fromFixed = fixed.get(value);
+  if (!fromFixed) return;
+
+  const withKeyword = new Set(objects);
+  for (const index of withKeyword)
+    for (const destination of graph.objects[index]!.spreadInto)
+      withKeyword.add(destination);
+  const withFixed = new Set(fromFixed);
+  for (const index of withFixed) {
+    const { line, column, spreadInto } = graph.objects[index]!;
+    if (withKeyword.has(index))
+      throw new KeywordError(
+        'COLLISION',
+        'A generated keyword and a fixed key produce the same property on one object.',
+        {
+          location: {
+            file: graph.file,
+            ...(line !== undefined && { line, column: column ?? 0 }),
+          },
+        },
+      );
+    for (const destination of spreadInto) withFixed.add(destination);
+  }
+};
+
+const addIndex = (
+  indexByKey: Map<string, number[]>,
+  key: string,
+  index: number,
+): void => {
+  const indices = indexByKey.get(key);
+  if (indices) indices.push(index);
+  else indexByKey.set(key, [index]);
 };
 
 export class KeywordAllocation {
   readonly #local;
   readonly #public;
   readonly #baseTokens = new Set<string>();
-  readonly #emittedTokens = new Set<string>();
+  readonly #emittedTokens: Set<string>;
   readonly #values = {
     local: new Map<string, string>(),
     public: new Map<string, string>(),
@@ -58,30 +90,39 @@ export class KeywordAllocation {
   constructor(
     secret: string,
     private readonly isDev: boolean,
+    protocol: PublicProtocol = defaultPublicProtocol,
   ) {
     // Reserve the entire public width so a later public import cannot displace a local.
-    this.#local = createCounter(
+    this.#local = createTokenSequence(
       secret,
-      (token) => token.length === HASH_LENGTH,
+      (token) => token.length === publicTokenLengths[protocol],
     );
-    this.#public = createHasher(secret);
+    this.#public = derivePublicToken(secret, protocol);
+    this.#emittedTokens = isDev ? new Set() : this.#baseTokens;
   }
 
-  setObjectChecks(
-    id: string,
-    checks: readonly ObjectPropertyCheck[] = [],
-  ): void {
+  setObjectChecks(id: string, graph?: ObjectPropertyGraph): void {
     const previous = this.#modules.get(id);
     if (previous) for (const check of previous) this.#removeCheck(check);
 
+    if (!graph) return;
+    const fixed = new Map<string, number[]>();
+    const keywords = {
+      local: new Map<string, number[]>(),
+      public: new Map<string, number[]>(),
+    };
+    for (const [index, object] of graph.objects.entries()) {
+      for (const name of object.fixed) addIndex(fixed, name, index);
+      for (const { namespace, key } of object.keywords)
+        addIndex(keywords[namespace], key, index);
+    }
     const pending = new Set<PendingPropertyCheck>();
-    for (const check of checks) {
-      const fixed = new Set(check.fixed);
-      for (const { namespace, key } of check.keywords) {
+    for (const namespace of ['local', 'public'] as const) {
+      for (const [key, objects] of keywords[namespace]) {
+        const check = { id, namespace, key, graph, fixed, objects };
         const value = this.#values[namespace].get(key);
-        if (value === undefined)
-          pending.add({ id, namespace, key, fixed, location: check.location });
-        else verifyProperty({ fixed, location: check.location }, value);
+        if (value === undefined) pending.add(check);
+        else verifyProperty(check, value);
       }
     }
     if (!pending.size) return;
@@ -130,19 +171,13 @@ export class KeywordAllocation {
       this.#verifyObjects(namespace, key, cached);
       return cached;
     }
-    if (this.#baseTokens.size >= limits.keywordCount) {
-      throw new KeywordError(
-        'INPUT_LIMIT',
-        'Keyword inventory exceeds the limit.',
-      );
-    }
 
     const base =
       namespace === 'raw'
         ? key
         : namespace === 'public'
           ? this.#public(key)
-          : this.#local(key);
+          : this.#local();
     const emitted =
       this.isDev && namespace !== 'raw'
         ? `${base}${DEBUG_SEPARATOR}${debugSuffix(key)}`
@@ -161,20 +196,25 @@ export class KeywordAllocation {
     return emitted;
   }
 
+  *mapText(): Generator<string> {
+    yield '{\n';
+    for (const [index, namespace] of namespaces.entries()) {
+      const values = this.#values[namespace];
+      yield `  "${namespace}": {`;
+      if (values.size) {
+        let separator = '\n';
+        for (const key of [...values.keys()].sort()) {
+          yield `${separator}    ${JSON.stringify(key)}: ${JSON.stringify(values.get(key))}`;
+          separator = ',\n';
+        }
+        yield '\n  ';
+      }
+      yield index === namespaces.length - 1 ? '}\n' : '},\n';
+    }
+    yield '}\n';
+  }
+
   serialize(): string {
-    return `${JSON.stringify(
-      Object.fromEntries(
-        namespaces.map((namespace) => [
-          namespace,
-          Object.fromEntries(
-            [...this.#values[namespace]].sort(([a], [b]) =>
-              a < b ? -1 : a > b ? 1 : 0,
-            ),
-          ),
-        ]),
-      ),
-      null,
-      2,
-    )}\n`;
+    return [...this.mapText()].join('');
   }
 }

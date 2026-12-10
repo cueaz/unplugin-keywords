@@ -106,8 +106,9 @@ export default defineConfig(({ mode }) => ({
 
 **Plugin Options:**
 
-- **`isDev`** _(boolean)_: When `true`, adds a URL-safe suffix derived from the original keyword for debugging (e.g., `"zXpL21k.SET_USER"` instead of `"zXpL21k"`). Use the same mode across independent builds that share public keywords.
+- **`isDev`** _(boolean)_: When `true`, adds a URL-safe suffix derived from the original keyword for debugging (e.g., `"csgjzESKCJgW.SET_USER"`). Use the same mode across independent builds that share public keywords.
 - **`secret`** _(string)_: Seed for the hashing and counter algorithms. Changing the secret rotates identifiers across both `~keywords` and `~keywords/public`. Coordinate a secret change across every deployment that shares public keywords.
+- **`publicProtocol`** _(`'v1' | 'v2'`)_. The default `'v2'` produces 12-character public tokens. Select `'v1'` to keep the seven-character tokens used by 2.x. All producers and consumers of the same public contract must use the same version, including readers of persisted tokens.
 - **`exportMap`** _(boolean | string)_: Exports a JSON file containing the generated keyword mappings for each namespace. When `true`, defaults to `keywords.json` in the project root. When a `string` is provided, it uses that as the file path. Default is `false`.
 
 Keep exported keyword maps outside directories that ship with your bundle. If you publish source maps with original source content, they can include original keyword names.
@@ -143,7 +144,7 @@ When you depend on keywordified libraries, the CLI includes installed direct and
   _Convention:_ `import * as K from '~keywords';`
 
 - **`~keywords/public` (Stable Hash):**
-  Generates deterministic, key-derived hashes (e.g., `"z2pL21k"`). Reserved for contracts between **independently built applications** where dictionary synchronization is impossible—such as RPC schemas between separately deployed services, or `globalThis` variable sharing between isolated bundles. If both sides can pass through the same bundler, prefer `~keywords` instead.\
+  Generates deterministic, key-derived hashes (e.g., `"csgjzESKCJgW"`). Reserved for contracts between **independently built applications** where dictionary synchronization is impossible—such as RPC schemas between separately deployed services, or `globalThis` variable sharing between isolated bundles. If both sides can pass through the same bundler, prefer `~keywords` instead.\
   _Convention:_ `import * as PK from '~keywords/public';`
 
 - **`~keywords/raw` (Literal String):**

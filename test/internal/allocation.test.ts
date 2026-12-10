@@ -16,13 +16,22 @@ describe('allocation and semantic boundaries', () => {
   it('rejects fixed property collisions on either side of allocation', () => {
     const secret = 'object-property-order';
     const fixed = createCounter(secret)('field');
-    const checks = [
-      {
-        fixed: [fixed],
-        keywords: [{ namespace: 'local' as const, key: 'field' }],
-        location: { file: '/project/entry.js', line: 7, column: 3 },
-      },
-    ];
+    const checks = {
+      file: '/project/entry.js',
+      objects: [
+        {
+          fixed: [fixed],
+          keywords: [],
+          spreadInto: [2],
+        },
+        {
+          fixed: [],
+          keywords: [{ namespace: 'local' as const, key: 'field' }],
+          spreadInto: [2],
+        },
+        { fixed: [], keywords: [], spreadInto: [], line: 7, column: 3 },
+      ],
+    };
     const before = new KeywordAllocation(secret, false);
     before.setObjectChecks('/project/entry.js', checks);
     expect(() => before.value('local', 'field')).toThrow(
@@ -44,29 +53,31 @@ describe('allocation and semantic boundaries', () => {
     const check = {
       fixed: [fixed],
       keywords: [{ namespace: 'local' as const, key: 'field' }],
-      location: { file: '/project/entry.js' },
+      spreadInto: [],
     };
     const build = new KeywordAllocation(secret, false);
-    build.setObjectChecks('/project/entry.js?view=one', [check]);
-    build.setObjectChecks('/project/entry.js?view=two', [check]);
-    build.setObjectChecks('/project/entry.js?view=one', [
-      { ...check, fixed: ['unrelated'] },
-    ]);
+    const graph = { file: '/project/entry.js', objects: [check] };
+    build.setObjectChecks('/project/entry.js?view=one', graph);
+    build.setObjectChecks('/project/entry.js?view=two', graph);
+    build.setObjectChecks('/project/entry.js?view=one', {
+      ...graph,
+      objects: [{ ...check, fixed: ['unrelated'] }],
+    });
     build.removeObjectChecks('/project/entry.js');
     expect(build.value('local', 'field')).toBe(fixed);
   });
 
   it('preserves legacy public tokens across applications and fails both collision orders', () => {
     const seed = 'shared';
-    const expected = createHasher(seed)('wire');
-    const application = new KeywordAllocation(seed, false);
-    const other = new KeywordAllocation(seed, false);
+    const expected = createHasher(seed, 'v1')('wire');
+    const application = new KeywordAllocation(seed, false, 'v1');
+    const other = new KeywordAllocation(seed, false, 'v1');
     application.value('local', 'one');
     expect(application.value('public', 'wire')).toBe(expected);
     expect(other.value('public', 'wire')).toBe(expected);
     expect(() => application.value('raw', expected)).toThrow('[COLLISION]');
 
-    const reverse = new KeywordAllocation(seed, false);
+    const reverse = new KeywordAllocation(seed, false, 'v1');
     reverse.value('raw', expected);
     expect(() => reverse.value('public', 'wire')).toThrow('[COLLISION]');
   });

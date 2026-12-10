@@ -4,13 +4,13 @@
  * SPDX-License-Identifier: MIT
  */
 
-import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { DeclarationInventory } from '../../src/internal/declaration-inventory.js';
 import * as io from '../../src/internal/io.js';
-import { emptyKeywords, limits } from '../../src/internal/model.js';
+import { emptyKeywords, KeywordInventory } from '../../src/internal/model.js';
 import {
   generateTypeDeclaration,
   writeDeclarations,
@@ -29,7 +29,8 @@ describe('internal/typegen', () => {
     const publicTypes = join(directory, 'public.d.ts');
     const writer = vi
       .spyOn(io, 'writeText')
-      .mockImplementation(async (file, text) => {
+      .mockImplementation(async (file, input) => {
+        const text = typeof input === 'string' ? input : [...input].join('');
         if (file === local && text.includes('previous')) throw refusal;
         if (file === publicTypes && text.includes('previous')) {
           firstWrite.resolve();
@@ -61,24 +62,18 @@ describe('internal/typegen', () => {
     expect(output.get(publicTypes)).not.toContain('previous');
   });
 
-  it('checks the size of all declarations before writing any package file', async ({
+  it('streams declarations for more than one hundred thousand distinct keys', async ({
     onTestFinished,
   }) => {
     const directory = await mkdtemp(join(tmpdir(), 'keyword-typegen-'));
     onTestFinished(() => rm(directory, { recursive: true, force: true }));
-    const previousLimit = limits.sourceSetBytes;
-    limits.sourceSetBytes = 160;
-    try {
-      const keywords = emptyKeywords();
-      keywords.local.add('firstField');
-      keywords.public.add('secondField');
-      await expect(writeDeclarations(directory, keywords)).rejects.toThrow(
-        '[INPUT_LIMIT]',
-      );
-      expect(await readdir(directory)).toEqual([]);
-    } finally {
-      limits.sourceSetBytes = previousLimit;
-    }
+    const inventory = new KeywordInventory();
+    for (let index = 0; index <= 100_000; index++)
+      inventory.add('local', `field_${index}`);
+    await writeDeclarations(directory, inventory.keywords);
+    const declaration = await readFile(join(directory, 'index.d.ts'), 'utf8');
+    expect(inventory.keywords.local.size).toBe(100_001);
+    expect(declaration).toContain('_$field_100000 as "field_100000"');
   });
 
   describe('generateTypeDeclaration', () => {

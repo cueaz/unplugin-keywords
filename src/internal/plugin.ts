@@ -26,10 +26,12 @@ import {
   mergeKeywords,
   type Namespace,
   namespaces,
-  type ObjectPropertyCheck,
+  type ObjectPropertyGraph,
 } from './model.js';
 import {
+  groupExportName,
   isKeywordModule,
+  keywordGroupRoute,
   keywordRoute,
   parseKeywordBinding,
 } from './modules.js';
@@ -183,7 +185,7 @@ export const createKeywordPlugin = (
   project: KeywordProject = { root: process.cwd() },
 ): ReturnType<UnpluginFactory<Options, false>> => {
   validateOptions(options);
-  const { isDev, secret, exportMap = false } = options;
+  const { isDev, secret, publicProtocol, exportMap = false } = options;
   let root = project.root;
   let serve = project.serve ?? false;
   const esbuildSources =
@@ -197,6 +199,19 @@ export const createKeywordPlugin = (
             keyword,
           })
       : undefined;
+  const nativeGroupRoute = nativeBindingRoute
+    ? (namespace: Namespace, keys: Iterable<string>, table = false) => {
+        const ordered = [...keys];
+        return virtualKeywords.resolve(
+          keywordGroupRoute(namespace, ordered, table),
+          {
+            namespace,
+            keys: ordered,
+            ...(table ? { table: true } : { numbered: true }),
+          },
+        );
+      }
+    : undefined;
   function restoreCachedRoutes(
     this: Scope,
     {
@@ -214,8 +229,7 @@ export const createKeywordPlugin = (
   ): true | null {
     if (
       cached.keywordInventory &&
-      (cached.keywordDevelopment !== isDev ||
-        !Array.isArray(cached.keywordObjectChecks))
+      (cached.keywordDevelopment !== isDev || !('keywordObjectGraph' in cached))
     )
       return true;
     for (const [specifier, { id, external }] of Object.entries(
@@ -229,10 +243,11 @@ export const createKeywordPlugin = (
         return true;
       }
     }
-    const checks = cached.keywordObjectChecks as
-      | readonly ObjectPropertyCheck[]
+    const graph = cached.keywordObjectGraph as
+      | ObjectPropertyGraph
+      | null
       | undefined;
-    if (checks?.length) allocation(this).setObjectChecks(id, checks);
+    if (graph) allocation(this).setObjectChecks(id, graph);
     return null;
   }
   const buildScope = (context: Scope): object | undefined => {
@@ -247,13 +262,15 @@ export const createKeywordPlugin = (
   };
   const scopes = new WeakMap<object, KeywordAllocation>();
   // Rollup and Rolldown can supply different hook contexts for the same build.
-  let allocationForBuild = new KeywordAllocation(secret, isDev);
+  const createAllocation = () =>
+    new KeywordAllocation(secret, isDev, publicProtocol);
+  let allocationForBuild = createAllocation();
   const allocation = (context: Scope): KeywordAllocation => {
     const scope = buildScope(context);
     if (!scope) return allocationForBuild;
     let current = scopes.get(scope);
     if (!current) {
-      current = new KeywordAllocation(secret, isDev);
+      current = createAllocation();
       scopes.set(scope, current);
     }
     return current;
@@ -321,7 +338,7 @@ export const createKeywordPlugin = (
   };
   const writeMap = async (context: Scope): Promise<void> => {
     const file = mapPath();
-    if (file) await writeText(file, allocation(context).serialize());
+    if (file) await writeText(file, allocation(context).mapText());
   };
   const outputHooks = {
     generateBundle: {
@@ -378,8 +395,8 @@ export const createKeywordPlugin = (
         virtualKeywords.clear();
       }
       const scope = buildScope(this);
-      if (scope) scopes.set(scope, new KeywordAllocation(secret, isDev));
-      else allocationForBuild = new KeywordAllocation(secret, isDev);
+      if (scope) scopes.set(scope, createAllocation());
+      else allocationForBuild = createAllocation();
       const native = this.getNativeBuildContext?.();
       if (native?.framework === 'webpack' || native?.framework === 'rspack') {
         root = resolve(native.compiler.context);
@@ -619,6 +636,15 @@ export const createKeywordPlugin = (
           if ('keyword' in route) {
             return `export default ${JSON.stringify(values.value(route.namespace, route.keyword))};\n`;
           }
+          if (route.table)
+            return `export default [${route.keys.map((key) => JSON.stringify(values.value(route.namespace, key))).join(',')}];\n`;
+          if (route.numbered)
+            return route.keys
+              .map(
+                (key, index) =>
+                  `export const ${groupExportName(index)} = ${JSON.stringify(values.value(route.namespace, key))};\n`,
+              )
+              .join('');
           return (
             route.keys
               .map(
@@ -638,14 +664,18 @@ export const createKeywordPlugin = (
     transform: {
       filter: { id: { include: runtimeId, exclude: declarationId } },
       async handler(code, id) {
-        esbuildSources?.add(id);
         const file = id.split('?')[0]!;
         try {
           const development = serve || isDev;
           const result = development
             ? transformDevelopmentCode(code, file)
-            : transformWithBindings(code, file, nativeBindingRoute);
-          if (result?.objectChecks.length || serve)
+            : transformWithBindings(
+                code,
+                file,
+                nativeBindingRoute,
+                nativeGroupRoute,
+              );
+          if (result?.objectChecks || serve)
             allocation(this).setObjectChecks(id, result?.objectChecks);
           let keys = result?.keywords;
           if (
@@ -669,6 +699,7 @@ export const createKeywordPlugin = (
               keys = keys ? mergeKeywords([keys, original]) : original;
             }
           }
+          if (keys) esbuildSources?.add(id);
           inventory.update(id, keys);
           if (serve) inventory.schedule(onError);
           if (!result && !keys) return null;
@@ -694,7 +725,7 @@ export const createKeywordPlugin = (
             meta: keys
               ? {
                   keywordDevelopment: development,
-                  keywordObjectChecks: result?.objectChecks ?? [],
+                  keywordObjectGraph: result?.objectChecks ?? null,
                   keywordInventory: Object.fromEntries(
                     namespaces.map((ns) => [ns, [...keys[ns]]]),
                   ),

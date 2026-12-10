@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: MIT
  */
 
+import { type PublicProtocol, publicTokenLengths } from './constants.js';
 import { KeywordError } from './diagnostics.js';
 
 export interface Options {
@@ -11,6 +12,8 @@ export interface Options {
   isDev: boolean;
   /** Seed for the local counter and the stable public token. */
   secret: string;
+  /** Public token format shared by independently built consumers. Defaults to v2. */
+  publicProtocol?: PublicProtocol;
   /** Write a private keyword dictionary to keywords.json or to the specified path. */
   exportMap?: boolean | string;
 }
@@ -30,6 +33,17 @@ export function validateOptions(options: unknown): asserts options is Options {
     );
   }
   const exportMap = 'exportMap' in options ? options.exportMap : undefined;
+  const protocol =
+    'publicProtocol' in options ? options.publicProtocol : undefined;
+  if (
+    protocol !== undefined &&
+    (typeof protocol !== 'string' ||
+      !Object.hasOwn(publicTokenLengths, protocol))
+  )
+    throw new KeywordError(
+      'INVALID_OPTIONS',
+      'publicProtocol must be v1 or v2.',
+    );
   if (
     exportMap !== undefined &&
     typeof exportMap !== 'boolean' &&

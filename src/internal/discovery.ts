@@ -7,27 +7,14 @@ import { realpath, stat } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { KeywordError } from './diagnostics.js';
 import { forEachInput, isMissing, readText } from './io.js';
-import { limits } from './model.js';
 
 const packageName = /^(?:@[A-Za-z0-9_.-]+\/)?[A-Za-z0-9_.-]+$/;
 const record = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
-interface DiscoveryBudget {
-  bytes: number;
-}
 
-const metadata = async (
-  file: string,
-  budget: DiscoveryBudget,
-): Promise<Record<string, unknown>> => {
+const metadata = async (file: string): Promise<Record<string, unknown>> => {
   try {
     const text = await readText(file);
-    budget.bytes += Buffer.byteLength(text);
-    if (budget.bytes > limits.sourceSetBytes)
-      throw new KeywordError(
-        'INPUT_LIMIT',
-        'Dependency metadata exceeds the aggregate byte limit.',
-      );
     const value: unknown = JSON.parse(text);
     if (!record(value)) throw new Error('Expected package metadata.');
     return value;
@@ -45,6 +32,7 @@ const metadata = async (
 const dependencyRoot = async (
   name: string,
   start: string,
+  manifests: Map<string, Promise<string | undefined>>,
 ): Promise<string | null> => {
   if (
     !packageName.test(name) ||
@@ -57,11 +45,18 @@ const dependencyRoot = async (
   let dir = start;
   for (;;) {
     const file = join(dir, 'node_modules', name, 'package.json');
-    try {
-      if ((await stat(file)).isFile()) return await realpath(dirname(file));
-    } catch (error) {
-      if (!isMissing(error)) throw error;
+    let pending = manifests.get(file);
+    if (!pending) {
+      pending = stat(file)
+        .then((info) => (info.isFile() ? realpath(dirname(file)) : undefined))
+        .catch((error: unknown) => {
+          if (!isMissing(error)) throw error;
+          return undefined;
+        });
+      manifests.set(file, pending);
     }
+    const located = await pending;
+    if (located) return located;
     const parent = dirname(dir);
     if (parent === dir) return null;
     dir = parent;
@@ -76,67 +71,71 @@ export interface KeywordifiedDependency {
 export const getKeywordifiedDependencies = async (
   root: string,
 ): Promise<KeywordifiedDependency[]> => {
-  const project = await realpath(resolve(root)),
-    visited = new Set<string>(),
-    found = new Map<string, Set<string>>(),
-    queue: { root: string; name?: string }[] = [{ root: project }];
-  const budget: DiscoveryBudget = { bytes: 0 };
-  for (let index = 0; index < queue.length; index++) {
-    const entry = queue[index]!,
-      dir = entry.root;
-    if (visited.has(dir)) {
-      if (entry.name) found.get(dir)?.add(entry.name);
-      continue;
-    }
-    visited.add(dir);
-    if (visited.size > 50_000)
-      throw new KeywordError(
-        'INPUT_LIMIT',
-        'Dependency inventory exceeds the limit.',
-      );
-    let pkg: Record<string, unknown>;
-    try {
-      pkg = await metadata(join(dir, 'package.json'), budget);
-    } catch (error) {
-      if (dir === project && isMissing(error)) continue;
-      throw error;
-    }
-    if (pkg.keywordified !== undefined && typeof pkg.keywordified !== 'boolean')
-      throw new KeywordError(
-        'DISCOVERY_ERROR',
-        'keywordified must be a boolean.',
-        { location: { file: join(dir, 'package.json') } },
-      );
-    if (dir !== project && pkg.keywordified === true)
-      found.set(dir, new Set(entry.name ? [entry.name] : []));
-    const dependencies = new Set<string>();
-    for (const field of [
-      'dependencies',
-      'peerDependencies',
-      'optionalDependencies',
-      ...(dir === project ? ['devDependencies'] : []),
-    ]) {
-      const values = pkg[field];
-      if (values === undefined) continue;
-      if (!record(values)) {
+  const project = await realpath(resolve(root));
+  const namesByRoot = new Map([[project, new Set<string>()]]);
+  const found = new Set<string>();
+  const manifests = new Map<string, Promise<string | undefined>>();
+  let frontier = [project];
+  while (frontier.length) {
+    const edges = new Map<string, Set<string>>();
+    await forEachInput(frontier, async (dir) => {
+      const file = join(dir, 'package.json');
+      let pkg: Record<string, unknown>;
+      try {
+        pkg = await metadata(file);
+      } catch (error) {
+        if (dir === project && isMissing(error)) return;
+        throw error;
+      }
+      if (
+        pkg.keywordified !== undefined &&
+        typeof pkg.keywordified !== 'boolean'
+      )
         throw new KeywordError(
           'DISCOVERY_ERROR',
-          'Invalid dependency metadata.',
-          {
-            location: { file: join(dir, 'package.json') },
-          },
+          'keywordified must be a boolean.',
+          { location: { file } },
         );
+      if (dir !== project && pkg.keywordified === true) found.add(dir);
+      const dependencies = new Set<string>();
+      for (const field of [
+        'dependencies',
+        'peerDependencies',
+        'optionalDependencies',
+        ...(dir === project ? ['devDependencies'] : []),
+      ]) {
+        const values = pkg[field];
+        if (values === undefined) continue;
+        if (!record(values))
+          throw new KeywordError(
+            'DISCOVERY_ERROR',
+            'Invalid dependency metadata.',
+            { location: { file } },
+          );
+        for (const name of Object.keys(values)) dependencies.add(name);
       }
-      for (const name of Object.keys(values)) dependencies.add(name);
-    }
-    await forEachInput(dependencies, async (name) => {
-      const root = await dependencyRoot(name, dir);
-      if (root) queue.push({ name, root });
+      if (dependencies.size) edges.set(dir, dependencies);
     });
+    const next: string[] = [];
+    function* outgoing() {
+      for (const [dir, dependencies] of edges)
+        for (const name of dependencies) yield { dir, name };
+    }
+    await forEachInput(outgoing(), async ({ dir, name }) => {
+      const linked = await dependencyRoot(name, dir, manifests);
+      if (!linked) return;
+      const names = namesByRoot.get(linked);
+      if (names) names.add(name);
+      else {
+        namesByRoot.set(linked, new Set([name]));
+        next.push(linked);
+      }
+    });
+    frontier = next;
   }
   return [...found]
-    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-    .map(([root, names]) => ({ root, names: [...names].sort() }));
+    .sort()
+    .map((root) => ({ root, names: [...namesByRoot.get(root)!].sort() }));
 };
 
 export const getKeywordifiedPackages = async (
