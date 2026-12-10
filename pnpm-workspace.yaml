@@ -1,6 +1,9 @@
 packages:
   - demo/*
 
+allowBuilds:
+  esbuild: false
+
 catalog:
   '@babel/core': ^8.1.5
   '@biomejs/biome': ^2.5.15
