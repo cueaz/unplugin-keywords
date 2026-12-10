@@ -1,0 +1,27 @@
+load("@unplugin_keywords//bazel:defs.bzl", "keyword_ts_project")
+
+keyword_ts_project(
+    name = "check_only",
+    srcs = ["check-only.ts"],
+    declaration_map = True,
+    extends = "//config:shared",
+    no_emit = True,
+    tsconfig = "check-only.json",
+)
+
+keyword_ts_project(
+    name = "declarations_only",
+    srcs = ["declarations-only.ts"],
+    declaration_map = True,
+    emit_declaration_only = True,
+    extends = "//config:shared",
+    tsconfig = "declarations-only.json",
+)
+
+keyword_ts_project(
+    name = "javascript_only",
+    srcs = ["javascript-only.ts"],
+    declaration = False,
+    extends = "//config:shared",
+    tsconfig = "javascript-only.json",
+)

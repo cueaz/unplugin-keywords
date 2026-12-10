@@ -4,10 +4,47 @@
  * SPDX-License-Identifier: MIT
  */
 
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { forEachInput } from '../../src/internal/io.js';
+import { forEachInput, readText, writeText } from '../../src/internal/io.js';
 
 describe('internal/io', () => {
+  it('distinguishes oversized, non-regular and invalid UTF-8 inputs', async ({
+    onTestFinished,
+  }) => {
+    const root = await mkdtemp(join(tmpdir(), 'keyword-inputs-'));
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    const input = join(root, 'input.ts');
+    await writeFile(input, Buffer.from([0xc3, 0x28]));
+    await expect(readText(input, 1)).rejects.toMatchObject({
+      code: 'INPUT_LIMIT',
+      location: { file: input },
+    });
+    await expect(readText(root)).rejects.toMatchObject({
+      code: 'INPUT_LIMIT',
+      location: { file: root },
+    });
+    await expect(readText(input, 2)).rejects.toMatchObject({
+      code: 'IO_ERROR',
+      location: { file: input },
+    });
+  });
+
+  it('publishes complete content and removes staging files when writes compete', async ({
+    onTestFinished,
+  }) => {
+    const root = await mkdtemp(join(tmpdir(), 'keyword-outputs-'));
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    const output = join(root, 'index.d.ts');
+    const contents = ['first\n'.repeat(4096), 'second\n'.repeat(4096)];
+    await writeText(output, 'previous');
+    await Promise.all(contents.map((content) => writeText(output, content)));
+    expect(contents).toContain(await readFile(output, 'utf8'));
+    expect(await readdir(root)).toEqual(['index.d.ts']);
+  });
+
   it('stops pulling files and closes the iterator after a failed batch', async () => {
     const visited: string[] = [];
     let closed = false;

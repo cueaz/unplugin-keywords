@@ -17,10 +17,12 @@ import {
 import { SourceMap } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { build as esbuildBuild } from 'esbuild';
 import { rolldown } from 'rolldown';
 import { type RollupBuild, rollup } from 'rollup';
 import { createServer, build as viteBuild } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import esbuildKeywords from '../../src/esbuild.js';
 import adapters from '../../src/index.js';
 import { DeclarationInventory } from '../../src/internal/declaration-inventory.js';
 import { emptyKeywords, limits } from '../../src/internal/model.js';
@@ -429,6 +431,86 @@ const execute = async (build: RollupBuild) => {
   new Function('exports', first.code)(exports);
   return { exports, code: first.code };
 };
+
+it('preserves computed keys and getter effects across real Rollup and esbuild builds', async () => {
+  const root = await project();
+  const entry = join(root, 'entry.js');
+  const options = { isDev: false, secret: 'differential-fixture' };
+  await Promise.all([
+    writeFile(
+      join(root, 'library.js'),
+      String.raw`
+        import * as K from '~keywords';
+        import * as PK from '~keywords/public';
+        import * as RK from '~keywords/raw';
+        let reads = 0;
+        export const state = {
+          [K["private:/\u2028"]]: 5,
+          get [PK["shared wire"]]() { return ++reads; },
+          [RK["__proto__"]]: 7,
+        };
+      `,
+    ),
+    writeFile(
+      entry,
+      String.raw`
+        import * as K from '~keywords';
+        import * as PK from '~keywords/public';
+        import * as RK from '~keywords/raw';
+        import { state } from './library.js';
+        const { [K["private:/" + "\u2028"]]: value, [PK["shared wire"]]: first } = state;
+        const shadowed = (K) => K.HTML;
+        export const wire = PK["shared wire"];
+        export const result = [
+          value,
+          first,
+          state[PK["shared wire"]],
+          Object.hasOwn(state, RK["__proto__"]),
+          Object.getPrototypeOf(state) === Object.prototype,
+          state[RK["__proto__"]],
+          delete state[K["private:/\u2028"]],
+          Object.hasOwn(state, K["private:/\u2028"]),
+          shadowed({ HTML: 'unchanged' }),
+        ];
+      `,
+    ),
+  ]);
+  const bundle = await rollup({
+    input: entry,
+    plugins: [rollupKeywords(root, options)],
+  });
+  const rollupOutput = await execute(bundle).finally(() => bundle.close());
+  const native = await esbuildBuild({
+    absWorkingDir: root,
+    entryPoints: [entry],
+    bundle: true,
+    format: 'cjs',
+    write: false,
+    logLevel: 'silent',
+    plugins: [esbuildKeywords(options)],
+  });
+  const code = native.outputFiles[0]!.text;
+  const module: { exports: Record<string, unknown> } = { exports: {} };
+  new Function('module', 'exports', code)(module, module.exports);
+  expect(rollupOutput.exports.result).toEqual([
+    5,
+    1,
+    2,
+    true,
+    true,
+    7,
+    true,
+    false,
+    'unchanged',
+  ]);
+  expect(module.exports.result).toEqual(rollupOutput.exports.result);
+  expect(module.exports.wire).toBe(rollupOutput.exports.wire);
+  for (const artifact of [rollupOutput.code, code]) {
+    expect(artifact).not.toMatch(
+      /private:\/|shared wire|~keywords|differential-fixture/,
+    );
+  }
+});
 
 describe('Rollup keyword integration', () => {
   it('maps each lowered use to its authored source position, including repeated bindings', async () => {

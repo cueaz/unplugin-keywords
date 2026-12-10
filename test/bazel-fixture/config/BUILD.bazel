@@ -6,3 +6,10 @@ ts_config(
     visibility = ["//visibility:public"],
     deps = ["//:node_modules/fixture-tsconfig"],
 )
+
+ts_config(
+    name = "isolated",
+    src = "isolated.json",
+    visibility = ["//visibility:public"],
+    deps = [":shared"],
+)

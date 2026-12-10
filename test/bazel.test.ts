@@ -20,7 +20,10 @@ import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { expect, test } from 'vitest';
 
-const expectDiagnostic = (command: () => string, diagnostic: RegExp): void => {
+const expectDiagnostic = (
+  command: () => string,
+  ...diagnostics: RegExp[]
+): void => {
   expect(command).toThrow(
     expect.toSatisfy(
       (error: unknown) =>
@@ -32,8 +35,10 @@ const expectDiagnostic = (command: () => string, diagnostic: RegExp): void => {
         typeof error.stdout === 'string' &&
         'stderr' in error &&
         typeof error.stderr === 'string' &&
-        diagnostic.test(`${error.stdout}\n${error.stderr}`),
-      String(diagnostic),
+        diagnostics.every((diagnostic) =>
+          diagnostic.test(`${error.stdout}\n${error.stderr}`),
+        ),
+      diagnostics.map(String).join(', '),
     ),
   );
 };
@@ -229,7 +234,13 @@ use_repo(typescript, "npm_typescript")
     '//packages/app:app',
     '//packages/app:app_types',
     '//packages/app:app_typecheck',
+    '//packages/app:app_transitive_typecheck',
     '//packages/runtime:bundles',
+    '//packages/bad:mismatched_isolated_types',
+    '//packages/bad:plain_bridge_types',
+    '//packages/modes:check_only_typecheck',
+    '//packages/modes:declarations_only_types',
+    '//packages/modes:javascript_only',
   ]);
   expect(
     bazel(['run', '@npm_typescript//:tsc', '--', '--version'], 'pipe').trim(),
@@ -292,13 +303,37 @@ use_repo(typescript, "npm_typescript")
   const types = await readFile(typesPath, 'utf8');
   expect(types).toMatch(/appField/);
   expect(types).toMatch(/coreWire/);
+  expect(types).toContain('HTML');
   expect(types).not.toMatch(/corePrivate/);
-  expect(await readFile(join(generated, 'public.d.ts'), 'utf8')).toMatch(
-    /uiWire/,
+  const publicTypes = await readFile(join(generated, 'public.d.ts'), 'utf8');
+  expect(publicTypes).toContain('uiWire');
+  expect(publicTypes).toContain('tableWire');
+  expect(await readFile(join(generated, 'raw.d.ts'), 'utf8')).toContain(
+    'status',
   );
   expect(
     await readFile(join(root, 'bazel-bin/packages/app/index.d.ts'), 'utf8'),
-  ).toMatch(/\[K\.appField\]/);
+  ).toMatch(/\[K\.appField\][\s\S]*forwarded: typeof table/);
+  expect(
+    await readFile(join(root, 'bazel-bin/packages/core/index.d.ts'), 'utf8'),
+  ).toMatch(/readonly \[K\.HTML\]: 1/);
+  const modes = join(root, 'bazel-bin/packages/modes');
+  expect(
+    await readFile(join(modes, 'declarations-only.d.ts'), 'utf8'),
+  ).toContain('[K.emitted]');
+  expect(await readFile(join(modes, 'javascript-only.js'), 'utf8')).toContain(
+    'K.runtimeToken',
+  );
+  for (const missing of [
+    'check-only.js',
+    'check-only.d.ts',
+    'declarations-only.js',
+    'javascript-only.d.ts',
+  ]) {
+    await expect(stat(join(modes, missing))).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+  }
   expect(
     JSON.parse(
       await readFile(
@@ -374,6 +409,22 @@ use_repo(typescript, "npm_typescript")
   for (const target of ['bad', 'bad_types']) {
     expectBuildFailure(`//packages/bad:${target}`, /producer placeholder/);
   }
+  expectDiagnostic(
+    () =>
+      bazel(
+        [
+          'build',
+          '--keep_going',
+          '//packages/bad:inferred_isolated_types',
+          '//packages/bad:mismatched_isolated_typecheck',
+          '//packages/bad:plain_bridge_typecheck',
+        ],
+        'pipe',
+      ),
+    /inferred-isolated\.ts.*TS9038/,
+    /mismatched-isolated\.ts.*TS2322/,
+    /core\/index\.d\.ts.*TS2307.*~keywords/,
+  );
 
   const runtimeSource = join(root, 'packages/runtime/app.mts');
   await writeFile(

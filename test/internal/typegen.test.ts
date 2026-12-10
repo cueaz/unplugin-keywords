@@ -7,7 +7,9 @@
 import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { DeclarationInventory } from '../../src/internal/declaration-inventory.js';
+import * as io from '../../src/internal/io.js';
 import { emptyKeywords, limits } from '../../src/internal/model.js';
 import {
   generateTypeDeclaration,
@@ -15,6 +17,50 @@ import {
 } from '../../src/internal/typegen.js';
 
 describe('internal/typegen', () => {
+  it('waits for sibling writes after a failure before publishing the next snapshot', async ({
+    onTestFinished,
+  }) => {
+    const firstWrite = Promise.withResolvers<void>();
+    const releaseWrite = Promise.withResolvers<void>();
+    const output = new Map<string, string>();
+    const refusal = new Error('Cannot write the first snapshot');
+    const directory = 'generated';
+    const local = join(directory, 'index.d.ts');
+    const publicTypes = join(directory, 'public.d.ts');
+    const writer = vi
+      .spyOn(io, 'writeText')
+      .mockImplementation(async (file, text) => {
+        if (file === local && text.includes('previous')) throw refusal;
+        if (file === publicTypes && text.includes('previous')) {
+          firstWrite.resolve();
+          await releaseWrite.promise;
+        }
+        output.set(file, text);
+      });
+    onTestFinished(() => writer.mockRestore());
+
+    const inventory = new DeclarationInventory(() => directory);
+    const update = (key: string) => {
+      const keywords = emptyKeywords();
+      keywords.local.add(key);
+      keywords.public.add(key);
+      inventory.update('entry.ts', keywords);
+    };
+    update('previous');
+    const failed = inventory.flush().catch((error: unknown) => error);
+    await firstWrite.promise;
+    update('current');
+    const next = inventory.flush();
+    await new Promise((resolve) => setImmediate(resolve));
+    releaseWrite.resolve();
+
+    expect(await failed).toBe(refusal);
+    await next;
+    expect(output.get(local)).toContain('current');
+    expect(output.get(publicTypes)).toContain('current');
+    expect(output.get(publicTypes)).not.toContain('previous');
+  });
+
   it('checks the size of all declarations before writing any package file', async ({
     onTestFinished,
   }) => {
