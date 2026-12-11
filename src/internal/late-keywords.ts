@@ -8,7 +8,7 @@ import { types as t, transformSync } from '@babel/core';
 import type { KeywordAllocation } from './allocation.js';
 import { KeywordError } from './diagnostics.js';
 import { keywordDigest } from './hash.js';
-import { type ChunkImports, foldKeywordImports } from './rollup-branches.js';
+import { type ChunkImports, trackKeywordImports } from './rollup-branches.js';
 
 const prefix = 'unplugin-keywords:pending:';
 const pendingKeyword = /unplugin-keywords:pending:[a-f0-9]{64}/;
@@ -65,7 +65,7 @@ export class LateKeywords {
     rollup?: {
       chunk: ChunkImports;
       chunks: Readonly<Record<string, unknown>>;
-      discarded: Set<string>;
+      discarded: Map<string, Set<string>>;
     },
   ): { code: string; map: string | null } | null {
     if (!pendingKeyword.test(code)) return null;
@@ -88,25 +88,16 @@ export class LateKeywords {
           visitor: {
             Program: {
               exit(path) {
-                if (!rollup) return;
-                const removed = foldKeywordImports(
+                if (!rollup?.chunk.dynamicImports.length) return;
+                const imports = trackKeywordImports(
                   path,
                   literals,
                   rollup.chunk,
                   rollup.chunks,
-                  (from, to) =>
-                    edits.push({
-                      ...from,
-                      value: code.slice(to.start, to.end),
-                    }),
+                  (start, end) => edits.push({ start, end, value: '(void 0)' }),
                 );
-                if (!removed.length) return;
-                const removedImports = new Set(removed);
-                for (const file of removed) rollup.discarded.add(file);
-                rollup.chunk.dynamicImports =
-                  rollup.chunk.dynamicImports.filter(
-                    (file) => !removedImports.has(file),
-                  );
+                if (imports.size)
+                  rollup.discarded.set(rollup.chunk.fileName, imports);
               },
             },
             CallExpression: (path) => {
@@ -156,8 +147,16 @@ export class LateKeywords {
       ],
     });
     if (!edits.length) return null;
-    if (sourcemap && result?.code != null && result.map)
+    if (sourcemap && result?.code != null && result.map) {
+      // Composed maps may retain the synthetic input module. Keep its
+      // mappings, but do not publish the provisional expressions as source.
+      if (result.map.sourcesContent)
+        result.map.sourcesContent = result.map.sourcesContent.map((source) => {
+          const marker = source?.match(pendingKeyword)?.[0];
+          return marker && markers?.has(marker) ? null : source;
+        });
       return { code: result.code, map: JSON.stringify(result.map) };
+    }
     let offset = 0;
     const parts: string[] = [];
     for (const edit of edits.sort((a, b) => a.start - b.start)) {

@@ -14,6 +14,7 @@ import {
   context,
   type Plugin as EsbuildPlugin,
   build as esbuildBuild,
+  transform as esbuildTransform,
 } from 'esbuild';
 import { rolldown, watch as watchRolldown } from 'rolldown';
 import { rollup, watch as watchRollup } from 'rollup';
@@ -245,7 +246,10 @@ for (const engine of ['rollup', 'rolldown'] as const) {
 for (const kind of [
   'second entry',
   'second import',
+  'computed import',
+  'custom dynamic import hook',
   'manifest',
+  'post manifest',
   'disabled tree shaking',
 ] as const) {
   test(`keeps a Rollup chunk with a surviving consumer or explicit retention (${kind})`, async (test) => {
@@ -264,6 +268,9 @@ for (const kind of [
         ...(kind === 'second import'
           ? ["export const load = () => import('./no.js');"]
           : []),
+        ...(kind === 'computed import'
+          ? ['export const load = (path) => import(path);']
+          : []),
       ].join('\n'),
     );
     await writeFile(alternate, "export const load = () => import('./no.js');");
@@ -274,19 +281,30 @@ for (const kind of [
       treeshake: kind !== 'disabled tree shaking',
       plugins: [
         rollupKeywords({ isDev: false, secret }),
+        ...(kind === 'custom dynamic import hook'
+          ? [
+              {
+                name: 'custom-dynamic-import',
+                renderDynamicImport: () => ({ left: 'import(', right: ')' }),
+              },
+            ]
+          : []),
         {
           name: 'retain-manifest-target',
-          generateBundle(_options, bundle) {
-            if (kind !== 'manifest') return;
-            const target = Object.values(bundle).find(
-              (item) =>
-                item.type === 'chunk' && item.fileName.startsWith('no-'),
-            );
-            this.emitFile({
-              type: 'asset',
-              fileName: 'manifest.json',
-              source: JSON.stringify({ alternate: target?.fileName }),
-            });
+          generateBundle: {
+            ...(kind === 'post manifest' && { order: 'post' }),
+            handler(_options, bundle) {
+              if (kind !== 'manifest' && kind !== 'post manifest') return;
+              const target = Object.values(bundle).find(
+                (item) =>
+                  item.type === 'chunk' && item.fileName.startsWith('no-'),
+              );
+              this.emitFile({
+                type: 'asset',
+                fileName: 'manifest.json',
+                source: JSON.stringify({ alternate: target?.fileName }),
+              });
+            },
           },
         },
       ],
@@ -302,12 +320,243 @@ for (const kind of [
       expect(
         rootChunk?.type === 'chunk' &&
           rootChunk.dynamicImports.some((file) => file.startsWith('no-')),
-      ).toBe(kind === 'second import' || kind === 'disabled tree shaking');
+      ).toBe(
+        kind === 'second import' ||
+          kind === 'computed import' ||
+          kind === 'custom dynamic import hook' ||
+          kind === 'post manifest' ||
+          kind === 'disabled tree shaking',
+      );
     } finally {
       await bundle.close();
     }
   });
 }
+
+test('Rollup prunes dead imports across control flow without erasing effects or hoists', async (test) => {
+  const root = await realpath(
+    await mkdtemp(join(tmpdir(), 'keyword-branch-coverage-')),
+  );
+  test.onTestFinished(() => rm(root, { recursive: true, force: true }));
+  const input = join(root, 'entry.js');
+  for (const name of [
+    'if',
+    'logical',
+    'logical-or',
+    'nullish',
+    'while',
+    'for',
+    'update',
+    'nested',
+    'tdz',
+    'live',
+    'missed-default',
+    'missed-tail',
+    'switch-match',
+    'switch-fallthrough',
+    'switch-hoisted',
+    'destructured',
+  ])
+    await writeFile(
+      join(root, `${name}.js`),
+      `globalThis.keywordBranchEvents?.push("${name}"); export const value = "${name}";`,
+    );
+  const expected = JSON.stringify(createCounter(secret)('choice'));
+  await writeFile(
+    input,
+    [
+      "import * as K from '~keywords';",
+      'let effects = 0;',
+      'let sawTDZ = false;',
+      `try { if (later !== ${expected}) import('./tdz.js'); } catch (error) { sawTDZ = error instanceof ReferenceError; }`,
+      'const later = K.choice;',
+      'const { length } = later;',
+      "export const destructured = length === later.length && import('./destructured.js');",
+      `const selected = later === ${expected};`,
+      "if ((effects++, !selected)) { var hoisted = import('./if.js'); }",
+      "export const logical = !selected && import('./logical.js');",
+      "export const logicalOr = selected || import('./logical-or.js');",
+      "export const nullish = later ?? import('./nullish.js');",
+      "while (!selected) { import('./while.js'); }",
+      "for (effects++; !selected; import('./update.js')) import('./for.js');",
+      "export async function run() { if (!selected) return import('./nested.js'); return import('./live.js'); }",
+      'export const switched = [];',
+      `switch (later) {
+        default: switched.push(import('./missed-default.js')); break;
+        case ${expected}: switched.push(import('./switch-match.js'));
+        case 'fallthrough': switched.push(import('./switch-fallthrough.js')); break;
+        case 'later': switched.push(import('./missed-tail.js'));
+      }`,
+      `switch (later) {
+        case 'unselected': function load() { return import('./switch-hoisted.js'); } break;
+        case ${expected}: switched.push(load()); break;
+      }`,
+      'export { effects, hoisted, sawTDZ };',
+    ].join('\n'),
+  );
+  const bundle = await rollup({
+    input,
+    plugins: [rollupKeywords({ isDev: false, secret })],
+  });
+  try {
+    const { output } = await bundle.write({
+      dir: join(root, 'dist'),
+      format: 'es',
+      entryFileNames: 'entry.mjs',
+      chunkFileNames: '[name]-[hash].mjs',
+    });
+    expect(output.map(({ fileName }) => fileName).sort()).toEqual([
+      expect.stringMatching(/^destructured-/),
+      'entry.mjs',
+      expect.stringMatching(/^live-/),
+      expect.stringMatching(/^switch-fallthrough-/),
+      expect.stringMatching(/^switch-hoisted-/),
+      expect.stringMatching(/^switch-match-/),
+    ]);
+    const actual = await import(
+      pathToFileURL(join(root, 'dist', 'entry.mjs')).href
+    );
+    expect(actual.effects).toBe(2);
+    expect(actual.sawTDZ).toBeTruthy();
+    expect(actual.hoisted).toBeUndefined();
+    expect(actual.logical).toBeFalsy();
+    expect(actual.logicalOr).toBeTruthy();
+    expect(actual.nullish).toBe(JSON.parse(expected));
+    expect((await actual.destructured).value).toBe('destructured');
+    expect((await actual.run()).value).toBe('live');
+    expect(
+      (await Promise.all(actual.switched)).map((module) => module.value),
+    ).toEqual(['switch-match', 'switch-fallthrough', 'switch-hoisted']);
+  } finally {
+    await bundle.close();
+  }
+});
+
+test('Rollup keeps an output when only an unrelated optimizer removes its native import', async (test) => {
+  const root = await realpath(
+    await mkdtemp(join(tmpdir(), 'keyword-final-imports-')),
+  );
+  test.onTestFinished(() => rm(root, { recursive: true, force: true }));
+  const input = join(root, 'entry.js');
+  await writeFile(join(root, 'no.js'), 'export const selected = false;');
+  await writeFile(
+    input,
+    [
+      "import * as K from '~keywords';",
+      'export const token = K.choice;',
+      "export const load = globalThis.optionalFeature ? import('./no.js') : null;",
+    ].join('\n'),
+  );
+  const bundle = await rollup({
+    input,
+    plugins: [
+      rollupKeywords({ isDev: false, secret }),
+      {
+        name: 'deployment-constant',
+        renderChunk: {
+          order: 'post',
+          async handler(code) {
+            return (
+              await esbuildTransform(code, {
+                loader: 'js',
+                minifySyntax: true,
+                define: { 'globalThis.optionalFeature': 'false' },
+              })
+            ).code;
+          },
+        },
+      },
+    ],
+  });
+  try {
+    const { output } = await bundle.generate({ format: 'es' });
+    expect(output).toHaveLength(2);
+    expect(output[0].code).not.toContain('import(');
+    expect(output[0].dynamicImports).toEqual([expect.stringMatching(/^no-/)]);
+  } finally {
+    await bundle.close();
+  }
+});
+
+test('Rollup retains a proven-dead target if a later hook uses it with a URL suffix', async (test) => {
+  const root = await realpath(
+    await mkdtemp(join(tmpdir(), 'keyword-reintroduced-import-')),
+  );
+  test.onTestFinished(() => rm(root, { recursive: true, force: true }));
+  const input = join(root, 'entry.js');
+  await writeFile(join(root, 'no.js'), 'export const selected = false;');
+  await writeFile(
+    input,
+    [
+      "import * as K from '~keywords';",
+      'export const token = K.choice;',
+      `export const original = token !== ${JSON.stringify(createCounter(secret)('choice'))} ? import('./no.js') : null;`,
+    ].join('\n'),
+  );
+  const bundle = await rollup({
+    input,
+    plugins: [
+      rollupKeywords({ isDev: false, secret }),
+      {
+        name: 'additional-import',
+        renderChunk: {
+          order: 'post',
+          handler(code, chunk) {
+            const file = chunk.dynamicImports.find((name) =>
+              name.startsWith('no-'),
+            );
+            return file
+              ? `${code}\nexport const load = () => import(${JSON.stringify(`./${file}?reload=1`)});`
+              : null;
+          },
+        },
+      },
+    ],
+  });
+  try {
+    const { output } = await bundle.generate({ format: 'es' });
+    expect(output).toHaveLength(2);
+    expect(output[0].dynamicImports).toEqual([expect.stringMatching(/^no-/)]);
+    expect(output[0].code).toContain('?reload=1');
+  } finally {
+    await bundle.close();
+  }
+});
+
+test('esbuild source maps keep authored sources without exposing provisional expressions', async (test) => {
+  const root = await realpath(
+    await mkdtemp(join(tmpdir(), 'keyword-esbuild-maps-')),
+  );
+  test.onTestFinished(() => rm(root, { recursive: true, force: true }));
+  const entry = join(root, 'entry.js');
+  const outfile = join(root, 'bundle.js');
+  const source =
+    "import * as K from '~keywords'; export const result = K.privateField;";
+  await writeFile(entry, source);
+  const { outputFiles } = await esbuildBuild({
+    absWorkingDir: root,
+    entryPoints: [entry],
+    bundle: true,
+    write: false,
+    outfile,
+    format: 'esm',
+    sourcemap: 'both',
+    plugins: [esbuildKeywords({ isDev: false, secret })],
+  });
+  const javascript = outputFiles.find((file) => file.path === outfile);
+  const map = outputFiles.find((file) => file.path === `${outfile}.map`);
+  expect.assert(javascript && map);
+  expect(javascript.text).not.toMatch(
+    /privateField|unplugin-keywords:pending:/,
+  );
+  const inline = /sourceMappingURL=data:application\/json;base64,(\S+)/.exec(
+    javascript.text,
+  )?.[1];
+  expect.assert(inline);
+  expect(Buffer.from(inline, 'base64').toString()).toBe(map.text);
+  expect(map.text).not.toContain('unplugin-keywords:pending:');
+  expect(JSON.parse(map.text).sourcesContent).toContain(source);
+});
 
 test('fixed-name esbuild output stays identical when module loading order changes between rebuilds', async (test) => {
   const root = await realpath(

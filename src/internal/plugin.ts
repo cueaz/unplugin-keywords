@@ -42,14 +42,21 @@ import {
 } from './modules.js';
 import { type NativeCompiler, NativeKeywordBuild } from './native-keywords.js';
 import { type Options, validateOptions } from './options.js';
-import { type ChunkImports, removeDiscardedChunks } from './rollup-branches.js';
+import {
+  type ChunkImports,
+  reconcileKeywordImports,
+} from './rollup-branches.js';
 import {
   extractSourceKeywords,
   keywordCandidate,
   transformDevelopmentCode,
   transformWithBindings,
 } from './transform.js';
-import { keywordVirtualId, VirtualKeywords } from './virtual-keywords.js';
+import {
+  keywordVirtualId,
+  opaqueKeywordRequest,
+  VirtualKeywords,
+} from './virtual-keywords.js';
 
 export type { Options } from './options.js';
 
@@ -57,12 +64,11 @@ const runtimeId = /^\0|\.(?:[cm]?[jt]s|[jt]sx)(?:$|\?)/;
 const declarationId = /\.d\.[cm]?ts(?:$|\?)/;
 const typedId = /\.(?:[cm]?ts|tsx)$/;
 const nativeModule = /^~keywords(?:-internal)?(?:\/|$)/;
-const nativeRequest = /^\0m\/v[a-f0-9]{40}$/;
 const viteDevModule = /^\0~keywords-internal\//;
 const mapHeader = Buffer.from(keywordMapHeader);
 
 const isKeywordRequest = (id: string): boolean =>
-  isKeywordModule(id) || nativeRequest.test(id);
+  isKeywordModule(id) || opaqueKeywordRequest.test(id);
 
 const externalKeyword = (): KeywordError =>
   new KeywordError(
@@ -144,12 +150,13 @@ interface KeywordProject {
 export const createKeywordPlugin = (
   options: Options,
   meta: Parameters<UnpluginFactory<Options, false>>[1],
-  project: KeywordProject = { root: process.cwd() },
+  project?: KeywordProject,
 ): ReturnType<UnpluginFactory<Options, false>> => {
   validateOptions(options);
   const { isDev, secret, exportMap = false } = options;
-  let root = project.root;
-  let serve = project.serve ?? false;
+  let root = project?.root ?? process.cwd();
+  let serve = project?.serve ?? false;
+  const sharedRollup = !project && meta.framework === 'rollup';
   const esbuildSources =
     meta.framework === 'esbuild' ? new Set<string>() : undefined;
   const virtualKeywords = new VirtualKeywords(
@@ -157,7 +164,7 @@ export const createKeywordPlugin = (
     secret,
   );
   const late = new LateKeywords(secret);
-  const discardedChunks = new WeakMap<object, Set<string>>();
+  const discardedImports = new WeakMap<object, Map<string, Set<string>>>();
   const outputEngine =
     meta.framework === 'rollup' ||
     meta.framework === 'rolldown' ||
@@ -241,8 +248,9 @@ export const createKeywordPlugin = (
       native?.compilation ??
       native?.build ??
       context.environment ??
-      // Rollup shares this function between the input and output contexts.
-      (meta.framework === 'rollup' ? context.getModuleInfo : undefined)
+      // Raw registrations may be shared. The public adapter creates a
+      // separate plugin instance for each build.
+      (sharedRollup ? context.getModuleInfo : undefined)
     );
   };
   const scopes = new WeakMap<object, KeywordAllocation>();
@@ -290,14 +298,14 @@ export const createKeywordPlugin = (
   let fallbackInventory: DeclarationInventory | undefined;
   const inventoryForBuild = (): DeclarationInventory | undefined => {
     if (managedByBazel) return;
-    if (project.inventory) return project.inventory();
+    if (project?.inventory) return project.inventory();
     fallbackInventory ??= new DeclarationInventory(() =>
       join(root, 'node_modules', VIRTUAL_MODULE_ID),
     );
     return fallbackInventory;
   };
   let onError =
-    project.onError ??
+    project?.onError ??
     ((error: unknown): void => {
       console.warn(error);
     });
@@ -368,7 +376,7 @@ export const createKeywordPlugin = (
         options: { sourcemap?: boolean | string },
         output?: { chunks?: Readonly<Record<string, unknown>> },
       ) {
-        const discarded = discardedChunks.get(options);
+        const discarded = discardedImports.get(options);
         return late.replace(
           code,
           chunk.fileName,
@@ -389,9 +397,9 @@ export const createKeywordPlugin = (
         bundle: OutputBundle,
         isWrite: boolean,
       ) {
-        const discarded = discardedChunks.get(options);
+        const discarded = discardedImports.get(options);
         if (discarded?.size)
-          removeDiscardedChunks(bundle as RollupOutputBundle, discarded);
+          reconcileKeywordImports(bundle as RollupOutputBundle, discarded);
         verifyOutput(bundle);
         verifyMap(mapPath(), options, bundle);
         if (!isWrite) await writeMap(this);
@@ -464,8 +472,18 @@ export const createKeywordPlugin = (
       shouldTransformCachedModule: restoreCachedRoutes,
       ...outputHooks,
       renderStart(output, input) {
-        if (output.format === 'es' && input.treeshake !== false)
-          discardedChunks.set(output, new Set());
+        if (
+          output.format === 'es' &&
+          input.treeshake !== false &&
+          ![...input.plugins, ...output.plugins].some(
+            ({ renderDynamicImport, generateBundle }) =>
+              renderDynamicImport ||
+              (generateBundle !== outputHooks.generateBundle &&
+                typeof generateBundle === 'object' &&
+                generateBundle.order === 'post'),
+          )
+        )
+          discardedImports.set(output, new Map());
       },
       buildEnd(error) {
         if (!error) completeOutput(this, this.getModuleIds());
@@ -717,13 +735,13 @@ export const createKeywordPlugin = (
       filter: {
         id: {
           include: nativeBindingRoute
-            ? [nativeModule, nativeRequest]
+            ? [nativeModule, opaqueKeywordRequest]
             : nativeModule,
         },
       },
       handler(id) {
         try {
-          if (nativeBindingRoute && nativeRequest.test(id)) {
+          if (nativeBindingRoute && opaqueKeywordRequest.test(id)) {
             const resolved = fromRequest(id);
             if (virtualKeywords.get(resolved)) return resolved;
             throw new KeywordError(

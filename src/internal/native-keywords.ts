@@ -4,7 +4,6 @@
  * SPDX-License-Identifier: MIT
  */
 
-import { basename } from 'node:path';
 import { KeywordAllocation } from './allocation.js';
 import { PLUGIN_NAME } from './constants.js';
 import { KeywordError } from './diagnostics.js';
@@ -14,11 +13,13 @@ import {
   addBinding,
   isKeywordModule,
   type KeywordBinding,
+  parseKeywordBinding,
   renderBinding,
 } from './modules.js';
-import type { VirtualKeywords } from './virtual-keywords.js';
-
-const nativeRequest = /^\0m\/v[a-f0-9]{40}$/;
+import {
+  opaqueKeywordRequest,
+  type VirtualKeywords,
+} from './virtual-keywords.js';
 
 const unresolvedKeyword = () =>
   new KeywordError(
@@ -58,9 +59,10 @@ interface BuildCompilation extends NativeCompilation {
   >;
   moduleGraph: {
     getModule(dependency: object): GraphModule | null;
-    getOutgoingConnections(
-      module: GraphModule,
-    ): Iterable<{ module: GraphModule | null }>;
+    getOutgoingConnections(module: GraphModule): Iterable<{
+      dependency?: { request?: string } | null;
+      module: GraphModule | null;
+    }>;
   };
   rebuildModule(
     module: GraphModule,
@@ -68,7 +70,10 @@ interface BuildCompilation extends NativeCompilation {
   ): void;
 }
 
-const reachableModules = function* (compilation: BuildCompilation) {
+const reachableModules = function* (
+  compilation: BuildCompilation,
+  visitRequest: (module: GraphModule, request: string) => void,
+) {
   const graph = compilation.moduleGraph;
   const pending: GraphModule[] = [];
   const seen = new Set<string>();
@@ -87,8 +92,13 @@ const reachableModules = function* (compilation: BuildCompilation) {
     if (seen.has(id)) continue;
     seen.add(id);
     yield module;
-    for (const connection of graph.getOutgoingConnections(module))
-      if (connection.module) pending.push(connection.module);
+    for (const connection of graph.getOutgoingConnections(module)) {
+      const target = connection.module;
+      if (!target) continue;
+      const request = connection.dependency?.request;
+      if (typeof request === 'string') visitRequest(target, request);
+      pending.push(target);
+    }
   }
 };
 
@@ -148,7 +158,7 @@ const guardNativeOutputs = (
           module instanceof ExternalModule &&
           typeof module.userRequest === 'string' &&
           (isKeywordModule(module.userRequest) ||
-            nativeRequest.test(module.userRequest))
+            opaqueKeywordRequest.test(module.userRequest))
         ) {
           compilation.errors.push(unresolvedKeyword());
           return;
@@ -215,22 +225,27 @@ export class NativeKeywordBuild {
         const keys = emptyKeywords();
         const leaves = new Map<string, GraphModule>();
         try {
-          for (const module of reachableModules(compilation)) {
+          const modules = reachableModules(compilation, (target, request) => {
+            // Graph dependencies retain the original specifier after resolution.
+            let id = request;
+            if (!opaqueKeywordRequest.test(request)) {
+              if (!isKeywordModule(request)) return;
+              const route = parseKeywordBinding(request, this.isDev);
+              if (!route) throw unresolvedKeyword();
+              id = this.virtualKeywords.resolve(request, route);
+            }
+            if (leaves.has(id)) return;
+            const route = this.virtualKeywords.get(id);
+            if (!route || target instanceof compiler.webpack.ExternalModule)
+              throw unresolvedKeyword();
+            leaves.set(id, target);
+            addBinding(keys, route);
+          });
+          for (const module of modules) {
             const resource = module.resource;
             if (!resource) continue;
             const graph = this.#graphs.get(resource);
             if (graph) plan.setObjectChecks(resource, graph);
-            // unplugin's Webpack adapter concatenates the prefix, while its
-            // Rspack adapter places the encoded ID inside the virtual directory.
-            const encoded = /^(?:_virtual_)?(%00m%2Fv[a-f0-9]{40})$/.exec(
-              basename(resource),
-            )?.[1];
-            if (!encoded) continue;
-            const id = decodeURIComponent(encoded);
-            const route = this.virtualKeywords.get(id);
-            if (!route) throw unresolvedKeyword();
-            leaves.set(id, module);
-            addBinding(keys, route);
           }
           plan.complete(keys, 'prefix');
           this.#finalized.add(plan);

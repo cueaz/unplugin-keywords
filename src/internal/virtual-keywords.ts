@@ -9,6 +9,7 @@ import { keywordDigest } from './hash.js';
 import { type KeywordBinding, parseKeywordBinding } from './modules.js';
 
 export const keywordVirtualId = /^(?:\0)?m\/v[a-f0-9]{40}$/;
+export const opaqueKeywordRequest = /^\0m\/v[a-f0-9]{40}$/;
 
 export class VirtualKeywords {
   readonly #ids = new Map<string, string>();

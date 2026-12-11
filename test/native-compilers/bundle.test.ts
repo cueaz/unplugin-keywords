@@ -7,6 +7,7 @@
 import {
   mkdir,
   mkdtemp,
+  readdir,
   readFile,
   realpath,
   rm,
@@ -146,9 +147,15 @@ const compile = async (
 for (const { name, createCompiler } of [
   {
     name: 'webpack',
-    createCompiler: (root: string, external: boolean, exportMap?: string) =>
+    createCompiler: (
+      root: string,
+      external: boolean,
+      exportMap?: string,
+      cacheDirectory?: string,
+    ) =>
       webpack({
         ...bundlerOptions(root),
+        cache: cacheDirectory ? { type: 'filesystem', cacheDirectory } : false,
         ...(external && {
           externalsType: 'commonjs',
           externals: externalKeywords,
@@ -162,9 +169,20 @@ for (const { name, createCompiler } of [
   },
   {
     name: 'Rspack',
-    createCompiler: (root: string, external: boolean, exportMap?: string) =>
+    createCompiler: (
+      root: string,
+      external: boolean,
+      exportMap?: string,
+      cacheDirectory?: string,
+    ) =>
       rspack({
         ...bundlerOptions(root),
+        cache: cacheDirectory
+          ? {
+              type: 'persistent',
+              storage: { type: 'filesystem', directory: cacheDirectory },
+            }
+          : false,
         ...(external && {
           externalsType: 'commonjs',
           externals: externalKeywords,
@@ -297,6 +315,34 @@ for (const { name, createCompiler } of [
     );
     await expect(readFile(map)).rejects.toMatchObject({ code: 'ENOENT' });
     await verifyNoOutput(root);
+  });
+
+  test(`${name} preserves finalized output with a persistent cache across compiler instances`, async (context) => {
+    const root = await project(context);
+    const cache = join(root, 'cache');
+    const map = pluginOptions(root).exportMap;
+    const code = join(root, 'dist', 'bundle.cjs');
+    const snapshot = () => Promise.all([readFile(code), readFile(map)]);
+    const bundle = async (cacheDirectory?: string) => {
+      const stats = await compile(
+        createCompiler(root, false, map, cacheDirectory),
+      );
+      expect(stats.toString({ all: false, errors: true })).toBe('');
+      return snapshot();
+    };
+    const cold = await bundle(cache);
+    expect(await readdir(cache)).not.toHaveLength(0);
+    expect(await bundle(cache)).toEqual(cold);
+
+    const entry = join(root, 'entry.mjs');
+    const source = await readFile(entry, 'utf8');
+    await writeFile(
+      entry,
+      source.replace('K.privateFieldA,', 'K.added, K.privateFieldA,'),
+    );
+    const changed = await bundle(cache);
+    expect(changed).not.toEqual(cold);
+    expect(await bundle()).toEqual(changed);
   });
 }
 
