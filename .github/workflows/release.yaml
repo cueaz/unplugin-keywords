@@ -4,45 +4,58 @@ on:
   push:
     branches: [main]
 
-permissions:
-  contents: write
-  issues: write
-  pull-requests: write
-  id-token: write
+permissions: {}
 
 jobs:
-  release:
+  prepare:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    outputs:
+      created: ${{ steps.release.outputs.release_created }}
+      ref: ${{ steps.release.outputs.sha }}
+      tag: ${{ steps.release.outputs.tag_name }}
     steps:
       - uses: googleapis/release-please-action@668c1de704f17c706ec89857d41bc761a4835d9a # v5.0.2
         id: release
+
+  verify:
+    needs: prepare
+    if: ${{ needs.prepare.outputs.created == 'true' && needs.prepare.outputs.ref != '' }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/check.yaml
+    with:
+      ref: ${{ needs.prepare.outputs.ref }}
+
+  publish:
+    needs: [prepare, verify]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+    steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: ${{ steps.release.outputs.release_created }}
         with:
-          ref: refs/tags/${{ steps.release.outputs.tag_name }}
+          ref: ${{ needs.prepare.outputs.ref }}
           persist-credentials: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        if: ${{ steps.release.outputs.release_created }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        if: ${{ steps.release.outputs.release_created }}
         with:
           node-version: 'lts/*'
           cache: 'pnpm'
       - run: pnpm ci
-        if: ${{ steps.release.outputs.release_created }}
       - run: pnpm run build
-        if: ${{ steps.release.outputs.release_created }}
       - run: |
           archive=unplugin-keywords-bazel.tar.gz
           node bazel/package.ts "$RUNNER_TEMP/$archive" "$RUNNER_TEMP/unplugin-keywords.tgz"
           (cd "$RUNNER_TEMP" && sha256sum "$archive" > "$archive.sha256")
-        if: ${{ steps.release.outputs.release_created }}
       - run: |
           archive="$RUNNER_TEMP/unplugin-keywords-bazel.tar.gz"
           gh release upload "$RELEASE_TAG" "$archive" "$archive.sha256"
-        if: ${{ steps.release.outputs.release_created }}
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ steps.release.outputs.tag_name }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
       - run: pnpm publish "$RUNNER_TEMP/unplugin-keywords.tgz"
-        if: ${{ steps.release.outputs.release_created }}
