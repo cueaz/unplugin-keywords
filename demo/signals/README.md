@@ -23,8 +23,8 @@ Compilation via `tsdown` confirms the uncompressed byte reduction and the gzip s
 $ NO_IMAGE=1 pnpm build --no-color
   ...
   ℹ dist/original.min.js      6.86 kB │ gzip: 2.09 kB
-  ℹ dist/keywordified.min.js  5.17 kB │ gzip: 2.01 kB
-  ℹ 2 files, total: 12.03 kB
+  ℹ dist/keywordified.min.js  5.16 kB │ gzip: 2.00 kB
+  ℹ 2 files, total: 12.02 kB
   ✔ Build complete in 324ms
 ```
 
