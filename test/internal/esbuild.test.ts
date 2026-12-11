@@ -7,11 +7,111 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { build, context } from 'esbuild';
+import { build, context, type PluginBuild } from 'esbuild';
 import { describe, expect, it } from 'vitest';
 import keywords from '../../src/esbuild.js';
 
 describe('esbuild keyword integration', () => {
+  it.for([
+    { format: 'esm', metafile: false },
+    { format: 'cjs', metafile: false },
+    { format: 'esm', metafile: true },
+  ] as const)(
+    'rejects opaque external imports in $format memory output with metafile $metafile',
+    async ({ format, metafile }, { onTestFinished }) => {
+      const root = await mkdtemp(join(tmpdir(), 'esbuild-externals-'));
+      onTestFinished(() => rm(root, { recursive: true, force: true }));
+      const entry = join(root, 'entry.js');
+      const outfile = join(root, 'out.js');
+      const mapFile = join(root, 'private.json');
+      await writeFile(
+        entry,
+        "import * as K from '~keywords'; export const value = K.privateField;",
+      );
+      await expect(
+        build({
+          absWorkingDir: root,
+          entryPoints: [entry],
+          outfile,
+          format,
+          bundle: true,
+          write: false,
+          metafile,
+          logLevel: 'silent',
+          plugins: [
+            {
+              name: 'external-resolver',
+              setup(api: PluginBuild) {
+                api.onResolve({ filter: /.*/ }, ({ path }) =>
+                  path.startsWith('\0m/v') ? { path, external: true } : null,
+                );
+              },
+            },
+            keywords({ isDev: false, secret: 'fixture', exportMap: mapFile }),
+          ],
+        }),
+      ).rejects.toThrow(
+        'An unresolved keyword import reached an application bundle',
+      );
+      for (const path of [outfile, mapFile])
+        await expect(readFile(path)).rejects.toMatchObject({ code: 'ENOENT' });
+    },
+  );
+
+  it('protects files written by esbuild when external resolvers are present', async ({
+    onTestFinished,
+  }) => {
+    const root = await mkdtemp(join(tmpdir(), 'esbuild-write-order-'));
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    const entry = join(root, 'entry.js');
+    const outfile = join(root, 'out.js');
+    await writeFile(
+      entry,
+      "import * as K from '~keywords'; export const value = K.privateField;",
+    );
+    const keywordPlugin = keywords({ isDev: false, secret: 'fixture' });
+    const external = {
+      name: 'external-resolver',
+      setup(api: PluginBuild) {
+        api.onResolve({ filter: /.*/ }, ({ path }) =>
+          path.startsWith('\0m/v') ? { path, external: true } : null,
+        );
+      },
+    };
+    const options = {
+      absWorkingDir: root,
+      entryPoints: [entry],
+      outfile,
+      format: 'esm' as const,
+      bundle: true,
+      logLevel: 'silent' as const,
+    };
+    await expect(
+      build({ ...options, plugins: [external, keywordPlugin] }),
+    ).rejects.toThrow('Place the keyword plugin first');
+    await expect(readFile(outfile)).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(
+      build({
+        ...options,
+        write: false,
+        plugins: [
+          external,
+          keywordPlugin,
+          {
+            name: 'configure-disk-output',
+            setup(api: PluginBuild) {
+              api.initialOptions.write = true;
+            },
+          },
+        ],
+      }),
+    ).rejects.toThrow('Place the keyword plugin first');
+    await expect(readFile(outfile)).rejects.toMatchObject({ code: 'ENOENT' });
+    await build({ ...options, plugins: [keywordPlugin, external] });
+    const code = await readFile(outfile, 'utf8');
+    expect(code).not.toMatch(/from |privateField|unplugin-keywords:pending:/);
+  });
+
   it('rejects a private map inside the configured output directory', async ({
     onTestFinished,
   }) => {

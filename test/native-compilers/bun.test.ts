@@ -47,7 +47,7 @@ const runBuilds = async (
         build.onResolve({ filter: /^~keywords-internal\\// }, ({ path }) => ({ path, external: true }));
       },
     };
-    const results = await Promise.all(builds.map(async (config, index) => {
+    const results = await Promise.all(builds.map(async ({ outdir, ...config }, index) => {
       try {
         const delay = {
           name: 'change-load-order',
@@ -59,7 +59,16 @@ const runBuilds = async (
             });
           },
         };
-        const { success } = await Bun.build({ ...config, external, plugins: [delay, workspaceResolver, plugin] });
+        const buffered = Boolean(slowFiles?.[index]);
+        const { success, outputs } = await Bun.build({
+          ...config,
+          external,
+          ...(buffered ? {} : { outdir }),
+          plugins: buffered ? [delay, workspaceResolver, plugin] : [plugin, workspaceResolver],
+        });
+        if (success && buffered) {
+          for (const output of outputs) await Bun.write(outdir + '/' + output.path, output);
+        }
         return { success };
       } catch (error) {
         if (error instanceof AggregateError && error.errors.length)
@@ -209,6 +218,69 @@ test('rejects an external keyword binding before publishing the bundle', async (
     code: 'ENOENT',
   });
 });
+
+test.each(['memory', 'disk', 'disk configured by a later plugin'])(
+  'rejects a keyword import intercepted by an earlier resolver for %s output',
+  async (outputMode) => {
+    const options = await project(
+      "import * as K from '~keywords'; export const value = K.internalField;",
+    );
+    const entry = new URL('../../dist/bun.js', import.meta.url).href;
+    const script = `
+      import keywords from ${JSON.stringify(entry)};
+      const { outdir, ...config } = ${JSON.stringify(options)};
+      const earlierResolver = {
+        name: 'external-resolver',
+        setup(build) {
+          build.onResolve({ filter: /.*/ }, ({ path }) => {
+            if (path.charCodeAt(0) === 0) return { path, external: true };
+          });
+        },
+      };
+      const configureOutput = {
+        name: 'configure-disk-output',
+        setup(build) { build.config.outdir = outdir; },
+      };
+      try {
+        const result = await Bun.build({
+          ...config,
+          ...(${outputMode === 'disk'} ? { outdir } : {}),
+          plugins: [
+            earlierResolver,
+            keywords({ isDev: false, secret: 'fixture', exportMap: true }),
+            ...(${outputMode === 'disk configured by a later plugin'} ? [configureOutput] : []),
+          ],
+        });
+        console.log(JSON.stringify({ success: result.success, messages: result.logs.map(log => log.message) }));
+      } catch (error) {
+        console.log(JSON.stringify({ success: false, messages: [error.message] }));
+      }
+    `;
+    const result = JSON.parse(
+      execFileSync('bun', ['--eval', script], {
+        encoding: 'utf8',
+        timeout: 30_000,
+      }),
+    );
+    expect(result).toEqual({
+      success: false,
+      messages: [
+        expect.stringContaining(
+          outputMode === 'memory'
+            ? 'An unresolved keyword import'
+            : 'Place the keyword plugin first',
+        ),
+      ],
+    });
+    for (const file of [
+      bundle(options.root),
+      declarations(options.root),
+      map(options.root),
+    ]) {
+      await expect(readFile(file)).rejects.toMatchObject({ code: 'ENOENT' });
+    }
+  },
+);
 
 test('rejects a private map inside the configured output directory', async () => {
   const options = await project(
