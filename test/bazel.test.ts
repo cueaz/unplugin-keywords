@@ -18,6 +18,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { gunzipSync } from 'node:zlib';
 import { expect, test } from 'vitest';
 
 const expectDiagnostic = (
@@ -133,6 +134,10 @@ test('builds the released Bazel module and checks its application bundles', asyn
   });
   const archiveBytes = await readFile(bazelArchive);
   expect(archiveBytes.readUInt32LE(4)).toBe(0);
+  const header = gunzipSync(archiveBytes).subarray(0, 512);
+  // ustar stores the numeric owner and group as two eight-byte octal fields.
+  expect(Number.parseInt(header.toString('ascii', 108, 116), 8)).toBe(0);
+  expect(Number.parseInt(header.toString('ascii', 116, 124), 8)).toBe(0);
   expect(await readFile(rebuiltBazelArchive)).toEqual(archiveBytes);
   const files = execFileSync('tar', ['-tzf', npmTarball], {
     encoding: 'utf8',

@@ -55,6 +55,7 @@ const keywords = (options: Options): Plugin => {
         root: config.root,
         serve: config.command === 'serve',
         inventory,
+        inventoryScope: environment.name,
         onError: (error) => config.logger.error(String(error)),
       }),
     ).vite;

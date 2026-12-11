@@ -208,7 +208,14 @@ def keyword_ts_project(
     elif kwargs.get("validate", True) and "validator" not in kwargs:
         fail("Set validator to the validator for the custom tsc, or use validate = False.", attr = "validator")
 
-    kwargs.setdefault("tsc_worker", _TSC_WORKER)
+    worker = kwargs.get("tsc_worker")
+    if type(worker) == "string":
+        worker = native.package_relative_label(worker)
+    if worker == None or worker == _TSC_WORKER:
+        # The resolved Label bypasses rules_ts's check against its default
+        # string label. Native TypeScript has no default persistent worker.
+        kwargs["tsc_worker"] = _TSC_WORKER
+        kwargs["supports_workers"] = 0
     kwargs.setdefault("validator", _VALIDATOR)
     kwargs.setdefault("supports_workers", 0)
 

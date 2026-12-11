@@ -23,5 +23,6 @@ keyword_ts_project(
     srcs = ["javascript-only.ts"],
     declaration = False,
     extends = "//config:shared",
+    supports_workers = 1,
     tsconfig = "javascript-only.json",
 )
