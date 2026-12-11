@@ -7,5 +7,7 @@ ts_project(
     declaration = True,
     supports_workers = 0,
     transpiler = "tsc",
+    tsc = "@unplugin_keywords//:keyword_tsc",
+    validator = "@unplugin_keywords//:keyword_validator",
     visibility = ["//visibility:public"],
 )

@@ -13,9 +13,9 @@ archive_override(
 )
 ```
 
-The module supplies its own action tools. It shares the TypeScript repository selected by the root workspace's `rules_ts` extension, including a selection made with `version_from`. With the module default, `rules_ts` reads the TypeScript version from the release lockfile. The config action and the compile both use that package. A custom `tsc` executable takes an explicit `typescript` package directory and a matching validator if validation is enabled.
+The module supplies its own action tools. It uses the TypeScript version selected by the root workspace's `rules_ts` extension, including a selection made with `version_from`. With the module default, the release lockfile supplies the compiler and its platform packages. The config action, validator, and compile use the same TypeScript version. A custom `tsc` executable takes an explicit `typescript` package directory and a matching validator if validation is enabled.
 
-The Bazel integration requires TypeScript 7.1 or later and a version of `rules_ts` that includes the selected compiler and its platform packages. The test fixture patches `rules_ts` 3.10.1 for TypeScript 7.1.1-rc. The release archive does not apply that preview patch to consumer workspaces.
+The Bazel integration requires TypeScript 7.1 or later. A workspace selecting a different version from the release lockfile needs a `rules_ts` release that includes that compiler and its platform packages.
 
 ## TypeScript targets
 
@@ -35,6 +35,8 @@ keyword_ts_project(
 List each target's own sources in `srcs` and declare dependencies through `deps`. An ordinary `ts_project` or `js_library` can forward public keyword metadata to a downstream keyword-aware target. A project that type-checks declarations importing `~keywords` also needs keyword aliases in its own configuration, even when its source only re-exports a dependency. The macro preserves the base config's TypeScript aliases and adds the three keyword aliases for the current target. The `tsconfig` parameter takes a file label or a `ts_config` target. Use `ts_config` to supply an inheritance chain to the sandbox.
 
 Use Bazel `deps` for dependencies between keyword-aware projects. TypeScript project references to ordinary composite targets are preserved. A TypeScript reference resolves declarations with the referenced project's own compiler options, so a referenced config must provide its own module resolution.
+
+To share the module's compiler with an ordinary `ts_project`, set `tsc = "@unplugin_keywords//:keyword_tsc"`, `validator = "@unplugin_keywords//:keyword_validator"`, and `supports_workers = 0`. This also lets ordinary targets use the lockfile compiler before `rules_ts` mirrors that version.
 
 Use `bazel build :ui_types` to build the validated declarations. The wrapper also exposes the separate `_typecheck` outputs and tests when `rules_ts` generates them.
 

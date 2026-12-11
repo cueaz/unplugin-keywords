@@ -1,9 +1,12 @@
 load("@aspect_rules_js//js:defs.bzl", "js_binary", "js_library")
 load("@keywords_npm//:defs.bzl", "npm_link_all_packages")
+load("//bazel:compiler.bzl", "keyword_typescript_tools")
 
 package(default_visibility = ["//bazel:__pkg__"])
 
 npm_link_all_packages(dev = False)
+
+keyword_typescript_tools(name = "keyword")
 
 js_binary(
     name = "keyword_config",

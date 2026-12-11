@@ -54,18 +54,6 @@ test('builds the released Bazel module and checks its application bundles', asyn
   const { version: compilerVersion } = JSON.parse(
     await readFile(fileURLToPath(compilerManifest), 'utf8'),
   ) as { version: string };
-  // Stable compiler releases exercise the registry rules without this patch.
-  const previewPatch = compilerVersion.includes('-')
-    ? 'rules-ts-typescript-preview.patch'
-    : undefined;
-  const rulesTsOverride = previewPatch
-    ? `single_version_override(
-    module_name = "aspect_rules_ts",
-    patches = ["//:${previewPatch}"],
-    patch_strip = 1,
-)
-`
-    : '';
   const standalone = join(root, 'standalone');
   const bazelStartup = ['--batch', '--nosystem_rc', '--nohome_rc'];
   let started = false;
@@ -221,12 +209,15 @@ test('builds the released Bazel module and checks its application bundles', asyn
     urls = [${JSON.stringify(archiveSource)}],
     sha256 = ${JSON.stringify(sha256)},
 )
-${rulesTsOverride}
 typescript = use_extension("@aspect_rules_ts//ts:extensions.bzl", "typescript")
-typescript.deps(version = ${JSON.stringify(compilerVersion)})
+typescript.deps(version_from = "@npm//:typescript/resolved.json")
 use_repo(typescript, "npm_typescript")
 `,
   );
+  const consumerManifest = join(root, 'package.json');
+  const consumerPackage = JSON.parse(await readFile(consumerManifest, 'utf8'));
+  consumerPackage.devDependencies = { typescript: compilerVersion };
+  await writeFile(consumerManifest, JSON.stringify(consumerPackage));
   execFileSync(
     'pnpm',
     ['install', '--lockfile-only', '--ignore-scripts', '--prefer-offline'],
@@ -254,7 +245,10 @@ use_repo(typescript, "npm_typescript")
     '//packages/modes:javascript_only',
   ]);
   expect(
-    bazel(['run', '@npm_typescript//:tsc', '--', '--version'], 'pipe').trim(),
+    bazel(
+      ['run', '@unplugin_keywords//:keyword_tsc', '--', '--version'],
+      'pipe',
+    ).trim(),
   ).toBe(`Version ${compilerVersion}`);
   const { actions, targets } = JSON.parse(
     bazel(
@@ -490,15 +484,8 @@ use_repo(typescript, "npm_typescript")
   await mkdir(standalone);
   const writeStandalone = (file: string, content: string) =>
     writeFile(join(standalone, file), content);
-  if (previewPatch) {
-    await copy(
-      `test/bazel-fixture/${previewPatch}`,
-      `standalone/${previewPatch}`,
-    );
-  }
   const moduleFile = `module(name = "standalone")
 bazel_dep(name = "unplugin_keywords", version = ${JSON.stringify(version)})
-${rulesTsOverride}
 local_path_override(
     module_name = "aspect_tools_telemetry",
     path = "third_party/telemetry_disabled",
