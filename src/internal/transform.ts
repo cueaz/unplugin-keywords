@@ -5,6 +5,7 @@
  */
 
 import {
+  type InputOptions,
   type NodePath,
   type PluginObject,
   types as t,
@@ -37,6 +38,11 @@ import { collectObjectPropertyChecks } from './object-properties.js';
 
 export type { KeywordSet } from './model.js';
 
+export const bundleParserOptions = {
+  allowReturnOutsideFunction: true,
+  plugins: ['jsx', 'decorators', 'decoratorAutoAccessors'],
+} satisfies NonNullable<InputOptions['parserOpts']>;
+
 export interface TransformResult {
   readonly code: string;
   readonly map: string | null;
@@ -57,7 +63,7 @@ interface Occurrence {
   readonly path: NodePath;
   readonly imported: Imported;
   readonly key: string;
-  readonly kind: 'value' | 'query' | 'jsx';
+  readonly kind: 'value' | 'query' | 'jsx' | 'export';
 }
 
 function fail(
@@ -93,11 +99,37 @@ const staticString = (node: t.Node): string | undefined => {
   return parts.join('');
 };
 
+const indexedTypeKeys = (query: NodePath<t.TSTypeQuery>) => {
+  const index = query.parentPath;
+  if (!index.isTSIndexedAccessType() || index.node.objectType !== query.node)
+    return undefined;
+  const types = [index.node.indexType];
+  const keys = new Set<string>();
+  while (types.length) {
+    const type = types.pop()!;
+    if (t.isTSUnionType(type)) {
+      for (const member of type.types) types.push(member);
+      continue;
+    }
+    const key = t.isTSLiteralType(type)
+      ? staticString(type.literal)
+      : undefined;
+    if (key === undefined) return undefined;
+    keys.add(key);
+  }
+  return { path: index, keys: [...keys] };
+};
+
 const typeSpace = (path: NodePath): boolean => {
   let current = path;
   while (current.parentPath) {
     const parent = current.parentPath;
     if (parent.isTSTypeQuery()) return false;
+    if (
+      parent.isExportSpecifier({ exportKind: 'type' }) ||
+      parent.isExportNamedDeclaration({ exportKind: 'type' })
+    )
+      return true;
     if (
       'computed' in parent.node &&
       parent.node.computed &&
@@ -326,14 +358,12 @@ const analyze = (
         'A type-only keyword import cannot be used at runtime.',
       );
     assertRead(reference, file);
-    if (imported.keyword !== undefined)
-      occurrence(
-        reference,
-        imported,
-        imported.keyword,
-        reference.isJSXIdentifier() ? 'jsx' : 'value',
-      );
-    else if (
+    if (imported.keyword !== undefined) {
+      let kind: Occurrence['kind'] = 'value';
+      if (parent.isExportSpecifier()) kind = 'export';
+      else if (reference.isJSXIdentifier()) kind = 'jsx';
+      occurrence(reference, imported, imported.keyword, kind);
+    } else if (
       parent.isMemberExpression() &&
       parent.node.object === reference.node
     ) {
@@ -436,6 +466,9 @@ const analyze = (
       ) {
         if (route.keyword !== undefined)
           inventory.add(route.namespace, route.keyword);
+        else
+          for (const key of indexedTypeKeys(query)?.keys ?? [])
+            inventory.add(route.namespace, key);
         return;
       }
       if (
@@ -483,15 +516,14 @@ const analyze = (
       } else if (t.isTSQualifiedName(expr))
         occurrence(path, imported, expr.right.name, 'query');
       else {
-        const parent = path.parentPath,
-          key =
-            parent.isTSIndexedAccessType() &&
-            parent.node.objectType === path.node &&
-            t.isTSLiteralType(parent.node.indexType)
-              ? staticString(parent.node.indexType.literal)
-              : undefined;
-        if (key === undefined) retainedTypes.add(binding.identifier);
-        else occurrence(parent, imported, key, 'query');
+        const index = indexedTypeKeys(path);
+        if (index?.keys.length === 1)
+          occurrence(index.path, imported, index.keys[0]!, 'query');
+        else {
+          retainedTypes.add(binding.identifier);
+          for (const key of index?.keys ?? [])
+            inventory.add(imported.namespace, key);
+        }
       }
     },
     ImportExpression(path) {
@@ -640,7 +672,7 @@ const lowerKeywordBindings = (
         runtimeKeys[namespace].add(key);
       }
     }
-  // Value expressions can share a table. JSX names and type queries need bindings.
+  // Value expressions can share a table. JSX, type queries and exports need bindings.
   const groupBindings = (ns: Namespace) => {
     const names: string[] = [];
     const values: string[] = [];

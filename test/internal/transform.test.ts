@@ -185,6 +185,16 @@ describe('internal/transform', () => {
       );
     });
 
+    it('preserves type-only local re-exports of keyword bindings', () => {
+      const result = transformCode(
+        "import type { label } from '~keywords'; export type { label };",
+        'test.ts',
+      );
+      expect(result?.keywords.local).toEqual(new Set(['label']));
+      expect(result?.code).toContain("import type { label } from '~keywords';");
+      expect(result?.code).toContain('export type { label };');
+    });
+
     it('protects against local scope shadowing', () => {
       const code = `
         import { abc } from '~keywords';

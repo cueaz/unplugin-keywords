@@ -23,6 +23,31 @@ const json = (file: string, value: unknown) =>
   writeFile(file, JSON.stringify(value));
 
 describe('declaration emit and bundling', () => {
+  it('resolves indexed keyword type queries and literal unions', async ({
+    onTestFinished,
+  }) => {
+    const root = await mkdtemp(join(tmpdir(), 'keyword-indexed-types-'));
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    const file = join(root, 'index.ts');
+    await json(join(root, 'package.json'), { type: 'module' });
+    await writeFile(
+      file,
+      [
+        "import type * as RK from '~keywords/raw';",
+        "export type Inline = (typeof import('~keywords'))['dash-key'];",
+        "export type InlineUnion = (typeof import('~keywords/public'))['token-a' | 'token-b'];",
+        "export type NamespaceUnion = (typeof RK)['raw-a' | 'raw-b'];",
+        "export const checked: NamespaceUnion = 'raw-b';",
+      ].join('\n'),
+    );
+    await writeTypesFromFiles([file], join(root, 'node_modules/~keywords'));
+    execFileSync(
+      process.execPath,
+      [compiler, '--module', 'NodeNext', '--strict', '--noEmit', 'index.ts'],
+      { cwd: root, encoding: 'utf8' },
+    );
+  });
+
   it.for([
     { module: 'NodeNext', resolution: 'NodeNext' },
     { module: 'ESNext', resolution: 'Bundler' },
