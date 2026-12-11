@@ -232,20 +232,29 @@ describe('declaration refresh', () => {
 describe('Vite keyword integration', () => {
   it('keeps each environment map and shares declarations for a multi-environment app', async () => {
     const root = await project();
-    const client = join(root, 'client.js');
-    const server = join(root, 'server.js');
-    await writeFile(client, "export { clientField as key } from '~keywords';");
-    await writeFile(server, "export { serverField as key } from '~keywords';");
+    const input = join(root, 'entry.js');
+    await writeFile(input, 'export const key = null;');
     const app = await createBuilder({
       root,
       configFile: false,
       logLevel: 'silent',
       plugins: [
+        {
+          name: 'environment-specific-input',
+          transform(_code, id) {
+            if (id !== input) return;
+            const field =
+              this.environment.name === 'client'
+                ? 'clientField'
+                : 'serverField';
+            return `export { ${field} as key } from '~keywords';`;
+          },
+        },
         viteKeywords({ isDev: false, secret: 'fixture', exportMap: true }),
       ],
       environments: {
-        client: { build: { write: false, rollupOptions: { input: client } } },
-        ssr: { build: { write: false, rollupOptions: { input: server } } },
+        client: { build: { write: false, rollupOptions: { input } } },
+        ssr: { build: { write: false, rollupOptions: { input } } },
       },
     });
     await app.buildApp();
@@ -1046,30 +1055,33 @@ describe('Rollup keyword integration', () => {
     }
   });
 
-  it('rejects unresolved keyword routes when a configuration externalizes them', async () => {
-    const root = await project();
-    const entry = join(root, 'entry.js');
-    const map = join(root, 'keywords.json');
-    await writeFile(
-      entry,
-      "import * as K from '~keywords'; export const field = K.privateField;",
-    );
-    const build = await rollup({
-      input: entry,
-      external: [/^~keywords-internal\//],
-      plugins: [
-        rollupKeywords(root, { isDev: false, secret: '', exportMap: map }),
-      ],
-    });
-    try {
-      await expect(build.generate({ format: 'es' })).rejects.toThrow(
-        'unresolved keyword import reached an application bundle',
+  it.each([/^~keywords-internal\//, /^\0m\/v[a-f0-9]{40}$/])(
+    'rejects unresolved keyword routes matched by %s',
+    async (external) => {
+      const root = await project();
+      const entry = join(root, 'entry.js');
+      const map = join(root, 'keywords.json');
+      await writeFile(
+        entry,
+        "import * as K from '~keywords'; export const field = K.privateField;",
       );
-      await expect(readFile(map)).rejects.toMatchObject({ code: 'ENOENT' });
-    } finally {
-      await build.close();
-    }
-  });
+      const build = await rollup({
+        input: entry,
+        external: [external],
+        plugins: [
+          rollupKeywords(root, { isDev: false, secret: '', exportMap: map }),
+        ],
+      });
+      try {
+        await expect(build.generate({ format: 'es' })).rejects.toThrow(
+          'unresolved keyword import reached an application bundle',
+        );
+        await expect(readFile(map)).rejects.toMatchObject({ code: 'ENOENT' });
+      } finally {
+        await build.close();
+      }
+    },
+  );
 
   it.each(['generate', 'write'] as const)(
     'does not publish a mapping when output fails during %s',

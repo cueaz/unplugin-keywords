@@ -15,7 +15,7 @@ archive_override(
 
 The module supplies its own action tools. It shares the TypeScript repository selected by the root workspace's `rules_ts` extension, including a selection made with `version_from`. With the module default, `rules_ts` reads the TypeScript version from the release lockfile. The config action and the compile both use that package. A custom `tsc` executable takes an explicit `typescript` package directory and a matching validator if validation is enabled.
 
-The Bazel integration requires TypeScript 7.1 or later and a version of `rules_ts` that includes the selected compiler and its platform packages.
+The Bazel integration requires TypeScript 7.1 or later and a version of `rules_ts` that includes the selected compiler and its platform packages. The test fixture patches `rules_ts` 3.10.1 for TypeScript 7.1.1-rc. The release archive does not apply that preview patch to consumer workspaces.
 
 ## TypeScript targets
 
@@ -40,7 +40,7 @@ Use `bazel build :ui_types` to build the validated declarations. The wrapper als
 
 If Bazel rejects a flattened keyword in an emitted declaration, [annotate the exported type](../README.md#library-integration).
 
-The default `tsc` transpiler checks types during compilation and emits declarations. Use `declaration = False` for a target whose compiler settings and consumers allow it. Persistent compiler workers are off by default. With `isolated_typecheck = True`, enable `isolatedDeclarations` in your tsconfig and build the `_typecheck` target or run the generated typecheck test. Exported computed keys need explicit declarations such as `{ readonly [K.HTML]: 1 }` in this mode.
+The default `tsc` transpiler checks types during compilation and emits declarations. Use `declaration = False` for a target whose compiler settings and consumers allow it. Enabling persistent execution requires a compatible custom `tsc_worker`. With `isolated_typecheck = True`, enable `isolatedDeclarations` in your tsconfig and build the `_typecheck` target or run the generated typecheck test. Exported computed keys need explicit declarations such as `{ readonly [K.HTML]: 1 }` in this mode.
 
 ## Application bundles
 

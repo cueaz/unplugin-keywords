@@ -144,6 +144,10 @@ try {
   );
 
   const tar = join(scratch, 'module.tar');
+  const tarVersion = execFileSync('tar', ['--version'], { encoding: 'utf8' });
+  const ownership = tarVersion.startsWith('bsdtar ')
+    ? ['--uid', '0', '--gid', '0']
+    : ['--owner=0', '--group=0'];
   execFileSync(
     'tar',
     [
@@ -151,6 +155,7 @@ try {
       tar,
       '--format=ustar',
       '--numeric-owner',
+      ...ownership,
       '-C',
       stage,
       ...files.map((file) => `./${file}`),

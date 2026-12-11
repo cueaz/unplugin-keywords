@@ -88,6 +88,8 @@ npm install -D unplugin-keywords
 
 The plugin handles keyword imports in JavaScript and TypeScript, including JSX and TSX. It is built on [unplugin](https://github.com/unjs/unplugin) and provides adapters for Vite, Rollup, Rolldown, esbuild, webpack, Rspack, Rsbuild, and Bun. Use `bundle: true` with esbuild.
 
+For reproducible esbuild bundles that use `K`, use `write: false` with fixed output names, leave `splitting` and `metafile` disabled, and write the returned `outputFiles`. Other esbuild configurations can assign local keys in module load order.
+
 Configure your bundler. The Vite adapter excludes keyword modules and keywordified dependencies from pre-bundling automatically.
 
 ```ts
@@ -112,6 +114,7 @@ export default defineConfig(({ mode }) => ({
 
 Keep exported keyword maps and source maps with original sources outside the files you deploy. An existing keyword map can be refreshed at the same path. Use a new path if it is occupied by another file or an older map without the format marker.
 Vite adds the environment name to the map filename for non-client builds, for example `keywords.ssr.json`.
+Bundlers can retain generated module IDs in unminified JavaScript or in output paths when preserving modules.
 
 To enable type checking and IDE auto-completion, execute the CLI. It will automatically generate type declarations and a `package.json` inside `node_modules/~keywords`, allowing your project to resolve the virtual modules:
 
@@ -148,7 +151,7 @@ When you depend on keywordified libraries, the CLI includes installed direct and
   _Convention:_ `import * as PK from '~keywords/public';`
 
 - **`~keywords/raw` (Literal String):**
-  Yields the exact, unobfuscated string literal (e.g., `"function"`, `"click"`). Provided for completeness. In practice, modern minifiers and gzip compression already handle string deduplication effectively, making this module unnecessary for most codebases.\
+  Yields the exact string and reserves it across the build. Use it when a known key must stay available even if the bundler cannot see where it is written, such as a key added to a keyword object at runtime. A reservation that conflicts with a public token fails the build.\
   _Convention:_ `import * as RK from '~keywords/raw';`
 
 **Choosing a Module:**

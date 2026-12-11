@@ -118,8 +118,8 @@ const verifyOutput = (bundle: OutputBundle): void => {
   for (const output of Object.values(bundle)) {
     if (
       output.type === 'chunk' &&
-      (output.imports?.some(isKeywordModule) ||
-        output.dynamicImports?.some(isKeywordModule))
+      (output.imports?.some(isKeywordRequest) ||
+        output.dynamicImports?.some(isKeywordRequest))
     ) {
       throw externalKeyword();
     }
@@ -144,6 +144,7 @@ interface KeywordProject {
   root: string;
   serve?: boolean;
   inventory?: () => DeclarationInventory;
+  inventoryScope?: string;
   onError?: (error: unknown) => void;
 }
 
@@ -304,6 +305,8 @@ export const createKeywordPlugin = (
     );
     return fallbackInventory;
   };
+  const inventoryId = (id: string): string =>
+    project?.inventoryScope ? `${project.inventoryScope}\0${id}` : id;
   let onError =
     project?.onError ??
     ((error: unknown): void => {
@@ -429,7 +432,7 @@ export const createKeywordPlugin = (
       | Record<keyof KeywordSet, readonly string[]>
       | undefined;
     if (keys)
-      inventory.update(id, {
+      inventory.update(inventoryId(id), {
         local: new Set(keys.local),
         public: new Set(keys.public),
         raw: new Set(keys.raw),
@@ -863,7 +866,7 @@ export const createKeywordPlugin = (
             }
           }
           if (keys) esbuildSources?.add(id);
-          inventory?.update(id, keys);
+          inventory?.update(inventoryId(id), keys);
           if (serve) inventory?.schedule(onError);
           if (!result && !keys) return null;
           const native = this.getNativeBuildContext?.();
@@ -906,7 +909,7 @@ export const createKeywordPlugin = (
       if (event === 'delete') {
         nativeBuild?.record(id);
         const inventory = inventoryForBuild();
-        inventory?.removeFile(id);
+        inventory?.removeFile(inventoryId(id));
         if (serve) inventory?.schedule(onError);
       }
     },
