@@ -87,12 +87,19 @@ try {
     join(root, 'bazel/deps.MODULE.bazel'),
     'utf8',
   );
+  const { version: typescriptVersion } = JSON.parse(
+    await readFile(
+      fileURLToPath(import.meta.resolve('typescript/package.json')),
+      'utf8',
+    ),
+  ) as { version: string };
   const copy = (source: string, target = source) =>
     cp(join(root, source), join(stage, target), { recursive: true });
   await mkdir(join(stage, 'bazel'));
   await Promise.all([
     copy('REPO.bazel'),
     copy('bazel/BUILD.bazel'),
+    copy('bazel/compiler.bzl'),
     copy('bazel/defs.bzl'),
     copy('bazel/npm.bzl'),
     copy('bazel/release.BUILD.bazel', 'BUILD.bazel'),
@@ -104,7 +111,7 @@ try {
     ),
     writeFile(
       join(stage, 'bazel/version.bzl'),
-      `VERSION = ${JSON.stringify(version)}\n`,
+      `VERSION = ${JSON.stringify(version)}\nTYPESCRIPT_VERSION = ${JSON.stringify(typescriptVersion)}\n`,
     ),
     build({
       absWorkingDir: root,

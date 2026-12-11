@@ -4,10 +4,11 @@ load("@aspect_rules_js//js:libs.bzl", "js_binary_lib")
 load("@aspect_rules_js//js:providers.bzl", "JsInfo", "js_info")
 load("@aspect_rules_ts//ts:defs.bzl", "TsConfigInfo", "ts_config", "ts_project")
 
-_TSC = Label("@npm_typescript//:tsc")
+_TSC = Label("//:keyword_tsc")
+_RULES_TS_TSC = Label("@npm_typescript//:tsc")
 _TSC_WORKER = Label("@npm_typescript//:tsc_worker")
-_VALIDATOR = Label("@npm_typescript//:validator")
-_TYPESCRIPT = Label("@npm_typescript//:node_modules/typescript/dir")
+_VALIDATOR = Label("//:keyword_validator")
+_TYPESCRIPT = Label("//:keyword_typescript")
 
 _KeywordPublicInfo = provider(
     doc = "The public keyword interface of a keyword-aware project and its dependencies.",
@@ -198,7 +199,7 @@ def keyword_ts_project(
 
     if type(tsc) == "string":
         tsc = native.package_relative_label(tsc)
-    if tsc == None or tsc == _TSC:
+    if tsc == None or tsc == _TSC or tsc == _RULES_TS_TSC:
         if typescript != None:
             fail("typescript is only needed with a custom tsc.", attr = "typescript")
         tsc = _TSC

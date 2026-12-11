@@ -33,6 +33,8 @@ ts_project(
     isolated_typecheck = True,
     supports_workers = 0,
     transpiler = "tsc",
+    tsc = "@unplugin_keywords//:keyword_tsc",
     tsconfig = "plain-bridge.json",
+    validator = "@unplugin_keywords//:keyword_validator",
     deps = ["//packages/core"],
 )
