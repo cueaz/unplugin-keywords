@@ -523,6 +523,126 @@ test('Rollup retains a proven-dead target if a later hook uses it with a URL suf
   }
 });
 
+test.for(['rollup', 'rolldown', 'esbuild'] as const)(
+  '%s keeps local re-exports as bindings when other keywords share a table',
+  async (engine, { onTestFinished }) => {
+    const root = await realpath(
+      await mkdtemp(join(tmpdir(), 'keyword-exports-')),
+    );
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    const input = join(root, 'entry.js');
+    const outfile = join(root, 'bundle.mjs');
+    const options = { isDev: false, secret };
+    await writeFile(
+      input,
+      [
+        "import { firstField, secondField, thirdField, fourthField } from '~keywords';",
+        'export { firstField as first, secondField as second };',
+        'export const values = [firstField, secondField, thirdField, fourthField];',
+      ].join('\n'),
+    );
+    if (engine === 'esbuild') {
+      const output = await esbuildBuild({
+        absWorkingDir: root,
+        entryPoints: [input],
+        bundle: true,
+        write: false,
+        outfile,
+        format: 'esm',
+        plugins: [esbuildKeywords(options)],
+      });
+      await writeFile(outfile, output.outputFiles[0]!.contents);
+    } else {
+      const bundle =
+        engine === 'rollup'
+          ? await rollup({ input, plugins: [rollupKeywords(options)] })
+          : await rolldown({ input, plugins: [rolldownKeywords(options)] });
+      try {
+        await bundle.write({ file: outfile, format: 'es' });
+      } finally {
+        await bundle.close();
+      }
+    }
+    const code = await readFile(outfile, 'utf8');
+    expect(code).not.toMatch(
+      /(?:first|second|third|fourth)Field|unplugin-keywords:pending:/,
+    );
+    const { first, second, values } = (await import(
+      pathToFileURL(outfile).href
+    )) as {
+      first: string;
+      second: string;
+      values: string[];
+    };
+    expect(values.slice(0, 2)).toEqual([first, second]);
+    expect(new Set(values).size).toBe(4);
+  },
+);
+
+test.for([
+  { engine: 'rollup', syntax: 'JSX', extension: '.jsx' },
+  { engine: 'esbuild', syntax: 'JSX', extension: '.jsx' },
+  { engine: 'esbuild', syntax: 'decorators', extension: '.js' },
+] as const)(
+  '$engine finalizes a keyword in preserved $syntax with source maps',
+  async ({ engine, syntax, extension }, { onTestFinished }) => {
+    const root = await realpath(
+      await mkdtemp(join(tmpdir(), 'keyword-syntax-')),
+    );
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    const input = join(root, `entry${extension}`);
+    const outfile = join(root, `bundle${extension}`);
+    const source = [
+      "import * as K from '~keywords';",
+      syntax === 'JSX'
+        ? 'export const node = <div title={K.privateLabel} />;'
+        : 'const decorate = (value) => (target) => { target.value = value; }; @decorate(K.privateLabel) export class Entry {}',
+    ].join('\n');
+    const options = { isDev: false, secret };
+    await writeFile(input, source);
+    let code: string;
+    let sourcesContent: (string | null)[] | undefined;
+    if (engine === 'esbuild') {
+      const { outputFiles } = await esbuildBuild({
+        absWorkingDir: root,
+        entryPoints: [input],
+        bundle: true,
+        write: false,
+        outfile,
+        format: 'esm',
+        jsx: 'preserve',
+        target: 'esnext',
+        sourcemap: 'external',
+        plugins: [esbuildKeywords(options)],
+      });
+      code = outputFiles.find((file) => file.path === outfile)!.text;
+      sourcesContent = JSON.parse(
+        outputFiles.find((file) => file.path === `${outfile}.map`)!.text,
+      ).sourcesContent;
+    } else {
+      const bundle = await rollup({
+        input,
+        jsx: 'preserve',
+        plugins: [rollupKeywords(options)],
+      });
+      try {
+        const { output } = await bundle.generate({
+          file: outfile,
+          format: 'es',
+          sourcemap: true,
+        });
+        ({ code } = output[0]);
+        sourcesContent = output[0].map?.sourcesContent;
+      } finally {
+        await bundle.close();
+      }
+    }
+    expect(code).toMatch(syntax === 'JSX' ? /<div\s+title=/ : /@\(?decorate\(/);
+    expect(code).not.toMatch(/privateLabel|unplugin-keywords:pending:/);
+    expect(sourcesContent).toContain(source);
+  },
+);
+
 test('esbuild source maps keep authored sources without exposing provisional expressions', async (test) => {
   const root = await realpath(
     await mkdtemp(join(tmpdir(), 'keyword-esbuild-maps-')),

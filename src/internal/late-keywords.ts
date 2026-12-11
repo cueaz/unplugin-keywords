@@ -9,6 +9,7 @@ import type { KeywordAllocation } from './allocation.js';
 import { KeywordError } from './diagnostics.js';
 import { keywordDigest } from './hash.js';
 import { type ChunkImports, trackKeywordImports } from './rollup-branches.js';
+import { bundleParserOptions } from './transform.js';
 
 const prefix = 'unplugin-keywords:pending:';
 const pendingKeyword = /unplugin-keywords:pending:[a-f0-9]{64}/;
@@ -78,7 +79,7 @@ export class LateKeywords {
       filename: file,
       sourceFileName: file,
       sourceType: 'unambiguous',
-      parserOpts: { allowReturnOutsideFunction: true },
+      parserOpts: bundleParserOptions,
       code: sourcemap,
       sourceMaps: sourcemap,
       ...(inputSourceMap && { inputSourceMap }),

@@ -49,6 +49,7 @@ import {
   reconcileKeywordImports,
 } from './rollup-branches.js';
 import {
+  bundleParserOptions,
   extractSourceKeywords,
   keywordCandidate,
   transformDevelopmentCode,
@@ -137,7 +138,7 @@ const verifyBufferedImports = (code: string): void => {
     babelrc: false,
     configFile: false,
     sourceType: 'unambiguous',
-    parserOpts: { allowReturnOutsideFunction: true, plugins: ['jsx'] },
+    parserOpts: bundleParserOptions,
   });
   if (!ast) return;
   t.traverseFast(ast, (node) => {

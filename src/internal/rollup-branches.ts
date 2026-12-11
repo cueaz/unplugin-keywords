@@ -7,6 +7,7 @@
 import { posix } from 'node:path';
 import { type NodePath, parseSync, types as t } from '@babel/core';
 import type { OutputBundle, OutputChunk } from 'rollup';
+import { bundleParserOptions } from './transform.js';
 
 export interface ChunkImports {
   fileName: string;
@@ -271,6 +272,7 @@ const remainingImports = (chunk: OutputChunk): Set<string> | undefined => {
       babelrc: false,
       configFile: false,
       sourceType: 'module',
+      parserOpts: bundleParserOptions,
     });
     if (!ast) return undefined;
     const imports = new Set<string>();
