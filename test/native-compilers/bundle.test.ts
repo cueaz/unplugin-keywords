@@ -10,6 +10,7 @@ import {
   readdir,
   readFile,
   realpath,
+  rename,
   rm,
   symlink,
   writeFile,
@@ -238,6 +239,11 @@ for (const { name, createCompiler } of [
   test(`${name} publishes the same keywords and diagnostics in watch and cold builds`, async (context) => {
     const root = await project(context);
     const entry = join(root, 'entry.mjs');
+    const replaceEntry = async (source: string) => {
+      const staged = join(root, 'entry.next');
+      await writeFile(staged, source);
+      await rename(staged, entry);
+    };
     const compiler = createCompiler(root, false);
     const changed = [
       "import * as K from '~keywords';",
@@ -282,14 +288,14 @@ for (const { name, createCompiler } of [
     try {
       await next((stats) => !stats.hasErrors());
       await delay(120);
-      await writeFile(entry, changed);
+      await replaceEntry(changed);
       await next(
         async (stats) =>
           !stats.hasErrors() && (await snapshot()).map.includes('"earlier"'),
       );
       warm = await snapshot();
       await delay(120);
-      await writeFile(entry, invalid);
+      await replaceEntry(invalid);
       warmError = message(await next((stats) => stats.hasErrors()));
       expect(warmError).toBeDefined();
       expect(await snapshot()).toEqual(warm);
