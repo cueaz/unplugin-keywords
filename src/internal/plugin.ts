@@ -15,6 +15,7 @@ import {
   resolve,
   sep,
 } from 'node:path';
+import type { OutputBundle as RollupOutputBundle } from 'rollup';
 import type { UnpluginFactory } from 'unplugin';
 import { KeywordAllocation, keywordMapHeader } from './allocation.js';
 import { PLUGIN_NAME, VIRTUAL_MODULE_ID } from './constants.js';
@@ -41,6 +42,7 @@ import {
 } from './modules.js';
 import { type NativeCompiler, NativeKeywordBuild } from './native-keywords.js';
 import { type Options, validateOptions } from './options.js';
+import { type ChunkImports, removeDiscardedChunks } from './rollup-branches.js';
 import {
   extractSourceKeywords,
   keywordCandidate,
@@ -155,6 +157,7 @@ export const createKeywordPlugin = (
     secret,
   );
   const late = new LateKeywords(secret);
+  const discardedChunks = new WeakMap<object, Set<string>>();
   const outputEngine =
     meta.framework === 'rollup' ||
     meta.framework === 'rolldown' ||
@@ -361,14 +364,20 @@ export const createKeywordPlugin = (
       handler(
         this: Scope,
         code: string,
-        chunk: { fileName: string },
+        chunk: ChunkImports,
         options: { sourcemap?: boolean | string },
+        output?: { chunks?: Readonly<Record<string, unknown>> },
       ) {
+        const discarded = discardedChunks.get(options);
         return late.replace(
           code,
           chunk.fileName,
           allocation(this),
           Boolean(options.sourcemap),
+          undefined,
+          discarded && output?.chunks
+            ? { chunk, chunks: output.chunks, discarded }
+            : undefined,
         );
       },
     },
@@ -380,6 +389,9 @@ export const createKeywordPlugin = (
         bundle: OutputBundle,
         isWrite: boolean,
       ) {
+        const discarded = discardedChunks.get(options);
+        if (discarded?.size)
+          removeDiscardedChunks(bundle as RollupOutputBundle, discarded);
         verifyOutput(bundle);
         verifyMap(mapPath(), options, bundle);
         if (!isWrite) await writeMap(this);
@@ -451,6 +463,10 @@ export const createKeywordPlugin = (
       moduleParsed: rememberParsed,
       shouldTransformCachedModule: restoreCachedRoutes,
       ...outputHooks,
+      renderStart(output, input) {
+        if (output.format === 'es' && input.treeshake !== false)
+          discardedChunks.set(output, new Set());
+      },
       buildEnd(error) {
         if (!error) completeOutput(this, this.getModuleIds());
         return flushDeclarations(error, this.getModuleIds());
