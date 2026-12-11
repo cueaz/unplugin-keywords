@@ -8,6 +8,7 @@ import { types as t, transformSync } from '@babel/core';
 import type { KeywordAllocation } from './allocation.js';
 import { KeywordError } from './diagnostics.js';
 import { keywordDigest } from './hash.js';
+import { type ChunkImports, foldKeywordImports } from './rollup-branches.js';
 
 const prefix = 'unplugin-keywords:pending:';
 const pendingKeyword = /unplugin-keywords:pending:[a-f0-9]{64}/;
@@ -61,9 +62,15 @@ export class LateKeywords {
     inputSourceMap?: NonNullable<
       Parameters<typeof transformSync>[1]
     >['inputSourceMap'],
+    rollup?: {
+      chunk: ChunkImports;
+      chunks: Readonly<Record<string, unknown>>;
+      discarded: Set<string>;
+    },
   ): { code: string; map: string | null } | null {
     if (!pendingKeyword.test(code)) return null;
     const markers = this.#markers.get(allocation);
+    const literals = new WeakSet<t.StringLiteral>();
     const edits: { start: number; end: number; value: string }[] = [];
     const result = transformSync(code, {
       babelrc: false,
@@ -79,6 +86,29 @@ export class LateKeywords {
       plugins: [
         () => ({
           visitor: {
+            Program: {
+              exit(path) {
+                if (!rollup) return;
+                const removed = foldKeywordImports(
+                  path,
+                  literals,
+                  rollup.chunk,
+                  rollup.chunks,
+                  (from, to) =>
+                    edits.push({
+                      ...from,
+                      value: code.slice(to.start, to.end),
+                    }),
+                );
+                if (!removed.length) return;
+                const removedImports = new Set(removed);
+                for (const file of removed) rollup.discarded.add(file);
+                rollup.chunk.dynamicImports =
+                  rollup.chunk.dynamicImports.filter(
+                    (file) => !removedImports.has(file),
+                  );
+              },
+            },
             CallExpression: (path) => {
               const { node } = path;
               const { callee, start, end } = node;
@@ -108,6 +138,7 @@ export class LateKeywords {
                   : start;
               edits.push({ start: from, end, value: JSON.stringify(value) });
               const literal = t.inherits(t.stringLiteral(value), node);
+              literals.add(literal);
               literal.leadingComments =
                 node.leadingComments?.filter((item) => item.start !== from) ??
                 null;
