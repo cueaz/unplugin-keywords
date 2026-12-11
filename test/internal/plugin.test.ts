@@ -455,7 +455,7 @@ describe('Vite keyword integration', () => {
         '[RK.function, RK.object, RK.__proto__, authoredAlias, K.field]',
       );
       const url = client?.code.match(/import \* as RK from "([^"]+)"/)?.[1];
-      expect(url).toMatch(/^\/@id\/__x00__m\/v\d+$/);
+      expect(url).toMatch(/^\/@id\/__x00__m\/v[a-f0-9]{40}$/);
       const virtual = await server.transformRequest(
         `\0${url!.slice('/@id/__x00__'.length)}`,
       );
@@ -557,19 +557,29 @@ describe('fixed keys in keyword objects', () => {
       'const spreads',
       'const fixed = { FIXED: 1 }; const alias = fixed; const fields = { [K.field]: 2 }; export default { ...alias, ...fields };',
     ],
-  ])('rejects a collision through %s', async (_, code) => {
+  ])('avoids a local collision through %s', async (kind, code) => {
     const root = await project();
     const input = join(root, 'index.js');
     await writeFile(
       input,
-      `import * as K from '~keywords';\n${code.replaceAll('FIXED', local)}`,
+      `import * as K from '~keywords';\n${code.replaceAll('FIXED', local).replace('export default', 'export const result =')}`,
     );
-    await expect(
-      rollup({
-        input,
-        plugins: [rollupKeywords(root, { isDev: false, secret })],
-      }),
-    ).rejects.toThrow(collision);
+    const bundle = await rollup({
+      input,
+      plugins: [rollupKeywords(root, { isDev: false, secret })],
+    });
+    try {
+      const { exports } = await execute(bundle);
+      const result = exports.result as Record<string, unknown>;
+      const object =
+        kind === 'nested object'
+          ? (result.inner as Record<string, unknown>)
+          : result;
+      expect(Object.keys(object)).toHaveLength(2);
+      expect(object[local]).toBe(1);
+    } finally {
+      await bundle.close();
+    }
   });
 
   it('rejects a stable public token colliding with a fixed key in esbuild', async () => {
@@ -593,27 +603,26 @@ describe('fixed keys in keyword objects', () => {
     await expect(stat(output)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
-  it('reports static spread collisions in Rolldown before emitting', async () => {
+  it('avoids fixed keys in static spreads in Rolldown', async () => {
     const root = await project();
     const input = join(root, 'entry.js');
     await writeFile(
       input,
       `import * as K from '~keywords'; export const result = { ...{ ${local}: 1 }, [K.field]: 2 };`,
     );
-    await expect(async () => {
-      const bundle = await rolldown({
-        input,
-        plugins: [rolldownKeywords({ isDev: false, secret })],
-      });
-      try {
-        await bundle.write({ dir: join(root, 'dist') });
-      } finally {
-        await bundle.close();
-      }
-    }).rejects.toThrow(collision);
-    await expect(stat(join(root, 'dist', 'entry.js'))).rejects.toMatchObject({
-      code: 'ENOENT',
+    const bundle = await rolldown({
+      input,
+      plugins: [rolldownKeywords({ isDev: false, secret })],
     });
+    try {
+      const { output } = await bundle.generate({ format: 'cjs' });
+      const exports: { result?: Record<string, number> } = {};
+      new Function('exports', output[0].code)(exports);
+      expect(exports.result?.[local]).toBe(1);
+      expect(Object.values(exports.result ?? {})).toEqual([1, 2]);
+    } finally {
+      await bundle.close();
+    }
   });
 
   it('keeps sibling, nested and escaped spread properties separate', async () => {
@@ -681,11 +690,20 @@ describe('fixed keys in keyword objects', () => {
     }
     await writeFile(
       input,
-      `${source} export default { "${local}.field": 1, [K.field]: 2 };`,
+      `${source} export const result = { "${local}.field": 1, [K.field]: 2 };`,
     );
-    await expect(rollup({ input, plugins: [plugin()] })).rejects.toThrow(
-      collision,
-    );
+    const occupied = await rollup({ input, plugins: [plugin()] });
+    try {
+      const { exports } = await execute(occupied);
+      const result = exports.result as Record<string, number>;
+      expect(result[`${local}.field`]).toBe(1);
+      expect(Object.values(result)).toEqual([1, 2]);
+      expect(
+        Object.keys(result).every((key) => key.endsWith('.field')),
+      ).toBeTruthy();
+    } finally {
+      await occupied.close();
+    }
   });
 
   it('recovers the same Vite SSR keyword after editing a colliding object', async () => {
@@ -733,13 +751,25 @@ describe('fixed keys in keyword objects', () => {
       rollupKeywords(root, { isDev: false, secret: seed });
     await writeFile(
       input,
-      `import * as K from '~keywords'; export default { ${local}: 1, [K.field]: 2 };`,
+      `import * as K from '~keywords'; export const result = { ${local}: 1, [K.field]: 2 };`,
     );
     const initial = await rollup({ input, plugins: [plugin(otherSecret)] });
     try {
-      await expect(
-        rollup({ input, cache: initial.cache, plugins: [plugin(secret)] }),
-      ).rejects.toThrow(collision);
+      const warm = await rollup({
+        input,
+        cache: initial.cache,
+        plugins: [plugin(secret)],
+      });
+      const cold = await rollup({ input, plugins: [plugin(secret)] });
+      try {
+        expect(await execute(warm)).toEqual(await execute(cold));
+        const { exports } = await execute(warm);
+        const result = exports.result as Record<string, number>;
+        expect(result[local]).toBe(1);
+        expect(Object.values(result)).toEqual([1, 2]);
+      } finally {
+        await Promise.all([warm.close(), cold.close()]);
+      }
     } finally {
       await initial.close();
     }
@@ -764,7 +794,7 @@ it('allocates large imports and re-exports through one virtual module per group'
   });
   try {
     expect(
-      bundle.cache?.modules.filter(({ id }) => /^\0m\/v\d+$/.test(id)),
+      bundle.cache?.modules.filter(({ id }) => /^\0m\/v[a-f0-9]{40}$/.test(id)),
     ).toHaveLength(2);
     const output = await execute(bundle);
     const values = output.exports.values as string[];
@@ -1006,7 +1036,7 @@ describe('Rollup keyword integration', () => {
       });
       expect(output.map((chunk) => chunk.fileName)).toEqual([
         'custom/entry.mjs',
-        expect.stringMatching(/^custom\/_virtual\/v\d+\.mjs$/),
+        expect.stringMatching(/^custom\/_virtual\/v[a-f0-9]{40}\.mjs$/),
       ]);
       expect(output[0].type === 'chunk' && output[0].code).not.toContain(
         'privateField',

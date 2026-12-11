@@ -7,12 +7,58 @@
 import { describe, expect, it } from 'vitest';
 import { KeywordAllocation } from '../../src/internal/allocation.js';
 import { createCounter, createHasher } from '../../src/internal/hash.js';
+import { emptyKeywords } from '../../src/internal/model.js';
 import {
   extractKeywords,
   transformCode,
 } from '../../src/internal/transform.js';
 
 describe('allocation and semantic boundaries', () => {
+  it.each(['counter', 'prefix'] as const)(
+    'finalizes %s keys independently of load order and skips same-object fixed keys',
+    (strategy) => {
+      const seed = 'finalized-properties';
+      const keys = emptyKeywords();
+      keys.local.add('field');
+      const original = new KeywordAllocation(seed, false);
+      original.complete(keys, strategy);
+      const fixed = original.value('local', 'field');
+      const graph = {
+        file: 'fixture.js',
+        objects: [
+          { fixed: [fixed], keywords: [], spreadInto: [2] },
+          {
+            fixed: [],
+            keywords: [{ namespace: 'local' as const, key: 'field' }],
+            spreadInto: [2],
+          },
+          { fixed: [], keywords: [], spreadInto: [] },
+        ],
+      };
+      const forward = new KeywordAllocation(seed, false);
+      const reverse = new KeywordAllocation(seed, false);
+      forward.setObjectChecks(graph.file, graph);
+      reverse.setObjectChecks(graph.file, graph);
+      keys.local.add('another');
+      forward.complete(keys, strategy);
+      reverse.complete(
+        {
+          ...keys,
+          local: new Set([...keys.local].reverse()),
+        },
+        strategy,
+      );
+      expect(forward.serialize()).toBe(reverse.serialize());
+      expect(forward.value('local', 'field')).not.toBe(fixed);
+      expect(forward.value('local', 'field')).not.toBe(
+        forward.value('local', 'another'),
+      );
+      expect(() => forward.value('local', 'undiscovered')).toThrow(
+        '[INVALID_MODULE]',
+      );
+    },
+  );
+
   it('rejects fixed property collisions on either side of allocation', () => {
     const secret = 'object-property-order';
     const fixed = createCounter(secret)('field');

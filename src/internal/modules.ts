@@ -6,7 +6,7 @@
 
 import { KeywordError } from './diagnostics.js';
 import { encodeIdentifier } from './encode.js';
-import { assertKeyword, type Namespace } from './model.js';
+import { assertKeyword, type KeywordSet, type Namespace } from './model.js';
 
 export const keywordRoute = (namespace: Namespace, key: string): string =>
   `${namespace === 'local' ? '~keywords-internal' : `~keywords-internal/${namespace}`}/_/${encodeIdentifier(key)}`;
@@ -84,6 +84,37 @@ export type KeywordBinding =
       numbered?: true;
       table?: true;
     };
+
+export const addBinding = (keys: KeywordSet, binding: KeywordBinding): void => {
+  const set = keys[binding.namespace];
+  if ('keyword' in binding) set.add(binding.keyword);
+  else for (const key of binding.keys) set.add(key);
+};
+
+export const renderBinding = (
+  route: KeywordBinding,
+  value: (namespace: Namespace, key: string) => string,
+): string => {
+  if ('keyword' in route)
+    return `const v = ${value(route.namespace, route.keyword)};\nexport { v as default };\n`;
+  if (route.table)
+    return `const v = [${route.keys.map((key) => value(route.namespace, key)).join(',')}];\nexport { v as default };\n`;
+  if (route.numbered)
+    return route.keys
+      .map(
+        (key, index) =>
+          `export const ${groupExportName(index)} = ${value(route.namespace, key)};\n`,
+      )
+      .join('');
+  return (
+    route.keys
+      .map(
+        (key, index) =>
+          `const v${index} = ${value(route.namespace, key)};\nexport { v${index} as ${JSON.stringify(key)} };\n`,
+      )
+      .join('') || 'export {};\n'
+  );
+};
 
 export const parseKeywordBinding = (
   id: string,

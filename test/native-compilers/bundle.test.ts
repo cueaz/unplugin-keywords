@@ -16,6 +16,7 @@ import {
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { createRsbuild } from '@rsbuild/core';
 import { type Compiler as RspackCompiler, rspack } from '@rspack/core';
 import { expect, type TestContext, test } from 'vitest';
@@ -27,7 +28,7 @@ import webpackKeywords from '../../dist/webpack.js';
 const require = createRequire(import.meta.url);
 const secret = 'fixture-bundle-seed';
 const wireToken = 'haAGmBXZA';
-const externalKeywords = /^\0m\/v\d+$/;
+const externalKeywords = /^\0m\/v[a-f0-9]{40}$/;
 const invalidExternal = /unresolved keyword import/;
 
 const project = async (context: TestContext) => {
@@ -214,6 +215,76 @@ for (const { name, createCompiler } of [
       /\[COLLISION\].*fixed key.*one object/,
     );
     await verifyNoOutput(root);
+  });
+
+  test(`${name} publishes the same keywords and diagnostics in watch and cold builds`, async (context) => {
+    const root = await project(context);
+    const entry = join(root, 'entry.mjs');
+    const compiler = createCompiler(root, false);
+    const changed = [
+      "import * as K from '~keywords';",
+      "import { state } from './library.mjs';",
+      'export const result = [K.earlier, state[K.privateFieldA], K.privateFieldB];',
+    ].join('\n');
+    const invalid = [
+      "import * as PK from '~keywords/public';",
+      `export const result = { "${wireToken}": 1, [PK.publicWireField]: 2 };`,
+    ].join('\n');
+    const snapshot = async () => ({
+      code: await readFile(join(root, 'dist', 'bundle.cjs'), 'utf8'),
+      map: await readFile(pluginOptions(root).exportMap, 'utf8'),
+    });
+    const message = (stats: Stats) =>
+      stats
+        .toString({ all: false, errors: true })
+        .match(/\[COLLISION\].*fixed key.*one object[^\n]*/)?.[0];
+    const reports: Stats[] = [];
+    let buildError: Error | undefined;
+    const watcher = compiler.watch(
+      { poll: 25, aggregateTimeout: 10 },
+      (error, stats) => {
+        if (error) buildError = error;
+        if (stats) reports.push(stats);
+      },
+    );
+    expect.assert(watcher);
+    const next = async (
+      accept: (stats: Stats) => boolean | Promise<boolean>,
+    ) => {
+      for (let attempt = 0; attempt < 400; attempt++) {
+        if (buildError) throw buildError;
+        const report = reports.shift();
+        if (report && (await accept(report))) return report;
+        await delay(25);
+      }
+      throw new Error('Watch did not compile the edited keyword inputs.');
+    };
+    let warm: Awaited<ReturnType<typeof snapshot>>;
+    let warmError: string | undefined;
+    try {
+      await next((stats) => !stats.hasErrors());
+      await delay(120);
+      await writeFile(entry, changed);
+      await next(
+        async (stats) =>
+          !stats.hasErrors() && (await snapshot()).map.includes('"earlier"'),
+      );
+      warm = await snapshot();
+      await delay(120);
+      await writeFile(entry, invalid);
+      warmError = message(await next((stats) => stats.hasErrors()));
+      expect(warmError).toBeDefined();
+      expect(await snapshot()).toEqual(warm);
+    } finally {
+      await new Promise<void>((resolve) => watcher.close(() => resolve()));
+      await new Promise<void>((resolve) => compiler.close(() => resolve()));
+    }
+    expect(message(await compile(createCompiler(root, false)))).toBe(warmError);
+    await writeFile(entry, changed);
+    expect(
+      (await compile(createCompiler(root, false))).hasErrors(),
+    ).toBeFalsy();
+    expect(await snapshot()).toEqual(warm);
   });
 
   test(`${name} rejects a private map inside the configured output directory`, async (context) => {
