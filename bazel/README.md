@@ -172,7 +172,7 @@ Rolldown and esbuild use the same Bazel target layout. Link the selected npm pac
 
 For esbuild actions using `K`, use `write: false`, fixed output file names, and leave `splitting` and `metafile` disabled. Write the returned `outputFiles` to the Bazel-declared outputs. The adapter finalizes the keyword values before handing the bytes back to the action.
 
-Webpack and Rspack give the optimizer the final local keys. Rollup and Rolldown finalize them during rendering. Rollup can remove unreferenced, hash-named ESM chunks when a top-level `K` comparison selects between two literal dynamic imports. Other branches can still leave extra chunks in the outputs.
+Webpack and Rspack give the optimizer the final local keys. Rollup and Rolldown finalize them during rendering. Rollup can remove unreferenced, hash-named ESM chunks when finalized `K` values make their imports provably unreachable. Computed imports and custom import renderers can keep extra chunks in the outputs.
 
 ### Export a private keyword map
 

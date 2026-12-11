@@ -5,7 +5,7 @@
  */
 
 import { posix } from 'node:path';
-import { type NodePath, types as t } from '@babel/core';
+import { type NodePath, parseSync, types as t } from '@babel/core';
 import type { OutputBundle, OutputChunk } from 'rollup';
 
 export interface ChunkImports {
@@ -13,106 +13,324 @@ export interface ChunkImports {
   dynamicImports: string[];
 }
 
-type Range = { start: number; end: number };
+type Primitive = string | number | boolean | null | undefined;
+type Known = { value: Primitive; keyword: boolean };
+const plain = (value: Primitive): Known => ({ value, keyword: false });
 
-const topLevelDeclaration = (path: NodePath<t.VariableDeclarator>): boolean => {
-  const declaration = path.parentPath;
-  return (
-    declaration.parentPath?.isProgram() ||
-    Boolean(
-      declaration.parentPath?.isExportNamedDeclaration() &&
-        declaration.parentPath.parentPath.isProgram(),
-    )
+const keywordFacts = (markers: WeakSet<t.StringLiteral>) => {
+  const values = new WeakMap<t.Node, Known | undefined>();
+  const evaluate = (path: NodePath | NodePath<null>): Known | undefined => {
+    const { node } = path;
+    if (!node || values.has(node)) return node ? values.get(node) : undefined;
+    // Also serves as a conservative result while resolving a cyclic alias.
+    values.set(node, undefined);
+    const result = resolve(path);
+    values.set(node, result);
+    return result;
+  };
+  function resolve(path: NodePath): Known | undefined {
+    if (path.isStringLiteral())
+      return { value: path.node.value, keyword: markers.has(path.node) };
+    if (path.isNumericLiteral() || path.isBooleanLiteral())
+      return plain(path.node.value);
+    if (path.isNullLiteral()) return plain(null);
+    if (path.isIdentifier()) {
+      const binding = path.scope.getBinding(path.node.name);
+      if (
+        binding?.kind !== 'const' ||
+        !binding.constant ||
+        !binding.path.isVariableDeclarator() ||
+        !t.isIdentifier(binding.path.node.id, { name: path.node.name }) ||
+        !binding.path.node.init
+      )
+        return undefined;
+      return evaluate(binding.path.get('init'));
+    }
+    if (path.isUnaryExpression({ operator: '!' })) {
+      const operand = evaluate(path.get('argument'));
+      if (operand) return { value: !operand.value, keyword: operand.keyword };
+    }
+    if (path.isUnaryExpression({ operator: 'void' })) return plain(undefined);
+    if (path.isMemberExpression()) {
+      const { computed, property } = path.node;
+      if (
+        (!computed && t.isIdentifier(property, { name: 'length' })) ||
+        (computed && t.isStringLiteral(property, { value: 'length' }))
+      ) {
+        const object = evaluate(path.get('object'));
+        if (object && typeof object.value === 'string')
+          return { value: object.value.length, keyword: object.keyword };
+      }
+    }
+    if (path.isBinaryExpression()) {
+      const { operator } = path.node;
+      if (operator !== '===' && operator !== '!==') return undefined;
+      const left = evaluate(path.get('left'));
+      const right = evaluate(path.get('right'));
+      if (left && right)
+        return {
+          value:
+            operator === '==='
+              ? left.value === right.value
+              : left.value !== right.value,
+          keyword: left.keyword || right.keyword,
+        };
+    }
+    if (path.isLogicalExpression()) {
+      const left = evaluate(path.get('left'));
+      if (!left || !continues(path.node.operator, left.value)) return left;
+      const right = evaluate(path.get('right'));
+      if (right)
+        return { value: right.value, keyword: left.keyword || right.keyword };
+    }
+    if (path.isConditionalExpression()) {
+      const test = evaluate(path.get('test'));
+      if (!test) return undefined;
+      const selected = evaluate(
+        path.get(test.value ? 'consequent' : 'alternate'),
+      );
+      if (selected)
+        return {
+          value: selected.value,
+          keyword: test.keyword || selected.keyword,
+        };
+    }
+    if (path.isSequenceExpression()) {
+      const last = path.get('expressions').at(-1);
+      if (last) return evaluate(last);
+    }
+    return undefined;
+  }
+  return evaluate;
+};
+
+const continues = (operator: '&&' | '||' | '??', value: Primitive): boolean =>
+  operator === '&&'
+    ? Boolean(value)
+    : operator === '||'
+      ? !value
+      : value == null;
+
+const switchRange = (
+  path: NodePath<t.SwitchStatement>,
+  evaluate: ReturnType<typeof keywordFacts>,
+): { first: number; last: number } | undefined => {
+  const discriminant = evaluate(path.get('discriminant'));
+  if (!discriminant) return undefined;
+  let dependsOnKeyword = discriminant.keyword;
+  let first = -1;
+  let fallback = -1;
+  const cases = path.get('cases');
+  for (const [index, arm] of cases.entries()) {
+    const test = arm.get('test');
+    if (!test.node) {
+      fallback = index;
+      continue;
+    }
+    const value = evaluate(test);
+    if (!value) return undefined;
+    dependsOnKeyword ||= value.keyword;
+    if (value.value === discriminant.value) {
+      first = index;
+      break;
+    }
+  }
+  if (!dependsOnKeyword) return undefined;
+  if (first === -1) first = fallback;
+  const terminator = cases.findIndex(
+    ({ node }, index) =>
+      index >= first &&
+      node.consequent.some(
+        (statement) =>
+          (t.isBreakStatement(statement) && !statement.label) ||
+          t.isReturnStatement(statement) ||
+          t.isThrowStatement(statement),
+      ),
   );
+  return { first, last: terminator < 0 ? cases.length : terminator };
 };
 
-const comparisonWithKeyword = (
-  path: NodePath<t.ConditionalExpression>,
-  markers: WeakSet<t.StringLiteral>,
-): boolean | undefined => {
-  const test = path.node.test;
-  if (!t.isBinaryExpression(test) || !['===', '!=='].includes(test.operator))
-    return undefined;
-  const name = t.isIdentifier(test.left) ? test.left : test.right;
-  const literal = name === test.left ? test.right : test.left;
-  if (!t.isIdentifier(name) || !t.isStringLiteral(literal)) return undefined;
-  const binding = path.scope.getBinding(name.name);
-  if (
-    binding?.kind !== 'const' ||
-    !binding.constant ||
-    !binding.path.isVariableDeclarator() ||
-    !topLevelDeclaration(binding.path) ||
-    binding.path.node.end == null ||
-    path.node.start == null ||
-    binding.path.node.end >= path.node.start
-  )
-    return undefined;
-  const init = binding.path.node.init;
-  if (!t.isStringLiteral(init) || !markers.has(init)) return undefined;
-  return test.operator === '==='
-    ? init.value === literal.value
-    : init.value !== literal.value;
+// Only the unreachable import is replaced. Tests, effects, declarations and
+// lexical scopes in the surrounding control flow are left to the host.
+const obsoleteImport = (
+  path: NodePath<t.ImportExpression>,
+  evaluate: ReturnType<typeof keywordFacts>,
+  switches: WeakMap<t.SwitchStatement, ReturnType<typeof switchRange>>,
+): boolean => {
+  let child: NodePath = path;
+  let parent: NodePath | null = child.parentPath;
+  while (parent) {
+    if (parent.isFunction() || parent.isClass()) return false;
+    if (parent.isIfStatement() || parent.isConditionalExpression()) {
+      if (child.key === 'consequent' || child.key === 'alternate') {
+        const test = evaluate(parent.get('test'));
+        if (
+          test?.keyword &&
+          Boolean(test.value) !== (child.key === 'consequent')
+        )
+          return true;
+      }
+    } else if (parent.isLogicalExpression() && child.key === 'right') {
+      const left = evaluate(parent.get('left'));
+      if (left?.keyword && !continues(parent.node.operator, left.value))
+        return true;
+    } else if (
+      (parent.isWhileStatement() && child.key === 'body') ||
+      (parent.isForStatement() &&
+        (child.key === 'body' || child.key === 'update'))
+    ) {
+      const test = evaluate(parent.get('test'));
+      if (test?.keyword && !test.value) return true;
+    } else if (parent.isSwitchCase() && child.listKey === 'consequent') {
+      const statement = parent.parentPath;
+      if (statement.isSwitchStatement() && typeof parent.key === 'number') {
+        if (!switches.has(statement.node))
+          switches.set(statement.node, switchRange(statement, evaluate));
+        const range = switches.get(statement.node);
+        if (
+          range &&
+          (range.first < 0 ||
+            parent.key < range.first ||
+            parent.key > range.last)
+        )
+          return true;
+      }
+    }
+    child = parent;
+    parent = child.parentPath;
+  }
+  return false;
 };
 
-export const foldKeywordImports = (
+const relativeImport = (
+  importer: string,
+  source: string,
+): string | undefined =>
+  source.startsWith('./') || source.startsWith('../')
+    ? posix.join(posix.dirname(importer), source)
+    : undefined;
+
+const literalSpecifier = (source: t.Node): string | undefined => {
+  if (t.isStringLiteral(source)) return source.value;
+  if (t.isTemplateLiteral(source) && source.expressions.length === 0)
+    return source.quasis[0]?.value.cooked ?? undefined;
+  return undefined;
+};
+
+export const trackKeywordImports = (
   program: NodePath<t.Program>,
   markers: WeakSet<t.StringLiteral>,
   chunk: ChunkImports,
   chunks: Readonly<Record<string, unknown>>,
-  replace: (from: Range, to: Range) => void,
-): string[] => {
-  const imports = new Map<string, number>();
+  replace: (start: number, end: number) => void,
+): Set<string> => {
+  const live = new Set<string>();
   const discarded = new Set<string>();
-  const target = (node: t.Node): string | undefined => {
-    if (!t.isImportExpression(node) || !t.isStringLiteral(node.source))
-      return undefined;
-    const specifier = node.source.value;
-    if (!specifier.startsWith('./') && !specifier.startsWith('../'))
-      return undefined;
-    const file = posix.join(posix.dirname(chunk.fileName), specifier);
-    return Object.hasOwn(chunks, file) ? file : undefined;
-  };
+  const evaluate = keywordFacts(markers);
+  const switches = new WeakMap<
+    t.SwitchStatement,
+    ReturnType<typeof switchRange>
+  >();
+  const dependencies = new Set(chunk.dynamicImports);
+  let hasComputedImport = false;
   program.traverse({
     ImportExpression(path) {
-      const file = target(path.node);
-      if (file) imports.set(file, (imports.get(file) ?? 0) + 1);
-    },
-    ConditionalExpression: {
-      exit(path) {
-        const declaration = path.parentPath;
-        const { node } = path;
-        if (
-          !declaration.isVariableDeclarator() ||
-          declaration.node.init !== node ||
-          !topLevelDeclaration(declaration)
-        )
-          return;
-        const matches = comparisonWithKeyword(path, markers);
-        if (matches === undefined) return;
-        const keep = matches ? node.consequent : node.alternate;
-        const drop = matches ? node.alternate : node.consequent;
-        if (!target(keep)) return;
-        const file = target(drop);
-        if (
-          !file ||
-          !chunk.dynamicImports.includes(file) ||
-          node.start == null ||
-          node.end == null ||
-          keep.start == null ||
-          keep.end == null
-        )
-          return;
-        imports.set(file, imports.get(file)! - 1);
-        discarded.add(file);
-        replace(
-          { start: node.start, end: node.end },
-          { start: keep.start, end: keep.end },
-        );
-        path.replaceWith(keep);
-      },
+      const { node } = path;
+      const specifier = literalSpecifier(node.source);
+      if (specifier === undefined) {
+        hasComputedImport = true;
+        return;
+      }
+      const file = relativeImport(chunk.fileName, specifier);
+      if (!file || !dependencies.has(file) || !Object.hasOwn(chunks, file))
+        return;
+      if (
+        node.start == null ||
+        node.end == null ||
+        node.options != null ||
+        !obsoleteImport(path, evaluate, switches)
+      ) {
+        live.add(file);
+        return;
+      }
+      discarded.add(file);
+      replace(node.start, node.end);
+      path.replaceWith(
+        t.inherits(t.unaryExpression('void', t.numericLiteral(0)), node),
+      );
     },
   });
-  return [...discarded].filter((file) => imports.get(file) === 0);
+  if (hasComputedImport) return new Set();
+  for (const file of live) discarded.delete(file);
+  return discarded;
+};
+
+const remainingImports = (chunk: OutputChunk): Set<string> | undefined => {
+  try {
+    const ast = parseSync(chunk.code, {
+      babelrc: false,
+      configFile: false,
+      sourceType: 'module',
+    });
+    if (!ast) return undefined;
+    const imports = new Set<string>();
+    const dynamic = t.traverseFast(ast, (node) => {
+      if (!t.isImportExpression(node)) return;
+      const specifier = literalSpecifier(node.source);
+      if (specifier === undefined) return t.traverseFast.stop;
+      const path = specifier.split(/[?#]/, 1)[0]!;
+      imports.add(posix.basename(path));
+      return undefined;
+    });
+    return dynamic ? undefined : imports;
+  } catch {
+    // Later output plugins may use a syntax this parser cannot inspect.
+    return undefined;
+  }
+};
+
+export const reconcileKeywordImports = (
+  bundle: OutputBundle,
+  proven: ReadonlyMap<string, ReadonlySet<string>>,
+): void => {
+  const chunks = Object.values(bundle).filter(
+    (chunk) => chunk.type === 'chunk',
+  );
+  if (
+    chunks.some(
+      (chunk) =>
+        !Array.isArray(chunk.implicitlyLoadedBefore) ||
+        !Array.isArray(chunk.referencedFiles),
+    )
+  )
+    return;
+  const finalNames = new Map(
+    chunks.map((chunk) => [chunk.preliminaryFileName, chunk.fileName]),
+  );
+  const discarded = new Set<string>();
+  for (const chunk of chunks) {
+    const before = proven.get(chunk.preliminaryFileName);
+    if (!before?.size) continue;
+    const remaining = remainingImports(chunk);
+    if (!remaining) continue;
+    const remove = new Set<string>();
+    for (const beforeName of before) {
+      const file = finalNames.get(beforeName);
+      if (
+        file &&
+        chunk.dynamicImports.includes(file) &&
+        !remaining.has(posix.basename(file))
+      ) {
+        remove.add(file);
+        discarded.add(beforeName);
+      }
+    }
+    if (remove.size)
+      chunk.dynamicImports = chunk.dynamicImports.filter(
+        (file) => !remove.has(file),
+      );
+  }
+  if (discarded.size) removeDiscardedChunks(bundle, discarded);
 };
 
 const dependencies = (chunk: OutputChunk): string[] => [
@@ -133,33 +351,40 @@ const reachable = (
 
 // File references emitted by another plugin may appear in JavaScript, HTML,
 // or a manifest without being represented by Rollup's module graph.
+interface FileNamePrefix {
+  children: Map<string, FileNamePrefix>;
+  files?: string[];
+}
+
 const fileReferences = (files: Iterable<string>) => {
-  const byBasename = new Map<string, string[]>();
+  const root: FileNamePrefix = { children: new Map() };
   for (const file of files) {
-    const base = posix.basename(file);
-    const paths = byBasename.get(base);
-    if (paths) paths.push(file);
-    else byBasename.set(base, [file]);
+    let prefix = root;
+    for (const character of posix.basename(file)) {
+      let child = prefix.children.get(character);
+      if (!child) {
+        child = { children: new Map() };
+        prefix.children.set(character, child);
+      }
+      prefix = child;
+    }
+    prefix.files ??= [];
+    prefix.files.push(file);
   }
-  const names = [...byBasename.keys()].sort((a, b) => b.length - a.length);
-  const lengths = [...new Set(names.map((name) => name.length))];
-  const pattern = new RegExp(
-    `(?=(${names.map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')}))`,
-    'g',
-  );
   return function* (text: string) {
-    for (const [, longest] of text.matchAll(pattern)) {
-      if (!longest) continue;
-      for (const length of lengths) {
-        if (length > longest.length) continue;
-        const paths = byBasename.get(longest.slice(0, length));
-        if (paths) yield* paths;
+    for (let start = 0; start < text.length; start++) {
+      let prefix = root;
+      for (let end = start; end < text.length; end++) {
+        const child = prefix.children.get(text[end]!);
+        if (!child) break;
+        if (child.files) yield* child.files;
+        prefix = child;
       }
     }
   };
 };
 
-export const removeDiscardedChunks = (
+const removeDiscardedChunks = (
   bundle: OutputBundle,
   discarded: ReadonlySet<string>,
 ): void => {
