@@ -88,7 +88,7 @@ npm install -D unplugin-keywords
 
 The plugin handles keyword imports in JavaScript and TypeScript, including JSX and TSX. It is built on [unplugin](https://github.com/unjs/unplugin) and provides adapters for Vite, Rollup, Rolldown, esbuild, webpack, Rspack, Rsbuild, and Bun. Use `bundle: true` with esbuild.
 
-For reproducible esbuild bundles that use `K`, use `write: false` with fixed output names, leave `splitting` and `metafile` disabled, and write the returned `outputFiles`. Other esbuild configurations can assign local keys in module load order.
+Place the keyword plugin first when esbuild or Bun writes bundled output directly. For reproducible esbuild bundles that use `K`, use `write: false` with fixed output names, leave `splitting` and `metafile` disabled, and write the returned `outputFiles`. Other esbuild configurations can assign local keys in module load order.
 
 Configure your bundler. The Vite adapter excludes keyword modules and keywordified dependencies from pre-bundling automatically.
 

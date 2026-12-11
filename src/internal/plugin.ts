@@ -15,6 +15,7 @@ import {
   resolve,
   sep,
 } from 'node:path';
+import { parseSync, types as t } from '@babel/core';
 import type { OutputBundle as RollupOutputBundle } from 'rollup';
 import type { UnpluginFactory } from 'unplugin';
 import { KeywordAllocation, keywordMapHeader } from './allocation.js';
@@ -42,6 +43,7 @@ import {
 } from './modules.js';
 import { type NativeCompiler, NativeKeywordBuild } from './native-keywords.js';
 import { type Options, validateOptions } from './options.js';
+import type { SetupPlugin } from './registration.js';
 import {
   type ChunkImports,
   reconcileKeywordImports,
@@ -128,6 +130,38 @@ const verifyOutput = (bundle: OutputBundle): void => {
   }
 };
 
+const verifyBufferedImports = (code: string): void => {
+  verifyFinalKeywords(code);
+  if (!/\b(?:x00|u0000|0)m\/v[a-f0-9]{40}|~keywords/.test(code)) return;
+  const ast = parseSync(code, {
+    babelrc: false,
+    configFile: false,
+    sourceType: 'unambiguous',
+    parserOpts: { allowReturnOutsideFunction: true, plugins: ['jsx'] },
+  });
+  if (!ast) return;
+  t.traverseFast(ast, (node) => {
+    if (
+      (t.isImportDeclaration(node) ||
+        t.isExportNamedDeclaration(node) ||
+        t.isExportAllDeclaration(node) ||
+        t.isImportExpression(node)) &&
+      t.isStringLiteral(node.source) &&
+      isKeywordRequest(node.source.value)
+    )
+      throw externalKeyword();
+    if (
+      t.isCallExpression(node) &&
+      node.arguments.length === 1 &&
+      t.isStringLiteral(node.arguments[0]) &&
+      (opaqueKeywordRequest.test(node.arguments[0].value) ||
+        (t.isIdentifier(node.callee, { name: 'require' }) &&
+          isKeywordModule(node.arguments[0].value)))
+    )
+      throw externalKeyword();
+  });
+};
+
 type Scope = {
   environment?: { config?: { consumer?: string } };
   getModuleInfo?: (id: string) => unknown;
@@ -146,6 +180,16 @@ interface KeywordProject {
   inventory?: () => DeclarationInventory;
   inventoryScope?: string;
   onError?: (error: unknown) => void;
+  registration?: SetupPlugin;
+}
+
+interface BunBuildOutput {
+  success: boolean;
+  outputs: readonly {
+    kind: string;
+    loader: string;
+    text(): Promise<string>;
+  }[];
 }
 
 export const createKeywordPlugin = (
@@ -165,6 +209,19 @@ export const createKeywordPlugin = (
     secret,
   );
   const late = new LateKeywords(secret);
+  const verifyResolverPriority = (
+    first: { name: string; setup: unknown } | undefined,
+    bundler: string,
+  ): void => {
+    const hasPriority = project?.registration
+      ? first?.setup === project.registration.setup
+      : first?.name === (isDev ? PLUGIN_NAME : 'virtual-modules');
+    if (!hasPriority)
+      throw new KeywordError(
+        'INVALID_OPTIONS',
+        `Place the keyword plugin first when ${bundler} writes bundled output directly.`,
+      );
+  };
   const discardedImports = new WeakMap<object, Map<string, Set<string>>>();
   const outputEngine =
     meta.framework === 'rollup' ||
@@ -186,6 +243,7 @@ export const createKeywordPlugin = (
     return keys;
   };
   let bufferedEsbuild = false;
+  let verifyBunConfig: (() => void) | undefined;
   const usesOpaqueRequests =
     meta.framework === 'esbuild' ||
     meta.framework === 'bun' ||
@@ -572,43 +630,63 @@ export const createKeywordPlugin = (
       },
     },
     esbuild: {
-      config({ external }) {
-        rejectKeywordExternals(external);
-      },
       setup(build) {
-        const {
-          absWorkingDir,
-          outfile,
-          outdir,
-          write,
-          splitting,
-          metafile,
-          entryNames,
-          outExtension,
-        } = build.initialOptions;
-        bufferedEsbuild = Boolean(
-          write === false &&
-            !splitting &&
-            !metafile &&
-            (outfile || (outdir && !entryNames?.includes('[hash]'))),
-        );
-        const projectRoot = resolve(absWorkingDir ?? root);
-        verifyMap(mapPath(projectRoot), {
-          file: outfile && resolve(projectRoot, outfile),
-          dir: outdir && resolve(projectRoot, outdir),
+        const options = build.initialOptions;
+        build.onStart(() => {
+          const {
+            bundle,
+            entryNames,
+            external,
+            metafile,
+            outdir,
+            outfile,
+            splitting,
+            write,
+          } = options;
+          rejectKeywordExternals(external);
+          if (write !== false && bundle)
+            verifyResolverPriority(options.plugins?.[0], 'esbuild');
+          bufferedEsbuild = Boolean(
+            write === false &&
+              !splitting &&
+              !metafile &&
+              (outfile || (outdir && !entryNames?.includes('[hash]'))),
+          );
+          const projectRoot = resolve(options.absWorkingDir ?? root);
+          verifyMap(mapPath(projectRoot), {
+            file: outfile && resolve(projectRoot, outfile),
+            dir: outdir && resolve(projectRoot, outdir),
+          });
         });
         build.onEnd(async (result) => {
           if (result.errors.length) return;
+          const { outfile, outExtension, splitting } = options;
+          const projectRoot = resolve(options.absWorkingDir ?? root);
           const scope = {
             getNativeBuildContext: () => ({ framework: 'esbuild', build }),
           };
+          const files = (result.outputFiles ?? []).filter((output) =>
+            outfile && !splitting
+              ? output.path === resolve(projectRoot, outfile)
+              : output.path === '<stdout>' ||
+                output.path.endsWith(outExtension?.['.js'] ?? '.js'),
+          );
+          if (
+            Object.values(result.metafile?.outputs ?? {}).some((output) =>
+              output.imports.some(
+                (item) => item.external && isKeywordRequest(item.path),
+              ),
+            )
+          )
+            throw externalKeyword();
           if (bufferedEsbuild) {
             const plan = allocation(scope);
             const keys = keysFor(plan);
             plan.complete(keys, 'counter');
             late.prepare(plan, keys.local);
-            const files = result.outputFiles ?? [];
-            const byPath = new Map(files.map((file) => [file.path, file]));
+            const byPath = new Map(
+              result.outputFiles?.map((file) => [file.path, file]),
+            );
             const setText = (file: (typeof files)[number], text: string) => {
               file.contents = Buffer.from(text);
               file.hash = createHash('sha256')
@@ -616,12 +694,6 @@ export const createKeywordPlugin = (
                 .digest('base64');
             };
             for (const output of files) {
-              if (
-                outfile
-                  ? output.path !== resolve(projectRoot, outfile)
-                  : !output.path.endsWith(outExtension?.['.js'] ?? '.js')
-              )
-                continue;
               const mapFile = byPath.get(`${output.path}.map`);
               const link = /\n\/\/# sourceMappingURL=(\S+)\s*$/.exec(
                 output.text,
@@ -650,6 +722,7 @@ export const createKeywordPlugin = (
               setText(output, patch.code + comment);
             }
           }
+          for (const file of files) verifyBufferedImports(file.text);
           await flushDeclarations(undefined, esbuildSources);
           await writeMap(scope);
         });
@@ -657,10 +730,27 @@ export const createKeywordPlugin = (
     },
     bun: {
       setup(build) {
-        rejectKeywordExternals(build.config.external);
-        verifyMap(mapPath(resolve(build.config.root ?? root)), {
-          dir: build.config.outdir,
-        });
+        const config = build.config;
+        const checkConfig = (): boolean => {
+          const { compile, external, outdir, plugins } = config;
+          rejectKeywordExternals(external);
+          const writesToDisk = Boolean(outdir || compile);
+          if (writesToDisk) verifyResolverPriority(plugins[0], 'Bun');
+          const outfile =
+            typeof compile === 'object' ? compile?.outfile : undefined;
+          verifyMap(mapPath(resolve(config.root ?? root)), {
+            dir: outdir,
+            file: outfile && resolve(outdir ?? '.', outfile),
+          });
+          return writesToDisk;
+        };
+        let diskOutput = checkConfig();
+        // Bun runs onStart during each plugin's setup. Recheck the final
+        // configuration at the first source transform, before it emits imports.
+        verifyBunConfig = () => {
+          diskOutput = checkConfig();
+          verifyBunConfig = undefined;
+        };
         const scope = {
           getNativeBuildContext: () => ({ framework: 'bun', build }),
         };
@@ -695,8 +785,15 @@ export const createKeywordPlugin = (
             };
           },
         );
-        build.onEnd(async (result: { success: boolean }) => {
+        build.onEnd(async (result: BunBuildOutput) => {
           if (!result.success) return;
+          if (!diskOutput)
+            for (const output of result.outputs)
+              if (
+                (output.kind === 'entry-point' || output.kind === 'chunk') &&
+                /^[jt]sx?$/.test(output.loader)
+              )
+                verifyBufferedImports(await output.text());
           await flushDeclarations();
           await writeMap(scope);
         });
@@ -829,6 +926,7 @@ export const createKeywordPlugin = (
       async handler(code, id) {
         const file = id.split('?')[0]!;
         try {
+          verifyBunConfig?.();
           const development = serve || isDev;
           const result = development
             ? transformDevelopmentCode(code, file)
@@ -918,3 +1016,27 @@ export const createKeywordPlugin = (
 
 export const unpluginFactory: UnpluginFactory<Options, false> =
   createKeywordPlugin;
+
+export const setupKeywordPlugin =
+  <Context>(
+    adapter: (factory: UnpluginFactory<Options, false>) => (
+      options: Options,
+    ) => {
+      setup(context: Context): void | Promise<void>;
+    },
+  ): ((options: Options) => SetupPlugin) =>
+  (options) => {
+    const registration: SetupPlugin = {
+      name: PLUGIN_NAME,
+      setup(context) {
+        const create = adapter((selected, meta) =>
+          createKeywordPlugin(selected, meta, {
+            root: process.cwd(),
+            registration,
+          }),
+        );
+        return create(options).setup(context as Context);
+      },
+    };
+    return registration;
+  };
