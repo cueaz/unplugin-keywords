@@ -6,8 +6,15 @@
 
 import { DEBUG_SEPARATOR, publicTokenLength } from './constants.js';
 import { KeywordError } from './diagnostics.js';
-import { createTokenSequence, derivePublicToken } from './hash.js';
 import {
+  canUseLocalToken,
+  createTokenSequence,
+  derivePublicToken,
+  keywordDigest,
+  localTokenPrefixes,
+} from './hash.js';
+import {
+  type KeywordSet,
   type Namespace,
   namespaces,
   type ObjectKeyword,
@@ -29,10 +36,10 @@ interface PendingPropertyCheck extends ObjectKeyword {
   readonly objects: readonly number[];
 }
 
-const verifyProperty = (
+const propertyCollision = (
   { graph, fixed, objects }: PendingPropertyCheck,
   value: string,
-): void => {
+) => {
   const fromFixed = fixed.get(value);
   if (!fromFixed) return;
 
@@ -44,18 +51,23 @@ const verifyProperty = (
   for (const index of withFixed) {
     const { line, column, spreadInto } = graph.objects[index]!;
     if (withKeyword.has(index))
-      throw new KeywordError(
-        'COLLISION',
-        'A generated keyword and a fixed key produce the same property on one object.',
-        {
-          location: {
-            file: graph.file,
-            ...(line !== undefined && { line, column: column ?? 0 }),
-          },
-        },
-      );
+      return {
+        file: graph.file,
+        ...(line !== undefined && { line, column: column ?? 0 }),
+      };
     for (const destination of spreadInto) withFixed.add(destination);
   }
+  return undefined;
+};
+
+const verifyProperty = (check: PendingPropertyCheck, value: string): void => {
+  const location = propertyCollision(check, value);
+  if (location)
+    throw new KeywordError(
+      'COLLISION',
+      'A generated keyword and a fixed key produce the same property on one object.',
+      { location },
+    );
 };
 
 const addIndex = (
@@ -83,9 +95,10 @@ export class KeywordAllocation {
     public: new Map<string, Set<PendingPropertyCheck>>(),
   };
   readonly #modules = new Map<string, Set<PendingPropertyCheck>>();
+  #complete = false;
 
   constructor(
-    secret: string,
+    private readonly secret: string,
     private readonly isDev: boolean,
   ) {
     // Reserve the entire public width so a later public import cannot displace a local.
@@ -156,8 +169,105 @@ export class KeywordAllocation {
     const properties = this.#properties[namespace];
     const checks = properties.get(key);
     if (!checks) return;
-    for (const check of checks) verifyProperty(check, value);
+    let first: ReturnType<typeof propertyCollision>;
+    for (const check of checks) {
+      const location = propertyCollision(check, value);
+      if (
+        location &&
+        (!first ||
+          location.file < first.file ||
+          (location.file === first.file &&
+            (location.line ?? 0) < (first.line ?? 0)) ||
+          (location.file === first.file &&
+            location.line === first.line &&
+            (location.column ?? 0) < (first.column ?? 0)))
+      )
+        first = location;
+    }
+    if (first)
+      throw new KeywordError(
+        'COLLISION',
+        'A generated keyword and a fixed key produce the same property on one object.',
+        { location: first },
+      );
     for (const check of checks) this.#removeCheck(check);
+  }
+
+  #emitted(namespace: Namespace, key: string, base: string): string {
+    return this.isDev && namespace !== 'raw'
+      ? `${base}${DEBUG_SEPARATOR}${debugSuffix(key)}`
+      : base;
+  }
+
+  fixedValue(namespace: Exclude<Namespace, 'local'>, key: string): string {
+    return this.#emitted(
+      namespace,
+      key,
+      namespace === 'raw' ? key : this.#public(key),
+    );
+  }
+
+  #canAssign(key: string, base: string): boolean {
+    const emitted = this.#emitted('local', key, base);
+    if (this.#baseTokens.has(base) || this.#emittedTokens.has(emitted))
+      return false;
+    const checks = this.#properties.local.get(key);
+    if (checks)
+      for (const check of checks)
+        if (propertyCollision(check, emitted)) return false;
+    return true;
+  }
+
+  complete(keys: KeywordSet, strategy: 'counter' | 'prefix'): void {
+    for (const key of [...keys.raw].sort()) this.value('raw', key);
+    for (const key of [...keys.public].sort()) this.value('public', key);
+    if (strategy === 'prefix') this.#assignPrefixes(keys.local);
+    else {
+      const skipped = new Set<string>();
+      for (const key of [...keys.local].sort()) {
+        let token: string | undefined;
+        for (const candidate of skipped) {
+          if (!this.#canAssign(key, candidate)) continue;
+          skipped.delete(candidate);
+          token = candidate;
+          break;
+        }
+        while (token === undefined) {
+          const candidate = this.#local();
+          if (this.#canAssign(key, candidate)) token = candidate;
+          else if (!this.#baseTokens.has(candidate)) skipped.add(candidate);
+        }
+        this.#save('local', key, token);
+      }
+    }
+    this.#complete = true;
+  }
+
+  #assignPrefixes(keys: Set<string>): void {
+    type Candidate = { key: string; priority: string; next: () => string };
+    const owners = new Map<string, Candidate>();
+    for (const key of keys) {
+      const priority = keywordDigest(this.secret, 'local/v3', key);
+      let candidate = { key, priority, next: localTokenPrefixes(priority) };
+      for (;;) {
+        const token = candidate.next();
+        if (!canUseLocalToken(token) || !this.#canAssign(candidate.key, token))
+          continue;
+        const owner = owners.get(token);
+        if (!owner) {
+          owners.set(token, candidate);
+          break;
+        }
+        if (
+          candidate.priority < owner.priority ||
+          (candidate.priority === owner.priority && candidate.key < owner.key)
+        ) {
+          owners.set(token, candidate);
+          candidate = owner;
+        }
+      }
+    }
+    for (const [token, { key }] of owners) this.#save('local', key, token);
   }
 
   value(namespace: Namespace, key: string): string {
@@ -168,16 +278,22 @@ export class KeywordAllocation {
       return cached;
     }
 
+    if (this.#complete)
+      throw new KeywordError(
+        'INVALID_MODULE',
+        'A keyword was discovered after the build had finalized its keys.',
+      );
     const base =
       namespace === 'raw'
         ? key
         : namespace === 'public'
           ? this.#public(key)
           : this.#local();
-    const emitted =
-      this.isDev && namespace !== 'raw'
-        ? `${base}${DEBUG_SEPARATOR}${debugSuffix(key)}`
-        : base;
+    return this.#save(namespace, key, base);
+  }
+
+  #save(namespace: Namespace, key: string, base: string): string {
+    const emitted = this.#emitted(namespace, key, base);
     if (this.#baseTokens.has(base) || this.#emittedTokens.has(emitted)) {
       throw new KeywordError(
         'COLLISION',
@@ -187,7 +303,7 @@ export class KeywordAllocation {
 
     this.#baseTokens.add(base);
     this.#emittedTokens.add(emitted);
-    values.set(key, emitted);
+    this.#values[namespace].set(key, emitted);
     this.#verifyObjects(namespace, key, emitted);
     return emitted;
   }

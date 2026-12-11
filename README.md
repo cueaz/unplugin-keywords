@@ -15,7 +15,7 @@ A build plugin for structural string literal minification and obfuscation (prope
 
 `unplugin-keywords` addresses a fundamental limitation in JavaScript minification: the inability to safely mangle string literals. Object keys, custom event types, and structural constants are left intact by standard minifiers, inflating bundle size and exposing internal architecture.
 
-By explicitly importing these identifiers from a virtual module, the plugin extracts them at the AST level and maps them to short sequential identifiers or deterministic hashes during the build process. This explicit opt-in mechanism allows bundlers to inline and obfuscate application internals without breaking semantic contracts.
+By explicitly importing these identifiers from a virtual module, the plugin extracts them at the AST level and maps them to short identifiers or deterministic hashes during the build process. This explicit opt-in mechanism allows bundlers to inline and obfuscate application internals without breaking semantic contracts.
 
 ## Motivation vs. Property Mangling
 
@@ -139,8 +139,8 @@ When you depend on keywordified libraries, the CLI includes installed direct and
 
 `unplugin-keywords` provides three virtual modules. In practice, `~keywords` alone covers the vast majority of use cases—including library exports (see [Library Integration](#library-integration)).
 
-- **`~keywords` (Lexical Counter):**
-  Generates the shortest safe sequential identifiers (min length: 1, e.g., `"a"`, `"b"`). This is the **default and recommended module** for all use cases: internal state, private members, public API surfaces, and library exports. When all packages pass through the same bundler—either directly or via the `keywordified: true` marker—the lexical dictionary is automatically synchronized.\
+- **`~keywords` (Local Keys):**
+  Generates short identifiers (min length: 1, e.g., `"a"`, `"b"`). This is the **default and recommended module** for all use cases: internal state, private members, public API surfaces, and library exports. When all packages pass through the same bundler—either directly or via the `keywordified: true` marker—the lexical dictionary is automatically synchronized.\
   _Convention:_ `import * as K from '~keywords';`
 
 - **`~keywords/public` (Stable Hash):**
@@ -154,7 +154,7 @@ When you depend on keywordified libraries, the CLI includes installed direct and
 **Choosing a Module:**
 Use `K` by default. The decision to reach for `PK` should be driven by a single question: _"Can both sides of this contract pass through the same bundler?"_ If yes, use `K`. If no (e.g., two separately deployed services communicating via RPC), use `PK`.
 
-When an object literal mixes keyword properties with fixed keys, write the fixed keys as usual. The plugin reports a collision if a generated keyword matches a fixed key it can resolve in that object, including keys copied by statically resolvable object spreads. Keep keyword properties in a dedicated object when spreading keys supplied at runtime.
+When an object literal mixes keyword properties with fixed keys, write the fixed keys as usual. Bundle adapters that finalize local keys together skip names already used by fixed properties on that object, including keys copied through statically resolvable spreads. Fixed public tokens and adapters that assign keys during loading report a collision when they cannot use another name. Keep keyword properties in a dedicated object when spreading keys supplied at runtime.
 
 ## Library Integration
 

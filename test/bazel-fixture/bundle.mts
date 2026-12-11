@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { build } from 'esbuild';
 import { rolldown } from 'rolldown';
@@ -31,13 +32,17 @@ if (
 }
 const options = { isDev: false, secret: 'bazel-fixture-seed' };
 
-await build({
+const { outputFiles } = await build({
   entryPoints: [input],
   bundle: true,
   format: 'esm',
   outfile: esbuildFile,
+  write: false,
   plugins: [esbuildKeywords({ ...options, exportMap: esbuildMap })],
 });
+await Promise.all(
+  outputFiles.map(({ path, contents }) => writeFile(path, contents)),
+);
 
 const writeBundle = async (
   bundle: Awaited<ReturnType<typeof rolldown | typeof rollup>>,

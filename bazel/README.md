@@ -170,6 +170,10 @@ Build the final artifact with `bazel build //app:bundle`. The bundle is written 
 
 Rolldown and esbuild use the same Bazel target layout. Link the selected npm package and register `unplugin-keywords/rolldown` or `unplugin-keywords/esbuild` in that bundler's plugin list. See the [runtime target](../test/bazel-fixture/packages/runtime/BUILD.bazel) and [bundler entry point](../test/bazel-fixture/bundle.mts).
 
+For esbuild actions using `K`, use `write: false`, fixed output file names, and leave `splitting` and `metafile` disabled. Write the returned `outputFiles` to the Bazel-declared outputs. The adapter finalizes the keyword values before handing the bytes back to the action.
+
+Webpack and Rspack give the optimizer the final local keys. Rollup and Rolldown finalize them during rendering, so a branch keyed on `K` can leave an otherwise removable chunk in the outputs.
+
 ### Export a private keyword map
 
 Add `"app.keywords.json"` to the bundle action's `outs` and append `"$(execpath :app.keywords.json)"` to its `args`. In `bundle.mts`, resolve that third argument and pass it to the adapter.

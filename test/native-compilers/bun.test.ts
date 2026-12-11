@@ -9,6 +9,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
+import { createHasher } from '../../dist/api.js';
 
 const directories: string[] = [];
 const bundle = (root: string) => join(root, 'dist/entry.js');
@@ -33,11 +34,12 @@ const runBuilds = async (
   builds: Awaited<ReturnType<typeof project>>[],
   external?: string[],
   exportMap: boolean | string = true,
+  slowFiles?: string[],
 ): Promise<({ success: boolean } | { error: string })[]> => {
   const entry = new URL('../../dist/bun.js', import.meta.url).href;
   const script = `
     import keywords from ${JSON.stringify(entry)};
-    const { builds, external, exportMap } = JSON.parse(await Bun.stdin.text());
+    const { builds, external, exportMap, slowFiles } = JSON.parse(await Bun.stdin.text());
     const plugin = keywords({ isDev: false, secret: 'fixture', exportMap });
     const workspaceResolver = {
       name: 'workspace-resolver',
@@ -45,11 +47,23 @@ const runBuilds = async (
         build.onResolve({ filter: /^~keywords-internal\\// }, ({ path }) => ({ path, external: true }));
       },
     };
-    const results = await Promise.all(builds.map(async (config) => {
+    const results = await Promise.all(builds.map(async (config, index) => {
       try {
-        const { success } = await Bun.build({ ...config, external, plugins: [workspaceResolver, plugin] });
+        const delay = {
+          name: 'change-load-order',
+          setup(build) {
+            const slow = slowFiles?.[index];
+            if (slow) build.onLoad({ filter: /[\\/]((left|right).js)$/ }, async ({ path, defer }) => {
+              if (slow.startsWith('defer:') && path.endsWith(slow.slice(6))) await defer();
+              else if (path.endsWith(slow)) await Bun.sleep(30);
+            });
+          },
+        };
+        const { success } = await Bun.build({ ...config, external, plugins: [delay, workspaceResolver, plugin] });
         return { success };
       } catch (error) {
+        if (error instanceof AggregateError && error.errors.length)
+          return { error: error.errors.map((item) => item.message ?? String(item)).join('\\n') };
         return { error: error instanceof Error ? error.message : String(error) };
       }
     }));
@@ -58,7 +72,7 @@ const runBuilds = async (
   return JSON.parse(
     execFileSync('bun', ['--eval', script], {
       encoding: 'utf8',
-      input: JSON.stringify({ builds, external, exportMap }),
+      input: JSON.stringify({ builds, external, exportMap, slowFiles }),
       timeout: 30_000,
     }),
   );
@@ -102,6 +116,76 @@ test('does not write declarations or a map when the build fails', async () => {
   );
   expect(await runBuilds([options])).toEqual([{ success: false }]);
   await expect(readFile(declarations(options.root))).rejects.toMatchObject({
+    code: 'ENOENT',
+  });
+  await expect(readFile(map(options.root))).rejects.toMatchObject({
+    code: 'ENOENT',
+  });
+});
+
+test('produces byte-identical keyword bundles when deferred loads arrive in a different order', async () => {
+  const source =
+    "export { left } from './left.js'; export { right } from './right.js';";
+  const first = await project(source);
+  const second = { ...first, outdir: join(first.root, 'dist-rebuild') };
+  await writeFile(
+    join(first.root, 'left.js'),
+    "import * as K from '~keywords'; export const left = K.leftField;",
+  );
+  await writeFile(
+    join(first.root, 'right.js'),
+    "import * as K from '~keywords'; export const right = K.rightField;",
+  );
+  expect(await runBuilds([first], undefined, true, ['left.js'])).toEqual([
+    { success: true },
+  ]);
+  const firstMap = await readFile(map(first.root), 'utf8');
+  expect(await runBuilds([second], undefined, true, ['right.js'])).toEqual([
+    { success: true },
+  ]);
+  expect(await readFile(bundle(first.root), 'utf8')).toBe(
+    await readFile(join(second.outdir, 'entry.js'), 'utf8'),
+  );
+  expect(await readFile(map(first.root), 'utf8')).toBe(firstMap);
+  const tooLate = {
+    ...first,
+    throw: true,
+    outdir: join(first.root, 'dist-late'),
+  };
+  expect(
+    await runBuilds([tooLate], undefined, true, ['defer:right.js']),
+  ).toEqual([
+    {
+      error: expect.stringContaining(
+        'discovered after the build had finalized',
+      ),
+    },
+  ]);
+  await expect(
+    readFile(join(tooLate.outdir, 'entry.js')),
+  ).rejects.toMatchObject({
+    code: 'ENOENT',
+  });
+});
+
+test('reports the same Bun collision when unrelated sources load in reverse order', async () => {
+  const token = createHasher('fixture')('wire');
+  const options = await project(
+    [
+      "import * as PK from '~keywords/public';",
+      "export { left } from './left.js'; export { right } from './right.js';",
+      `export const invalid = { ${token}: 1, [PK.wire]: 2 };`,
+    ].join('\n'),
+  );
+  await writeFile(join(options.root, 'left.js'), 'export const left = 1;');
+  await writeFile(join(options.root, 'right.js'), 'export const right = 1;');
+  const build = { ...options, throw: true };
+  const first = await runBuilds([build], undefined, true, ['left.js']);
+  expect(first).toEqual([{ error: expect.stringContaining('[COLLISION]') }]);
+  expect(await runBuilds([build], undefined, true, ['right.js'])).toEqual(
+    first,
+  );
+  await expect(readFile(bundle(options.root))).rejects.toMatchObject({
     code: 'ENOENT',
   });
   await expect(readFile(map(options.root))).rejects.toMatchObject({

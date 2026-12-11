@@ -19,6 +19,32 @@ const BASE62_LEN = BigInt(BASE62_CHARS.length); // 62n
 
 export type Hasher = (input: string) => string;
 
+export const keywordDigest = (
+  secret: string,
+  domain: string,
+  input: string,
+): string =>
+  createHmac('sha256', secret)
+    .update(domain)
+    .update('\0')
+    .update(input)
+    .digest('hex');
+
+export const canUseLocalToken = (token: string): boolean =>
+  token.length !== publicTokenLength && !blacklist.has(token);
+
+export const localTokenPrefixes = (digest: string): (() => string) => {
+  let entropy = BigInt(`0x${digest}`);
+  let prefix = '';
+  return () => {
+    const alphabet = prefix ? BASE62_CHARS : tokenInitialAlphabet;
+    const radix = prefix ? BASE62_LEN : ALPHA_LEN;
+    prefix += alphabet[Number(entropy % radix)];
+    entropy /= radix;
+    return prefix;
+  };
+};
+
 const memoize = (valueFor: Hasher): Hasher => {
   const cache = new Map<string, string>();
   return (input) => {

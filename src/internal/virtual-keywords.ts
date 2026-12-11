@@ -4,36 +4,40 @@
  * SPDX-License-Identifier: MIT
  */
 
+import { KeywordError } from './diagnostics.js';
+import { keywordDigest } from './hash.js';
 import { type KeywordBinding, parseKeywordBinding } from './modules.js';
 
-export const keywordVirtualId = /^(?:\0)?m\/v\d+$/;
+export const keywordVirtualId = /^(?:\0)?m\/v[a-f0-9]{40}$/;
 
 export class VirtualKeywords {
   readonly #ids = new Map<string, string>();
   readonly #bindings = new Map<string, KeywordBinding>();
-  #next = 0;
-
-  constructor(private readonly prefix: string) {}
+  constructor(
+    private readonly prefix: string,
+    private readonly secret: string,
+  ) {}
 
   clear(): void {
     this.#ids.clear();
     this.#bindings.clear();
-    this.#next = 0;
   }
 
   resolve(specifier: string, binding: KeywordBinding): string {
     const existing = this.#ids.get(specifier);
     if (existing !== undefined) return existing;
-    let id: string;
-    do {
-      id = `${this.prefix}m/v${this.#next++}`;
-    } while (this.#bindings.has(id));
+    const id = this.#id(specifier);
+    if (this.#bindings.has(id))
+      throw new KeywordError(
+        'COLLISION',
+        'Two virtual keyword modules have the same identifier.',
+      );
     this.#register(specifier, id, binding);
     return id;
   }
 
   restore(specifier: string, id: string, development: boolean): boolean {
-    if (!id.startsWith(this.prefix) || !keywordVirtualId.test(id)) return false;
+    if (id !== this.#id(specifier)) return false;
     const existing = this.#ids.get(specifier);
     if (existing !== undefined) return existing === id;
     if (this.#bindings.has(id)) return false;
@@ -45,6 +49,10 @@ export class VirtualKeywords {
 
   get(id: string): KeywordBinding | undefined {
     return this.#bindings.get(id);
+  }
+
+  #id(specifier: string): string {
+    return `${this.prefix}m/v${keywordDigest(this.secret, 'virtual/v3', specifier).slice(0, 40)}`;
   }
 
   #register(specifier: string, id: string, binding: KeywordBinding): void {
