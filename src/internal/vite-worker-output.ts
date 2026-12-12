@@ -98,10 +98,12 @@ export class ViteWorkerOutputs {
     if (!generated.size) return resources;
     const links = new Map(resources.links);
     const workerAssets = new Set<string>();
+    const workerScripts = new Set<string>();
     const references = fileReferences(generated.keys());
     for (const item of Object.values<GeneratedBundle[string]>(bundle)) {
       const worker = generated.get(item.fileName);
       if (worker?.hashed) workerAssets.add(item.fileName);
+      if (worker?.scripted) workerScripts.add(item.fileName);
       const code =
         item.type === 'chunk'
           ? item.code
@@ -118,7 +120,7 @@ export class ViteWorkerOutputs {
         ]),
       );
     }
-    return { ...resources, links, workerAssets };
+    return { ...resources, links, workerAssets, workerScripts };
   }
 }
 

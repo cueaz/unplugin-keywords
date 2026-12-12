@@ -20,6 +20,7 @@ export interface OutputResources {
   links: FileDependencies;
   entryAssets: ReadonlySet<string>;
   workerAssets?: ReadonlySet<string>;
+  workerScripts?: ReadonlySet<string>;
 }
 
 export interface OutputPruner {
@@ -337,9 +338,9 @@ export const trackKeywordImports = (
   return discarded;
 };
 
-const remainingImports = (chunk: GeneratedChunk): Set<string> | undefined => {
+const remainingImports = (code: string): Set<string> | undefined => {
   try {
-    const ast = parseSync(chunk.code, {
+    const ast = parseSync(code, {
       babelrc: false,
       configFile: false,
       sourceType: 'module',
@@ -373,7 +374,7 @@ const identifyDiscardedImports = (
   for (const chunk of chunks) {
     const before = proven.get(chunk.preliminaryFileName);
     if (!before?.size) continue;
-    const remaining = remainingImports(chunk);
+    const remaining = remainingImports(chunk.code);
     if (!remaining) continue;
     const remove = new Set<string>();
     for (const beforeName of before) {
@@ -432,7 +433,7 @@ export const reconcileKeywordImports = (
         dropped.set(file, targets);
         continue;
       }
-      const remaining = remainingImports(chunk);
+      const remaining = remainingImports(chunk.code);
       parsedImports.set(file, remaining);
       const discarded = new Set(dropped.get(file));
       const restored = new Set(chunk.dynamicImports);
@@ -568,25 +569,23 @@ const removeDiscardedChunks = (
   if (!prunable.size) return removed;
   const references = fileReferences(prunable);
   const live = reachable(roots, (file) => {
-    const chunk = bundle[file];
-    if (!chunk) return links(file);
-    if (chunk.type === 'asset')
-      return [
-        ...links(file),
-        ...references(
-          typeof chunk.source === 'string'
-            ? chunk.source
-            : Buffer.from(chunk.source).toString(),
-        ),
-      ];
+    const item = bundle[file];
+    if (!item) return links(file);
+    const text =
+      item.type === 'chunk'
+        ? item.code
+        : typeof item.source === 'string'
+          ? item.source
+          : Buffer.from(item.source).toString();
     if (
-      /\bimport\s*(?:\(|\/)/.test(chunk.code) &&
+      (item.type === 'chunk' || resources?.workerScripts?.has(file)) &&
+      /\bimport\s*(?:\(|\/)/.test(text) &&
       !(parsedImports.has(file)
         ? parsedImports.get(file)
-        : remainingImports(chunk))
+        : remainingImports(text))
     )
       return [...links(file), ...prunable];
-    return [...links(file), ...references(chunk.code)];
+    return [...links(file), ...references(text)];
   });
   const liveMaps = new Set(
     chunks
