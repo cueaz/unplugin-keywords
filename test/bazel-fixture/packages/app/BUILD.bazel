@@ -3,10 +3,8 @@ load("@unplugin_keywords//bazel:defs.bzl", "keyword_ts_project")
 
 js_library(
     name = "facade",
-    deps = [
-        "//packages/sibling",
-        "//packages/ui",
-    ],
+    srcs = ["//packages/ui"],
+    deps = ["//packages/sibling"],
 )
 
 keyword_ts_project(

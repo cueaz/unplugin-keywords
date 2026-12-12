@@ -4,7 +4,14 @@
  * SPDX-License-Identifier: MIT
  */
 
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rename,
+  rm,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -14,10 +21,11 @@ import { emptyKeywords, KeywordInventory } from '../../src/internal/model.js';
 import {
   generateTypeDeclaration,
   writeDeclarations,
+  writeWorkspaceDeclarations,
 } from '../../src/internal/typegen.js';
 
 describe('internal/typegen', () => {
-  it('waits for sibling writes after a failure before publishing the next snapshot', async ({
+  it('waits for a failed declaration publication before publishing the next snapshot', async ({
     onTestFinished,
   }) => {
     const firstWrite = Promise.withResolvers<void>();
@@ -28,15 +36,17 @@ describe('internal/typegen', () => {
     const local = join(directory, 'index.d.ts');
     const publicTypes = join(directory, 'public.d.ts');
     const writer = vi
-      .spyOn(io, 'writeText')
-      .mockImplementation(async (file, input) => {
-        const text = typeof input === 'string' ? input : [...input].join('');
-        if (file === local && text.includes('previous')) throw refusal;
-        if (file === publicTypes && text.includes('previous')) {
-          firstWrite.resolve();
-          await releaseWrite.promise;
+      .spyOn(io, 'writeTextSet')
+      .mockImplementation(async (directory, files) => {
+        for (const [name, input] of files) {
+          const text = typeof input === 'string' ? input : [...input].join('');
+          if (name === 'public.d.ts' && text.includes('previous')) {
+            firstWrite.resolve();
+            await releaseWrite.promise;
+            throw refusal;
+          }
+          output.set(join(directory, name), text);
         }
-        output.set(file, text);
       });
     onTestFinished(() => writer.mockRestore());
 
@@ -60,6 +70,47 @@ describe('internal/typegen', () => {
     expect(output.get(local)).toContain('current');
     expect(output.get(publicTypes)).toContain('current');
     expect(output.get(publicTypes)).not.toContain('previous');
+  });
+
+  it('leaves the previous declaration and inventory contents intact when staging fails', async ({
+    onTestFinished,
+  }) => {
+    const directory = await mkdtemp(join(tmpdir(), 'keyword-publish-'));
+    onTestFinished(() => rm(directory, { recursive: true, force: true }));
+    const keywords = (name: string) => ({
+      local: new Set([name]),
+      public: new Set([name]),
+      raw: new Set([name]),
+    });
+    await writeWorkspaceDeclarations(directory, keywords('previous'));
+    const blocked = join(directory, 'public.d.ts');
+    const previous = join(directory, 'previous-public.d.ts');
+    await rename(blocked, previous);
+    await mkdir(blocked);
+    await expect(
+      writeWorkspaceDeclarations(directory, keywords('current')),
+    ).rejects.toMatchObject({ code: 'IO_ERROR', location: { file: blocked } });
+    for (const file of ['index.d.ts', 'raw.d.ts', '.workspace.keywords.jsonl'])
+      expect(await readFile(join(directory, file), 'utf8')).toContain(
+        'previous',
+      );
+    expect(
+      (await readdir(directory)).filter((name) =>
+        name.startsWith('.keywords-'),
+      ),
+    ).toEqual([]);
+    await rm(blocked, { recursive: true });
+    await rename(previous, blocked);
+    await writeWorkspaceDeclarations(directory, keywords('current'));
+    for (const file of [
+      'index.d.ts',
+      'public.d.ts',
+      'raw.d.ts',
+      '.workspace.keywords.jsonl',
+    ])
+      expect(await readFile(join(directory, file), 'utf8')).toContain(
+        'current',
+      );
   });
 
   it('streams declarations for more than one hundred thousand distinct keys', async ({

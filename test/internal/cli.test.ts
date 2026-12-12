@@ -18,6 +18,31 @@ import { describe, expect, it } from 'vitest';
 import { createRunner } from '../../src/internal/cli.js';
 
 describe('internal/cli', () => {
+  it('uses nested ignore scopes with root exclusions and local exceptions', async ({
+    onTestFinished,
+  }) => {
+    const root = await mkdtemp(path.join(tmpdir(), 'keyword-cli-ignore-'));
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    await mkdir(path.join(root, 'nested', 'discarded'), { recursive: true });
+    await Promise.all(
+      Object.entries({
+        'package.json': '\uFEFF{"name":"fixture"}',
+        '.gitignore': 'ignored.ts\nnested/discarded/\n',
+        'kept.ts': "import * as K from '~keywords'; K.root;",
+        'nested/.gitignore': '/local.ts\n!ignored.ts\n!discarded/inside.ts\n',
+        'nested/ignored.ts':
+          "import * as K from '~keywords'; K.localException;",
+        'nested/local.ts': "import * as K from '~keywords'; K.localIgnored;",
+        'nested/discarded/inside.ts':
+          "import * as K from '~keywords'; K.parentIgnored;",
+        'ignored.ts': "import * as K from '~keywords'; K.rootIgnored;",
+      }).map(([file, source]) => writeFile(path.join(root, file), source)),
+    );
+    expect(
+      (await createRunner({ root, silent: true }).collect()).local,
+    ).toEqual(new Set(['root', 'localException']));
+  });
+
   it('refreshes a custom output in the source tree without reading its own declarations', async ({
     onTestFinished,
   }) => {

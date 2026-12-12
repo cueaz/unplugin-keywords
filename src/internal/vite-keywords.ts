@@ -150,7 +150,7 @@ export class ViteKeywords {
   }
 
   removeFile(file: string): void {
-    if (this.session.transitioning) return;
+    this.session.invalidateSuccessor(this.name, file);
     const ids = this.#byFile.get(file);
     if (!ids) return;
     for (const id of ids) {
@@ -199,6 +199,7 @@ const restartContext = new AsyncLocalStorage<Restart>();
 export class DevKeywordSession {
   readonly #environments = new Map<string, ViteKeywords>();
   #server: ViteDevServer | undefined;
+  #successor: DevKeywordSession | undefined;
   transitioning = false;
 
   constructor(
@@ -242,11 +243,17 @@ export class DevKeywordSession {
     if (this.transitioning) throw retryTransform();
   }
 
+  invalidateSuccessor(environment: string, file: string): void {
+    const successor = this.#successor;
+    if (successor) successor.#environments.get(environment)?.removeFile(file);
+  }
+
   restart(name: string, allocation: KeywordAllocation): void {
     const server = this.#server;
     if (!server || this.transitioning) throw retryTransform();
     this.transitioning = true;
     const successor = new DevKeywordSession(this.secret, this.id);
+    this.#successor = successor;
     for (const [key, environment] of this.#environments)
       successor.#environments.set(
         key,
@@ -260,8 +267,8 @@ export class DevKeywordSession {
     const previousConfig = server.config;
     // The active transform must return before Vite can close its plugin container.
     setImmediate(async () => {
-      if (server.config !== previousConfig) return;
       try {
+        if (server.config !== previousConfig) return;
         await restartContext.run({ previousConfig, successor }, () =>
           server.restart(),
         );
@@ -270,6 +277,8 @@ export class DevKeywordSession {
       } catch (error) {
         this.transitioning = server.config !== previousConfig;
         server.config.logger.error(String(error));
+      } finally {
+        this.#successor = undefined;
       }
     });
   }

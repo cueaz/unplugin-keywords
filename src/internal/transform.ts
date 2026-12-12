@@ -34,7 +34,10 @@ import {
   keywordRoute,
   parseKeywordModule,
 } from './modules.js';
-import { collectObjectPropertyChecks } from './object-properties.js';
+import {
+  collectObjectPropertyChecks,
+  isExpressionWrapper,
+} from './object-properties.js';
 
 export type { KeywordSet } from './model.js';
 
@@ -59,6 +62,7 @@ interface Imported {
   readonly namespace: Namespace;
   readonly keyword?: string;
   readonly typeOnly: boolean;
+  readonly ambient: boolean;
 }
 
 interface Occurrence {
@@ -161,6 +165,7 @@ const assertRead = (path: NodePath, file: string): void => {
     )
       fail(path, file, 'KEYWORD_WRITE', 'Keyword bindings are read-only.');
     if (
+      (current.key === 'expression' && isExpressionWrapper(parent)) ||
       parent.isObjectPattern() ||
       parent.isArrayPattern() ||
       parent.isRestElement() ||
@@ -172,6 +177,24 @@ const assertRead = (path: NodePath, file: string): void => {
     }
     break;
   }
+};
+
+const isTypePropertyKey = (path: NodePath): boolean => {
+  let current = path;
+  while (current.parentPath) {
+    const parent = current.parentPath;
+    if (current.key === 'key')
+      return (
+        parent.isTSPropertySignature() ||
+        parent.isTSMethodSignature() ||
+        parent.isTSDeclareMethod() ||
+        ('declare' in parent.node && parent.node.declare === true) ||
+        ('abstract' in parent.node && parent.node.abstract === true)
+      );
+    if (!parent.isExpression()) return false;
+    current = parent;
+  }
+  return false;
 };
 
 const analyze = (
@@ -193,6 +216,7 @@ const analyze = (
     seen = new Set<t.Node>();
   const objectKeywords = new Map<t.Node, ObjectKeyword>();
   const objects: NodePath<t.ObjectExpression>[] = [];
+  const classes: NodePath<t.ClassBody>[] = [];
   let relevant = false;
   const occurrence = (
     path: NodePath,
@@ -201,14 +225,22 @@ const analyze = (
     kind: Occurrence['kind'],
   ): void => {
     inventory.add(imported.namespace, key);
-    if (!imported.typeOnly && !seen.has(path.node)) {
+    if (!imported.typeOnly && !imported.ambient && !seen.has(path.node)) {
       seen.add(path.node);
       occurrences.push({ path, imported, key, kind });
       if (collectProperties && kind === 'value' && imported.namespace !== 'raw')
         objectKeywords.set(path.node, { namespace: imported.namespace, key });
     }
   };
-  for (const statement of program.get('body')) {
+  const statements = program.get('body');
+  for (const statement of statements) {
+    if (statement.isTSModuleDeclaration()) {
+      const body = statement.get('body');
+      if (body.isTSModuleBlock())
+        for (const member of body.get('body')) statements.push(member);
+      continue;
+    }
+    const ambient = statement.parentPath.isTSModuleBlock();
     if (statement.isImportDeclaration()) {
       const route = parseKeywordModule(statement.node.source.value);
       if (!route) continue;
@@ -224,7 +256,7 @@ const analyze = (
           'UNSUPPORTED_SYNTAX',
           'Keyword imports require bindings and do not accept attributes or phases.',
         );
-      imports.push(statement);
+      if (!ambient) imports.push(statement);
       for (const specifier of statement.get('specifiers')) {
         let key: string | undefined;
         const typeOnly =
@@ -275,6 +307,7 @@ const analyze = (
           namespace: route.namespace,
           ...(key !== undefined ? { keyword: key } : {}),
           typeOnly,
+          ambient,
         });
       }
     } else if (statement.isExportNamedDeclaration() && statement.node.source) {
@@ -310,11 +343,12 @@ const analyze = (
           );
         inventory.add(route.namespace, route.keyword ?? key);
       }
-      exports.push({
-        path: statement,
-        namespace: route.namespace,
-        ...(route.keyword !== undefined ? { keyword: route.keyword } : {}),
-      });
+      if (!ambient)
+        exports.push({
+          path: statement,
+          namespace: route.namespace,
+          ...(route.keyword !== undefined ? { keyword: route.keyword } : {}),
+        });
     } else if (
       statement.isExportAllDeclaration() &&
       isKeywordModule(statement.node.source.value)
@@ -347,16 +381,8 @@ const analyze = (
       retainedTypes.add(binding.identifier);
       return;
     }
-    if (
-      imported.typeOnly &&
-      !reference.findParent(
-        (p) =>
-          p.isTSInterfaceDeclaration() ||
-          p.isTSTypeAliasDeclaration() ||
-          p.isTSTypeAnnotation() ||
-          ('declare' in p.node && p.node.declare === true),
-      )
-    )
+    const typeKey = isTypePropertyKey(reference);
+    if (imported.typeOnly && !typeKey)
       fail(
         reference,
         file,
@@ -364,12 +390,6 @@ const analyze = (
         'A type-only keyword import cannot be used at runtime.',
       );
     assertRead(reference, file);
-    const typeKey = reference.findParent(
-      (path) =>
-        path.isTSPropertySignature() ||
-        path.isTSMethodSignature() ||
-        ('declare' in path.node && path.node.declare === true),
-    );
     if (imported.keyword !== undefined) {
       let kind: Occurrence['kind'] = typeKey ? 'type-key' : 'value';
       if (parent.isExportSpecifier()) kind = 'export';
@@ -412,6 +432,20 @@ const analyze = (
     for (const reference of binding.referencePaths)
       readReference(reference, binding, imported);
 
+  // Babel omits some wrapped assignment targets from binding.referencePaths.
+  const checkTarget = (path: NodePath): void => {
+    if (path.isMemberExpression()) {
+      const object = path.get('object');
+      if (!object.isIdentifier()) return;
+      const binding = object.scope.getBinding(object.node.name);
+      const imported = binding && bindings.get(binding);
+      if (imported && imported.keyword === undefined) assertRead(path, file);
+    } else if (path.isIdentifier()) {
+      const binding = path.scope.getBinding(path.node.name);
+      if (binding && bindings.has(binding)) assertRead(path, file);
+    }
+  };
+
   const readComputedTypeKey = (
     path: NodePath<t.TSPropertySignature | t.TSMethodSignature>,
   ): void => {
@@ -441,9 +475,23 @@ const analyze = (
     }
   };
   program.traverse({
+    'ParenthesizedExpression|TSNonNullExpression|TSAsExpression|TSSatisfiesExpression|TSTypeAssertion'(
+      path: NodePath<
+        | t.ParenthesizedExpression
+        | t.TSNonNullExpression
+        | t.TSAsExpression
+        | t.TSSatisfiesExpression
+        | t.TSTypeAssertion
+      >,
+    ) {
+      checkTarget(path.get('expression'));
+    },
     ...(objectKeywords.size && {
       ObjectExpression(path: NodePath<t.ObjectExpression>) {
         objects.push(path);
+      },
+      ClassBody(path: NodePath<t.ClassBody>) {
+        classes.push(path);
       },
     }),
     TSPropertySignature: readComputedTypeKey,
@@ -575,6 +623,7 @@ const analyze = (
     retainedTypes,
     objectChecks: collectObjectPropertyChecks(
       objects,
+      classes,
       objectKeywords,
       staticString,
       file,
@@ -612,6 +661,24 @@ const atSource = <T extends t.Node>(replacement: T, original: t.Node): T => {
   return replacement;
 };
 
+const retainedTypeImports = (
+  node: t.ImportDeclaration,
+  specifiers: t.ImportDeclaration['specifiers'],
+): t.ImportDeclaration[] => {
+  if (!specifiers.length) return [];
+  const groups =
+    specifiers.length > 1 && t.isImportDefaultSpecifier(specifiers[0])
+      ? [specifiers.slice(0, 1), specifiers.slice(1)]
+      : [specifiers];
+  return groups.map((group) => {
+    const declaration = t.importDeclaration(group, t.cloneNode(node.source));
+    declaration.importKind = 'type';
+    for (const specifier of group)
+      if (t.isImportSpecifier(specifier)) specifier.importKind = 'value';
+    return atSource(declaration, node);
+  });
+};
+
 const preserveDevelopmentBindings = ({
   imports,
   exports,
@@ -644,13 +711,8 @@ const preserveDevelopmentBindings = ({
         (retainedTypes.has(specifier.local) ||
           (t.isImportSpecifier(specifier) && specifier.importKind === 'type')),
     );
-    if (types.length) {
-      const declaration = t.importDeclaration(types, t.cloneNode(node.source));
-      declaration.importKind = 'type';
-      for (const specifier of types)
-        if (t.isImportSpecifier(specifier)) specifier.importKind = 'value';
-      path.insertBefore(atSource(declaration, node));
-    }
+    const declarations = retainedTypeImports(node, types);
+    if (declarations.length) path.insertBefore(declarations);
     if (!keys) {
       path.remove();
       continue;
@@ -676,6 +738,21 @@ const preserveDevelopmentBindings = ({
       return [exportedKeyword(specifier)];
     });
     if (keys.length) {
+      const types = node.specifiers.filter(
+        (specifier) =>
+          t.isExportSpecifier(specifier) && specifier.exportKind === 'type',
+      );
+      if (types.length) {
+        path.insertBefore(
+          atSource(
+            t.exportNamedDeclaration(null, types, t.cloneNode(node.source)),
+            node,
+          ),
+        );
+        node.specifiers = node.specifiers.filter(
+          (specifier) => !types.includes(specifier),
+        );
+      }
       node.source = atSource(
         t.stringLiteral(developmentRoute(namespace, keys)),
         node.source,
@@ -861,12 +938,11 @@ const lowerKeywordBindings = (
         (t.isImportSpecifier(s) && s.importKind === 'type') ||
         current.retainedTypes.has(s.local),
     );
-    if (retained.length) {
-      declaration.node.specifiers = retained;
-      declaration.node.importKind = 'type';
-      for (const specifier of retained)
-        if (t.isImportSpecifier(specifier)) specifier.importKind = 'value';
-    } else declaration.remove();
+    if (retained.length)
+      declaration.replaceWithMultiple(
+        retainedTypeImports(declaration.node, retained),
+      );
+    else declaration.remove();
   }
   for (const group of Object.values(groups)) {
     if (group.table?.tableBinding)
@@ -934,8 +1010,13 @@ const compile = (
     },
   };
   const typescript = /\.[cm]?tsx?$/.test(id);
-  try {
-    const result = transformSync(code, {
+  const declaration = /\.d\.[cm]?ts$/.test(id);
+  const language: ['typescript', { dts: boolean }] = [
+    'typescript',
+    { dts: declaration },
+  ];
+  const transformSource = (decorators: 'decorators' | 'decorators-legacy') =>
+    transformSync(code, {
       filename: id,
       babelrc: false,
       configFile: false,
@@ -946,14 +1027,28 @@ const compile = (
       parserOpts: {
         sourceType: /\.cjs$/.test(id) ? 'commonjs' : 'unambiguous',
         plugins: [
-          typescript ? 'decorators-legacy' : 'decorators',
+          decorators,
           'decoratorAutoAccessors',
-          ...(typescript ? ['typescript' as const] : []),
+          ...(typescript ? [language] : []),
           ...(/\.[jt]sx$/.test(id) ? ['jsx' as const] : []),
         ],
         errorRecovery: false,
       },
     });
+  try {
+    let result: ReturnType<typeof transformSource>;
+    try {
+      result = transformSource('decorators');
+    } catch (cause) {
+      if (
+        !typescript ||
+        !(cause instanceof SyntaxError) ||
+        !('code' in cause) ||
+        cause.code !== 'BABEL_PARSE_ERROR'
+      )
+        throw cause;
+      result = transformSource('decorators-legacy');
+    }
     return result && analysis?.relevant
       ? {
           code: result.code ?? '',

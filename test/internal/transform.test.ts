@@ -43,6 +43,53 @@ describe('internal/transform', () => {
   });
 
   describe('transformCode', () => {
+    it.each([
+      'export @decorate class Example { [K.field] = 1; }',
+      'export class Example { [K.field](@decorate value: string) { return value; } }',
+    ])('accepts standard and legacy TypeScript decorators (%s)', (source) => {
+      const result = transformCode(
+        `import * as K from '~keywords'; ${source}`,
+        'entry.ts',
+      );
+      expect(result?.keywords.local).toEqual(new Set(['field']));
+      expect(result?.code).toContain('@decorate');
+    });
+
+    it.each([
+      'K.a! = "changed"',
+      '(K.a as string) ??= "changed"',
+      '({ field: K.a! } = source)',
+      '[a!] = source',
+      'for ((K.a as string) of source) {}',
+      'delete K.a!',
+      '(a as string)++',
+    ])(
+      'rejects writes through transparent TypeScript wrappers (%s)',
+      (statement) => {
+        const code = `import * as K from '~keywords'; import { a } from '~keywords/raw'; ${statement};`;
+        expect(() => transformCode(code, 'entry.ts')).toThrow(
+          '[KEYWORD_WRITE]',
+        );
+      },
+    );
+
+    it('extracts type-only computed properties without treating reads as writes', () => {
+      const result = transformCode(
+        `import type * as K from '~keywords';
+         export const a = {} as { [K.asserted]: 1 };
+         export const b = { fixed: 1 } satisfies { [K.checked]?: 1; fixed: number };
+         export const c = new Map<{ [K.argument]: 1 }, number>();
+         export function d<T extends { [K.constraint]: 1 }>(value: T) { return value; }
+         declare class Base<T> {}
+         export class E extends Base<{ [K.extended]: 1 }> {}`,
+        'entry.ts',
+      );
+      expect(result?.keywords.local).toEqual(
+        new Set(['asserted', 'checked', 'argument', 'constraint', 'extended']),
+      );
+      expect(result?.code).toContain("import type * as K from '~keywords';");
+    });
+
     it('transforms named imports', () => {
       const code = `
         import { abc, 'kebab-case' as kebab } from '~keywords';
@@ -331,6 +378,23 @@ describe('internal/transform', () => {
   });
 
   describe('extractKeywords', () => {
+    it('keeps imports and type queries scoped to their declared modules', () => {
+      const code = `
+        declare module 'first' {
+          import * as K from '~keywords';
+          export interface Entry { [K.privateField]: typeof K.localValue; }
+        }
+        declare module 'second' {
+          import * as K from '~keywords/public';
+          export interface Entry { [K.publicField]: typeof K.publicValue; }
+        }
+      `;
+      const extracted = extractKeywords(code, 'entry.d.ts');
+      expect(extracted?.local).toEqual(new Set(['privateField', 'localValue']));
+      expect(extracted?.public).toEqual(
+        new Set(['publicField', 'publicValue']),
+      );
+    });
     it('inventories computed properties and methods inside declaration annotations', () => {
       const code = `
         import type * as K from '~keywords';

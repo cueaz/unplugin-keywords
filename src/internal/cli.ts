@@ -23,40 +23,65 @@ import {
 } from './model.js';
 import { declarationEntries, writeWorkspaceDeclarations } from './typegen.js';
 
-const getIgnorer = async (dir: string): Promise<Ignore> => {
-  const ig = ignore();
+interface IgnoreScope {
+  directory: string;
+  rules: Ignore;
+  parent: IgnoreScope | undefined;
+}
+
+const directoryIgnores = async (
+  directory: string,
+  parent: IgnoreScope | undefined,
+): Promise<IgnoreScope | undefined> => {
   try {
-    const gitignorePath = path.join(dir, '.gitignore');
-    const content = await readText(gitignorePath);
-    ig.add(content);
+    const content = await readText(path.join(directory, '.gitignore'));
+    return { directory, rules: ignore().add(content), parent };
   } catch (error) {
     if (!isMissing(error)) throw error;
+    return parent;
   }
-  return ig;
+};
+
+const ignored = (
+  scope: IgnoreScope | undefined,
+  file: string,
+  directory: boolean,
+): boolean => {
+  for (let current = scope; current; current = current.parent) {
+    const relative = path
+      .relative(current.directory, file)
+      .split(path.sep)
+      .join('/');
+    const match = current.rules.test(directory ? `${relative}/` : relative);
+    if (match.ignored || match.unignored) return match.ignored;
+  }
+  return false;
 };
 
 async function* sourceFiles(
-  roots: Iterable<string>,
+  roots: ReadonlySet<string>,
   project: string,
   generated: ReadonlySet<string>,
 ): AsyncGenerator<string> {
   for (const root of roots) {
-    const ignores = root === project ? await getIgnorer(root) : undefined;
-    const directories = [root];
+    const directories: { dir: string; inherited?: IgnoreScope | undefined }[] =
+      [{ dir: root }];
     while (directories.length) {
-      const dir = directories.pop()!;
+      const { dir, inherited } = directories.pop()!;
       try {
+        const ignores =
+          root === project ? await directoryIgnores(dir, inherited) : undefined;
         for await (const entry of await opendir(dir)) {
           if (entry.name === '.git' || entry.name === 'node_modules') continue;
           const file = path.join(dir, entry.name);
-          const relative = path.relative(root, file).split(path.sep).join('/');
           if (entry.isDirectory()) {
-            if (!ignores?.ignores(`${relative}/`)) directories.push(file);
+            if (!roots.has(file) && !ignored(ignores, file, true))
+              directories.push({ dir: file, inherited: ignores });
           } else if (
             entry.isFile() &&
             EXTENSIONS.test(entry.name) &&
             !generated.has(file) &&
-            !ignores?.ignores(relative)
+            !ignored(ignores, file, false)
           ) {
             yield file;
           }
@@ -84,7 +109,7 @@ const collectKeywordsFromRoot = async (
   let scanned = 0;
   let processed = 0;
   await forEachInput(
-    sourceFiles([root, ...keywordifiedDirs], root, generated),
+    sourceFiles(new Set([root, ...keywordifiedDirs]), root, generated),
     async (file) => {
       scanned++;
       let keywords: KeywordSet;

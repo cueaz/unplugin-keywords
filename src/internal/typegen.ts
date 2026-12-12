@@ -4,9 +4,9 @@
  * SPDX-License-Identifier: MIT
  */
 
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { encodeIdentifier, toSafeVarName } from './encode.js';
-import { isMissing, writeText } from './io.js';
+import { isMissing, writeTextSet } from './io.js';
 import { manifestText, mergeManifest } from './keyword-manifest.js';
 import {
   KeywordInventory,
@@ -56,46 +56,61 @@ const metadata = {
   },
 };
 
-export const writeDeclarations = async (
-  directory: string,
-  keywords: KeywordSet,
-): Promise<void> => {
-  const manifest = `${JSON.stringify(metadata)}\n`;
-  const writes = await Promise.allSettled(
-    namespaces.map((ns) =>
-      writeText(
-        join(directory, declarationEntries[ns]),
-        declarationText(keywords[ns], ns),
-      ),
-    ),
-  );
-  for (const result of writes) {
-    if (result.status === 'rejected') throw result.reason;
-  }
-  await writeText(join(directory, 'package.json'), manifest);
+const declarationFiles = (keywords: KeywordSet) => {
+  const files = new Map<string, string | Iterable<string>>();
+  for (const ns of namespaces)
+    files.set(declarationEntries[ns], declarationText(keywords[ns], ns));
+  files.set('package.json', `${JSON.stringify(metadata)}\n`);
+  return files;
 };
 
 const workspaceManifest = '.workspace.keywords.jsonl';
+const pendingWrites = new Map<string, Promise<void>>();
 
-export const writeWorkspaceDeclarations = async (
+const serializeWrites = async (
   directory: string,
-  keywords: KeywordSet,
+  write: () => Promise<void>,
 ): Promise<void> => {
-  await writeText(join(directory, workspaceManifest), manifestText(keywords));
-  await writeDeclarations(directory, keywords);
-};
-
-export const writeGraphDeclarations = async (
-  directory: string,
-  keywords: KeywordSet,
-): Promise<void> => {
-  const inventory = new KeywordInventory();
+  const key = resolve(directory);
+  const previous = pendingWrites.get(key) ?? Promise.resolve();
+  const current = previous.then(write, write);
+  pendingWrites.set(key, current);
   try {
-    await mergeManifest(join(directory, workspaceManifest), inventory);
-  } catch (error) {
-    if (!isMissing(error)) throw error;
-    return writeDeclarations(directory, keywords);
+    await current;
+  } finally {
+    if (pendingWrites.get(key) === current) pendingWrites.delete(key);
   }
-  inventory.merge(keywords);
-  return writeDeclarations(directory, inventory.keywords);
 };
+
+export const writeDeclarations = (
+  directory: string,
+  keywords: KeywordSet,
+): Promise<void> =>
+  serializeWrites(directory, () =>
+    writeTextSet(directory, declarationFiles(keywords)),
+  );
+
+export const writeWorkspaceDeclarations = (
+  directory: string,
+  keywords: KeywordSet,
+): Promise<void> =>
+  serializeWrites(directory, () => {
+    const files = declarationFiles(keywords);
+    files.set(workspaceManifest, manifestText(keywords));
+    return writeTextSet(directory, files);
+  });
+
+export const writeGraphDeclarations = (
+  directory: string,
+  keywords: KeywordSet,
+): Promise<void> =>
+  serializeWrites(directory, async () => {
+    const inventory = new KeywordInventory();
+    try {
+      await mergeManifest(join(directory, workspaceManifest), inventory);
+    } catch (error) {
+      if (!isMissing(error)) throw error;
+    }
+    inventory.merge(keywords);
+    await writeTextSet(directory, declarationFiles(inventory.keywords));
+  });

@@ -22,6 +22,7 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import { dirname, join, relative, resolve } from 'node:path';
+import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import { createGzip } from 'node:zlib';
@@ -176,9 +177,19 @@ try {
     { env: tarEnv, stdio: 'inherit' },
   );
   const archive = join(scratch, 'module.tar.gz');
+  let gzipOffset = 0;
   await pipeline(
     createReadStream(tar),
     createGzip(),
+    new Transform({
+      transform(chunk: Buffer, _encoding, callback) {
+        // RFC 1952 byte 9 records the originating OS. Use the portable value.
+        const osByte = 9 - gzipOffset;
+        if (osByte >= 0 && osByte < chunk.length) chunk[osByte] = 255;
+        gzipOffset += chunk.length;
+        callback(null, chunk);
+      },
+    }),
     createWriteStream(archive),
   );
   await rename(archive, destination);

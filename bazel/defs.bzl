@@ -15,7 +15,7 @@ _KeywordPublicInfo = provider(
     fields = {"manifest": "Merged keywords referenced by the project's reachable declarations."},
 )
 _KeywordDependenciesInfo = provider(
-    doc = "Public keyword interfaces reachable through deps.",
+    doc = "Public keyword interfaces reachable through rule dependencies.",
     fields = {"manifests": "A depset of public keyword manifests."},
 )
 
@@ -27,15 +27,20 @@ def _keyword_dependencies_impl(target, ctx):
         return [_KeywordDependenciesInfo(manifests = depset([target[_KeywordPublicInfo].manifest]))]
 
     # Plain rules forward the nearest keyword summaries without running an action.
-    deps = getattr(ctx.rule.attr, "deps", []) if ctx.rule else []
+    dependencies = []
+    if ctx.rule:
+        for name in ["deps", "srcs", "types"]:
+            inputs = getattr(ctx.rule.attr, name, [])
+            if type(inputs) == "list":
+                dependencies.extend(_dependency_manifests(inputs))
     manifests = depset(
-        transitive = _dependency_manifests(deps) if type(deps) == "list" else [],
+        transitive = dependencies,
     )
     return [_KeywordDependenciesInfo(manifests = manifests)]
 
 _keyword_dependencies = aspect(
     implementation = _keyword_dependencies_impl,
-    attr_aspects = ["deps"],
+    attr_aspects = ["deps", "srcs", "types"],
 )
 
 def _run(ctx, executable, output, files, outputs, mnemonic, extra_inputs = depset(), values = [], config_inputs = depset(), tools = []):

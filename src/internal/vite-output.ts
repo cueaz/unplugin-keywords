@@ -11,6 +11,7 @@ import type {
   OutputPruner,
   OutputResources,
 } from './chunk-pruning.js';
+import { keywordVirtualId } from './virtual-keywords.js';
 import type { ViteWorkerOutputs } from './vite-worker-output.js';
 
 interface ViteOutput {
@@ -23,6 +24,8 @@ interface ViteOutput {
 
 interface OutputFiles {
   directory: string;
+  files: Set<string>;
+  removed: ReadonlySet<string> | undefined;
   modules: Set<string>;
   urls: Set<string>;
 }
@@ -164,14 +167,17 @@ const captureOutputFiles = (
     options.root,
     paths.dir ?? (paths.file ? dirname(paths.file) : '.'),
   );
+  const files = new Set<string>();
   const modules = new Set<string>();
   const urls = new Set<string>();
   for (const item of Object.values<GeneratedBundle[string]>(bundle)) {
     // Rolldown applies bundle deletions after the hook returns.
     if (removed?.has(item.fileName)) continue;
+    files.add(item.fileName);
     urls.add(`${prefix}${item.fileName}`);
     if (item.type !== 'chunk') continue;
     for (const id of Object.keys(item.modules)) {
+      if (keywordVirtualId.test(id)) continue;
       const module = relative(options.root, id);
       modules.add(
         process.platform === 'win32' ? module.replaceAll('\\', '/') : module,
@@ -187,7 +193,7 @@ const captureOutputFiles = (
         if (!removed?.has(file)) urls.add(`${prefix}${file}`);
     }
   }
-  return { directory, modules, urls };
+  return { directory, files, removed, modules, urls };
 };
 
 const cleanServerInventory = (
@@ -290,24 +296,34 @@ export const viteOutputPruner = (
           ),
         derived,
       );
-      if (client?.type === 'asset' && manifest && removed?.size) {
-        const projected = cleanClientInventory(manifest, removed);
-        if (projected !== undefined) client.source = projected;
+      if (!options.manifest && !options.ssrManifest) return;
+      const current = captureOutputFiles(bundle, output, options, removed);
+      const outputs = [...publishedOutputs]
+        .filter(([variant]) => variant !== output)
+        .map(([, files]) => files);
+      outputs.push(current);
+      if (client?.type === 'asset' && manifest) {
+        // Vite emits the merged client inventory on its final output variant.
+        const obsolete = new Set<string>();
+        for (const files of outputs)
+          for (const file of files.removed ?? []) obsolete.add(file);
+        for (const files of outputs)
+          for (const file of files.files) obsolete.delete(file);
+        const projected =
+          obsolete.size && cleanClientInventory(manifest, obsolete);
+        if (projected) client.source = projected;
       }
       if (server?.type === 'asset' && ssr) {
-        const current = captureOutputFiles(bundle, output, options, removed);
-        const outputs = [...publishedOutputs].flatMap(([variant, files]) => {
-          if (variant === output) return [current];
-          return files.directory === current.directory ? [files] : [];
-        });
-        if (!publishedOutputs.has(output)) outputs.push(current);
         // Vite's SSR registry accumulates entries. Keep paths belonging to
         // current outputs in this directory, including successful sibling variants.
-        const projected = cleanServerInventory(ssr, outputs);
+        const projected = cleanServerInventory(
+          ssr,
+          outputs.filter(({ directory }) => directory === current.directory),
+        );
         if (projected !== undefined) server.source = projected;
-        if (isWrite) pendingOutputs.set(output, current);
-        else publishedOutputs.set(output, current);
       }
+      if (isWrite) pendingOutputs.set(output, current);
+      else publishedOutputs.set(output, current);
     },
   };
 };

@@ -9,7 +9,6 @@ import { createHash } from 'node:crypto';
 import {
   closeSync,
   constants,
-  createReadStream,
   fstatSync,
   lstatSync,
   openSync,
@@ -17,6 +16,7 @@ import {
 } from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
 import {
+  cp,
   link,
   lstat,
   mkdir,
@@ -188,28 +188,53 @@ export const readText = async (
 };
 
 export async function* readLines(file: string): AsyncGenerator<string> {
-  if (!(await stat(file)).isFile())
-    throw new KeywordError('IO_ERROR', 'Expected a regular input file.', {
+  try {
+    if (!(await stat(file)).isFile())
+      throw new KeywordError('IO_ERROR', 'Expected a regular input file.', {
+        location: { file },
+      });
+    const handle = await open(
+      file,
+      constants.O_RDONLY |
+        (process.platform === 'win32' ? 0 : constants.O_NONBLOCK),
+    );
+    try {
+      if (!(await handle.stat()).isFile())
+        throw new KeywordError(
+          'IO_ERROR',
+          'Input is no longer a regular file.',
+          {
+            location: { file },
+          },
+        );
+      const decoder = new TextDecoder('utf-8', { fatal: true });
+      let partial = '';
+      for await (const bytes of handle.createReadStream({ autoClose: false })) {
+        const text = decoder.decode(bytes as Buffer, { stream: true });
+        let start = 0;
+        for (
+          let end = text.indexOf('\n');
+          end !== -1;
+          end = text.indexOf('\n', start)
+        ) {
+          yield (partial + text.slice(start, end)).replace(/\r$/, '');
+          partial = '';
+          start = end + 1;
+        }
+        partial += text.slice(start);
+      }
+      partial += decoder.decode();
+      if (partial) yield partial.replace(/\r$/, '');
+    } finally {
+      await handle.close();
+    }
+  } catch (cause) {
+    if (cause instanceof KeywordError) throw cause;
+    throw new KeywordError('IO_ERROR', 'Cannot read input.', {
+      cause,
       location: { file },
     });
-  const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
-  let partial = '';
-  for await (const bytes of createReadStream(file)) {
-    const text = decoder.decode(bytes as Buffer, { stream: true });
-    let start = 0;
-    for (
-      let end = text.indexOf('\n');
-      end !== -1;
-      end = text.indexOf('\n', start)
-    ) {
-      yield (partial + text.slice(start, end)).replace(/\r$/, '');
-      partial = '';
-      start = end + 1;
-    }
-    partial += text.slice(start);
   }
-  partial += decoder.decode();
-  if (partial) yield partial.replace(/\r$/, '');
 }
 
 const chunks = function* (lines: Iterable<string>): Iterable<string> {
@@ -241,6 +266,120 @@ const fileDigest = async (file: string): Promise<string> => {
     await fileHandle.close();
   }
   return hash.digest('hex');
+};
+
+const outputState = async (
+  file: string,
+  staged: string,
+): Promise<'missing' | 'changed' | 'unchanged'> => {
+  try {
+    const existing = await lstat(file);
+    if (!existing.isSymbolicLink() && !existing.isFile())
+      throw new KeywordError('IO_ERROR', 'Generated output must be a file.', {
+        location: { file },
+      });
+    if (
+      existing.isFile() &&
+      (process.platform === 'win32' || (existing.mode & 0o777) === 0o600) &&
+      existing.size === (await stat(staged)).size &&
+      (await fileDigest(file)) === (await fileDigest(staged))
+    )
+      return 'unchanged';
+    return 'changed';
+  } catch (error) {
+    if (!isMissing(error)) throw error;
+    return 'missing';
+  }
+};
+
+type Text = string | Iterable<string>;
+
+const stageText = (file: string, text: Text) =>
+  writeFile(file, typeof text === 'string' ? text : chunks(text), {
+    mode: 0o600,
+  });
+
+/** Prepare and validate every member before replacing any of the stable paths. */
+export const writeTextSet = async (
+  directory: string,
+  entries: ReadonlyMap<string, Text>,
+): Promise<void> => {
+  try {
+    await mkdir(directory, { recursive: true, mode: 0o700 });
+    const staging = await mkdtemp(join(directory, '.keywords-'));
+    let keepBackups = false;
+    try {
+      const outputs: { file: string; staged: string; backup?: string }[] = [];
+      for (const [name, text] of entries) {
+        const file = join(directory, name);
+        const staged = join(staging, `${outputs.length}.next`);
+        await stageText(staged, text);
+        const state = await outputState(file, staged);
+        if (state === 'unchanged') {
+          await rm(staged);
+          continue;
+        }
+        const output: (typeof outputs)[number] = { file, staged };
+        if (state === 'changed') {
+          const backup = join(staging, `${outputs.length}.previous`);
+          try {
+            await link(file, backup);
+          } catch (cause) {
+            const code = (cause as NodeJS.ErrnoException).code;
+            if (
+              !['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'EXDEV'].includes(code ?? '')
+            )
+              throw cause;
+            await cp(file, backup, {
+              preserveTimestamps: true,
+              verbatimSymlinks: true,
+            });
+          }
+          output.backup = backup;
+        }
+        outputs.push(output);
+      }
+
+      const published: typeof outputs = [];
+      try {
+        for (const output of outputs) {
+          await rename(output.staged, output.file);
+          published.push(output);
+        }
+      } catch (cause) {
+        const rollback = await Promise.allSettled(
+          published
+            .reverse()
+            .map(({ backup, file }) =>
+              backup ? rename(backup, file) : rm(file),
+            ),
+        );
+        const failures = rollback.filter(
+          (result) => result.status === 'rejected',
+        );
+        if (failures.length) {
+          keepBackups = true;
+          throw new AggregateError(
+            [cause, ...failures.map(({ reason }) => reason)],
+            'Cannot roll back generated output.',
+          );
+        }
+        throw cause;
+      }
+    } finally {
+      if (!keepBackups) await rm(staging, { recursive: true, force: true });
+    }
+  } catch (cause) {
+    if (cause instanceof KeywordError) throw cause;
+    throw new KeywordError(
+      'IO_ERROR',
+      'Cannot publish generated declarations.',
+      {
+        cause,
+        location: { file: directory },
+      },
+    );
+  }
 };
 
 export const verifyGeneratedFile = (file: string, header: Buffer): void => {
@@ -291,11 +430,7 @@ export const writeText = async (
     const staging = await mkdtemp(join(dirname(file), '.keywords-'));
     try {
       const temporary = join(staging, 'output');
-      await writeFile(
-        temporary,
-        typeof text === 'string' ? text : chunks(text),
-        { mode: 0o600 },
-      );
+      await stageText(temporary, text);
       if (expectedHeader) {
         // Exclusively create a new destination. If someone created it while
         // this build was running, verify ownership before publishing.
@@ -307,23 +442,7 @@ export const writeText = async (
         }
         verifyGeneratedFile(file, expectedHeader);
       }
-      try {
-        const existing = await lstat(file);
-        if (!existing.isSymbolicLink() && !existing.isFile())
-          throw new KeywordError(
-            'IO_ERROR',
-            'Generated output must be a file.',
-          );
-        if (
-          existing.isFile() &&
-          (process.platform === 'win32' || (existing.mode & 0o777) === 0o600) &&
-          existing.size === (await stat(temporary)).size &&
-          (await fileDigest(file)) === (await fileDigest(temporary))
-        )
-          return;
-      } catch (error) {
-        if (!isMissing(error)) throw error;
-      }
+      if ((await outputState(file, temporary)) === 'unchanged') return;
       if (expectedHeader) verifyGeneratedFile(file, expectedHeader);
       await rename(temporary, file);
     } finally {

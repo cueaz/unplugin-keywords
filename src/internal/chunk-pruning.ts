@@ -276,7 +276,7 @@ const relativeImport = (
     ? posix.join(posix.dirname(importer), source)
     : undefined;
 
-const literalSpecifier = (source: t.Node): string | undefined => {
+export const literalSpecifier = (source: t.Node): string | undefined => {
   if (t.isStringLiteral(source)) return source.value;
   if (t.isTemplateLiteral(source) && source.expressions.length === 0)
     return source.quasis[0]?.value.cooked ?? undefined;
@@ -338,7 +338,10 @@ export const trackKeywordImports = (
   return discarded;
 };
 
-const remainingImports = (code: string): Set<string> | undefined => {
+const remainingImports = (
+  code: string,
+  worker = false,
+): Set<string> | undefined => {
   try {
     const ast = parseSync(code, {
       babelrc: false,
@@ -349,11 +352,32 @@ const remainingImports = (code: string): Set<string> | undefined => {
     if (!ast) return undefined;
     const imports = new Set<string>();
     const dynamic = t.traverseFast(ast, (node) => {
-      if (!t.isImportExpression(node)) return;
-      const specifier = literalSpecifier(node.source);
-      if (specifier === undefined) return t.traverseFast.stop;
-      const path = specifier.split(/[?#]/, 1)[0]!;
-      imports.add(decodePathCharacters(posix.basename(path)));
+      let argumentsToLoad: readonly t.Node[];
+      if (t.isImportExpression(node)) argumentsToLoad = [node.source];
+      else if (
+        worker &&
+        (t.isCallExpression(node) || t.isOptionalCallExpression(node))
+      ) {
+        const callee = node.callee;
+        if (
+          !t.isIdentifier(callee, { name: 'importScripts' }) &&
+          !(
+            (t.isMemberExpression(callee) ||
+              t.isOptionalMemberExpression(callee)) &&
+            (callee.computed
+              ? literalSpecifier(callee.property) === 'importScripts'
+              : t.isIdentifier(callee.property, { name: 'importScripts' }))
+          )
+        )
+          return;
+        argumentsToLoad = node.arguments;
+      } else return;
+      for (const argument of argumentsToLoad) {
+        const specifier = literalSpecifier(argument);
+        if (specifier === undefined) return t.traverseFast.stop;
+        const path = specifier.split(/[?#]/, 1)[0]!;
+        imports.add(decodePathCharacters(posix.basename(path)));
+      }
       return undefined;
     });
     return dynamic ? undefined : imports;
@@ -486,13 +510,18 @@ const reachable = (
 interface FileNamePrefix {
   children: Map<string, FileNamePrefix>;
   files?: string[];
+  fallback?: FileNamePrefix;
+  match?: FileNamePrefix;
 }
 
 export const fileReferences = (files: Iterable<string>) => {
   const root: FileNamePrefix = { children: new Map() };
   for (const file of files) {
     let prefix = root;
-    for (const character of posix.basename(file)) {
+    const name = posix.basename(file);
+    if (!name) continue;
+    for (let index = 0; index < name.length; index++) {
+      const character = name[index]!;
       let child = prefix.children.get(character);
       if (!child) {
         child = { children: new Map() };
@@ -503,15 +532,42 @@ export const fileReferences = (files: Iterable<string>) => {
     prefix.files ??= [];
     prefix.files.push(file);
   }
+
+  // When a branch fails, resume at the longest suffix that is also a prefix.
+  const queue = [...root.children.values()];
+  for (const node of queue) node.fallback = root;
+  for (let index = 0; index < queue.length; index++) {
+    const node = queue[index]!;
+    for (const [character, child] of node.children) {
+      let fallback = node.fallback!;
+      while (fallback !== root && !fallback.children.has(character))
+        fallback = fallback.fallback!;
+      child.fallback = fallback.children.get(character) ?? root;
+      const match = child.fallback.files
+        ? child.fallback
+        : child.fallback.match;
+      if (match) child.match = match;
+      queue.push(child);
+    }
+  }
+
   return function* (source: string) {
     const text = source.includes('%') ? decodePathCharacters(source) : source;
-    for (let start = 0; start < text.length; start++) {
-      let prefix = root;
-      for (let end = start; end < text.length; end++) {
-        const child = prefix.children.get(text[end]!);
-        if (!child) break;
-        if (child.files) yield* child.files;
-        prefix = child;
+    const seen = new Set<FileNamePrefix>();
+    let prefix = root;
+    for (let index = 0; index < text.length; index++) {
+      const character = text[index]!;
+      let child = prefix.children.get(character);
+      while (prefix !== root && !child) {
+        prefix = prefix.fallback!;
+        child = prefix.children.get(character);
+      }
+      prefix = child ?? root;
+      let match = prefix.files ? prefix : prefix.match;
+      while (match && !seen.has(match)) {
+        seen.add(match);
+        yield* match.files!;
+        match = match.match;
       }
     }
   };
@@ -576,15 +632,24 @@ const removeDiscardedChunks = (
         ? item.code
         : typeof item.source === 'string'
           ? item.source
-          : Buffer.from(item.source).toString();
-    if (
-      (item.type === 'chunk' || resources?.workerScripts?.has(file)) &&
-      /\bimport\s*(?:\(|\/)/.test(text) &&
-      !(parsedImports.has(file)
-        ? parsedImports.get(file)
-        : remainingImports(text))
-    )
-      return [...links(file), ...prunable];
+          : Buffer.from(
+              item.source.buffer,
+              item.source.byteOffset,
+              item.source.byteLength,
+            ).toString();
+    const worker = resources?.workerScripts?.has(file);
+    if (item.type === 'chunk' || worker) {
+      if (
+        /\bimport\s*(?:\(|\/)/.test(text) ||
+        (worker && text.includes('importScripts'))
+      ) {
+        const imports =
+          !worker && parsedImports.has(file)
+            ? parsedImports.get(file)
+            : remainingImports(text, worker);
+        if (!imports) return [...links(file), ...prunable];
+      }
+    }
     return [...links(file), ...references(text)];
   });
   const liveMaps = new Set(

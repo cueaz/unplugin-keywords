@@ -134,6 +134,7 @@ test('builds the released Bazel module and checks its application bundles', asyn
   }
   const archiveBytes = await readFile(bazelArchive);
   expect(archiveBytes.readUInt32LE(4)).toBe(0);
+  expect(archiveBytes[9]).toBe(255);
   const header = gunzipSync(archiveBytes).subarray(0, 512);
   // ustar stores the numeric owner and group as two eight-byte octal fields.
   expect(Number.parseInt(header.toString('ascii', 108, 116), 8)).toBe(0);

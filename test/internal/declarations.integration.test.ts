@@ -13,7 +13,11 @@ import { build } from 'tsdown';
 import { describe, expect, it } from 'vitest';
 import { runCli, writeTypesFromFiles } from '../../src/api.js';
 import { producerMarker } from '../../src/internal/model.js';
-import { extractSourceKeywords } from '../../src/internal/transform.js';
+import {
+  extractSourceKeywords,
+  transformCode,
+  transformDevelopmentCode,
+} from '../../src/internal/transform.js';
 
 const compiler = fileURLToPath(
   new URL('bin/tsc', import.meta.resolve('typescript/package.json')),
@@ -23,6 +27,43 @@ const json = (file: string, value: unknown) =>
   writeFile(file, JSON.stringify(value));
 
 describe('declaration emit and bundling', () => {
+  it('typechecks retained default, named, and namespace imports after both transforms', async ({
+    onTestFinished,
+  }) => {
+    const root = await mkdtemp(join(tmpdir(), 'keyword-retained-types-'));
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    await json(join(root, 'package.json'), { type: 'module' });
+    await writeFile(
+      join(root, 'types.d.ts'),
+      "declare const value: 'default'; export default value; export declare const named: 'named';\n",
+    );
+    const inputs = [
+      "import value, { named } from '~keywords'; export type { value, named };",
+      "import value, * as K from '~keywords'; export type { value, K };",
+    ];
+    const files: string[] = [];
+    for (const [index, source] of inputs.entries()) {
+      for (const [mode, transform] of [
+        ['build', transformCode],
+        ['dev', transformDevelopmentCode],
+      ] as const) {
+        const transformed = transform(source, 'entry.ts');
+        expect.assert(transformed);
+        const file = `${mode}-${index}.ts`;
+        files.push(file);
+        await writeFile(
+          join(root, file),
+          transformed.code.replaceAll('~keywords', './types.js'),
+        );
+      }
+    }
+    execFileSync(
+      process.execPath,
+      [compiler, '--module', 'NodeNext', '--strict', '--noEmit', ...files],
+      { cwd: root, encoding: 'utf8' },
+    );
+  });
+
   it('resolves indexed keyword type queries and literal unions', async ({
     onTestFinished,
   }) => {
