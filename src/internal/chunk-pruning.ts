@@ -6,8 +6,20 @@
 
 import { posix } from 'node:path';
 import { type NodePath, parseSync, types as t } from '@babel/core';
+import type {
+  OutputBundle as RolldownBundle,
+  OutputChunk as RolldownChunk,
+} from 'rolldown';
 import type { OutputBundle, OutputChunk } from 'rollup';
 import { bundleParserOptions } from './transform.js';
+
+type GeneratedBundle = OutputBundle | RolldownBundle;
+type GeneratedChunk = OutputChunk | RolldownChunk;
+
+const chunksOf = (bundle: GeneratedBundle): GeneratedChunk[] =>
+  Object.values<GeneratedBundle[string]>(bundle).filter(
+    (chunk) => chunk.type === 'chunk',
+  );
 
 export interface ChunkImports {
   fileName: string;
@@ -18,8 +30,12 @@ type Primitive = string | number | boolean | null | undefined;
 type Known = { value: Primitive; keyword: boolean };
 const plain = (value: Primitive): Known => ({ value, keyword: false });
 
-const keywordFacts = (markers: WeakSet<t.StringLiteral>) => {
+const keywordFacts = (
+  program: t.Program,
+  markers: WeakSet<t.StringLiteral>,
+) => {
   const values = new WeakMap<t.Node, Known | undefined>();
+  let hasEval: boolean | undefined;
   const evaluate = (path: NodePath | NodePath<null>): Known | undefined => {
     const { node } = path;
     if (!node || values.has(node)) return node ? values.get(node) : undefined;
@@ -38,13 +54,38 @@ const keywordFacts = (markers: WeakSet<t.StringLiteral>) => {
     if (path.isIdentifier()) {
       const binding = path.scope.getBinding(path.node.name);
       if (
-        binding?.kind !== 'const' ||
-        !binding.constant ||
+        !binding?.constant ||
         !binding.path.isVariableDeclarator() ||
         !t.isIdentifier(binding.path.node.id, { name: path.node.name }) ||
         !binding.path.node.init
       )
         return undefined;
+      if (binding.kind !== 'const') {
+        const declaration = binding.path.parentPath;
+        // Rolldown can lower the generated binding to var. Its value is
+        // established only after a preceding, unconditional initializer.
+        if (
+          binding.kind !== 'var' ||
+          !declaration?.isVariableDeclaration() ||
+          !declaration.parentPath?.isProgram() ||
+          declaration.node.end == null ||
+          path.node.start == null ||
+          path.node.start < declaration.node.end ||
+          path.findParent((parent) => parent.isFunction() || parent.isClass())
+        )
+          return undefined;
+        hasEval ??= Boolean(
+          t.traverseFast(program, (node) => {
+            if (
+              t.isCallExpression(node) &&
+              t.isIdentifier(node.callee, { name: 'eval' })
+            )
+              return t.traverseFast.stop;
+            return undefined;
+          }),
+        );
+        if (hasEval) return undefined;
+      }
       return evaluate(binding.path.get('init'));
     }
     if (path.isUnaryExpression({ operator: '!' })) {
@@ -161,7 +202,13 @@ const obsoleteImport = (
   let child: NodePath = path;
   let parent: NodePath | null = child.parentPath;
   while (parent) {
-    if (parent.isFunction() || parent.isClass()) return false;
+    if (
+      parent.isClass() ||
+      (parent.isFunction() &&
+        !parent.isArrowFunctionExpression() &&
+        !parent.isFunctionExpression())
+    )
+      return false;
     if (parent.isIfStatement() || parent.isConditionalExpression()) {
       if (child.key === 'consequent' || child.key === 'alternate') {
         const test = evaluate(parent.get('test'));
@@ -227,7 +274,7 @@ export const trackKeywordImports = (
 ): Set<string> => {
   const live = new Set<string>();
   const discarded = new Set<string>();
-  const evaluate = keywordFacts(markers);
+  const evaluate = keywordFacts(program.node, markers);
   const switches = new WeakMap<
     t.SwitchStatement,
     ReturnType<typeof switchRange>
@@ -266,7 +313,7 @@ export const trackKeywordImports = (
   return discarded;
 };
 
-const remainingImports = (chunk: OutputChunk): Set<string> | undefined => {
+const remainingImports = (chunk: GeneratedChunk): Set<string> | undefined => {
   try {
     const ast = parseSync(chunk.code, {
       babelrc: false,
@@ -292,28 +339,21 @@ const remainingImports = (chunk: OutputChunk): Set<string> | undefined => {
 };
 
 export const reconcileKeywordImports = (
-  bundle: OutputBundle,
+  bundle: GeneratedBundle,
   proven: ReadonlyMap<string, ReadonlySet<string>>,
 ): void => {
-  const chunks = Object.values(bundle).filter(
-    (chunk) => chunk.type === 'chunk',
-  );
-  if (
-    chunks.some(
-      (chunk) =>
-        !Array.isArray(chunk.implicitlyLoadedBefore) ||
-        !Array.isArray(chunk.referencedFiles),
-    )
-  )
-    return;
+  const chunks = chunksOf(bundle);
   const finalNames = new Map(
     chunks.map((chunk) => [chunk.preliminaryFileName, chunk.fileName]),
   );
+  const droppedImports = new Map<string, ReadonlySet<string>>();
+  const parsedImports = new Map<string, Set<string> | undefined>();
   const discarded = new Set<string>();
   for (const chunk of chunks) {
     const before = proven.get(chunk.preliminaryFileName);
     if (!before?.size) continue;
     const remaining = remainingImports(chunk);
+    parsedImports.set(chunk.fileName, remaining);
     if (!remaining) continue;
     const remove = new Set<string>();
     for (const beforeName of before) {
@@ -324,22 +364,36 @@ export const reconcileKeywordImports = (
         !remaining.has(posix.basename(file))
       ) {
         remove.add(file);
-        discarded.add(beforeName);
+        discarded.add(file);
       }
     }
-    if (remove.size)
+    if (remove.size) droppedImports.set(chunk.fileName, remove);
+  }
+  if (!discarded.size) return;
+  const removed = removeDiscardedChunks(
+    bundle,
+    chunks,
+    discarded,
+    droppedImports,
+    parsedImports,
+  );
+  for (const chunk of chunks) {
+    const dropped = droppedImports.get(chunk.fileName);
+    if (dropped && !removed.has(chunk.fileName))
       chunk.dynamicImports = chunk.dynamicImports.filter(
-        (file) => !remove.has(file),
+        (file) => !dropped.has(file),
       );
   }
-  if (discarded.size) removeDiscardedChunks(bundle, discarded);
 };
 
-const dependencies = (chunk: OutputChunk): string[] => [
+const dependencies = (
+  chunk: GeneratedChunk,
+  droppedImports?: ReadonlySet<string>,
+): string[] => [
   ...chunk.imports,
-  ...chunk.dynamicImports,
-  ...chunk.implicitlyLoadedBefore,
-  ...chunk.referencedFiles,
+  ...chunk.dynamicImports.filter((file) => !droppedImports?.has(file)),
+  ...('implicitlyLoadedBefore' in chunk ? chunk.implicitlyLoadedBefore : []),
+  ...('referencedFiles' in chunk ? chunk.referencedFiles : []),
 ];
 
 const reachable = (
@@ -387,21 +441,19 @@ const fileReferences = (files: Iterable<string>) => {
 };
 
 const removeDiscardedChunks = (
-  bundle: OutputBundle,
+  bundle: GeneratedBundle,
+  chunks: readonly GeneratedChunk[],
   discarded: ReadonlySet<string>,
-): void => {
-  const chunks = Object.values(bundle).filter((item) => item.type === 'chunk');
+  droppedImports: ReadonlyMap<string, ReadonlySet<string>>,
+  parsedImports: ReadonlyMap<string, Set<string> | undefined>,
+): Set<string> => {
+  const removed = new Set<string>();
   const byName = new Map(chunks.map((chunk) => [chunk.fileName, chunk]));
   const links = (file: string): string[] => {
     const chunk = byName.get(file);
-    return chunk ? dependencies(chunk) : [];
+    return chunk ? dependencies(chunk, droppedImports.get(file)) : [];
   };
-  const candidates = reachable(
-    chunks
-      .filter((chunk) => discarded.has(chunk.preliminaryFileName))
-      .map((chunk) => chunk.fileName),
-    links,
-  );
+  const candidates = reachable(discarded, links);
   const prunable = new Set<string>();
   const roots = new Set<string>();
   const allMaps = new Set<string>();
@@ -410,7 +462,7 @@ const removeDiscardedChunks = (
     if (
       candidates.has(chunk.fileName) &&
       !chunk.isEntry &&
-      !chunk.isImplicitEntry &&
+      !('isImplicitEntry' in chunk && chunk.isImplicitEntry) &&
       // Custom names with URL-escaped characters can be referenced by plugins.
       /^[\w.~-]+$/.test(posix.basename(chunk.fileName)) &&
       chunk.preliminaryFileName !== chunk.fileName
@@ -418,7 +470,7 @@ const removeDiscardedChunks = (
       prunable.add(chunk.fileName);
     else roots.add(chunk.fileName);
   }
-  if (!prunable.size) return;
+  if (!prunable.size) return removed;
   const references = fileReferences(prunable);
   for (const item of Object.values(bundle)) {
     if (item.type !== 'asset' || allMaps.has(item.fileName)) continue;
@@ -431,7 +483,14 @@ const removeDiscardedChunks = (
   const live = reachable(roots, (file) => {
     const chunk = byName.get(file);
     if (!chunk) return [];
-    return [...dependencies(chunk), ...references(chunk.code)];
+    if (
+      /\bimport\s*(?:\(|\/)/.test(chunk.code) &&
+      !(parsedImports.has(file)
+        ? parsedImports.get(file)
+        : remainingImports(chunk))
+    )
+      return [...links(file), ...prunable];
+    return [...links(file), ...references(chunk.code)];
   });
   const liveMaps = new Set(
     chunks
@@ -442,10 +501,12 @@ const removeDiscardedChunks = (
     if (live.has(file)) continue;
     const chunk = byName.get(file)!;
     delete bundle[file];
+    removed.add(file);
     const map = chunk.sourcemapFileName;
     if (!map || liveMaps.has(map) || live.has(map)) continue;
     const asset = bundle[map];
     if (asset?.type === 'asset' && asset.source === chunk.map?.toString())
       delete bundle[map];
   }
+  return removed;
 };

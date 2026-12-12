@@ -14,20 +14,26 @@ import { createKeywordPlugin } from './internal/plugin.js';
 const keywords = (options: Options): Plugin => {
   validateOptions(options);
   const root = process.cwd();
-  const create = createUnplugin<Options, false>((selected, meta) =>
-    createKeywordPlugin(selected, meta, { root }),
-  ).rolldown;
   const registration: Plugin = {
     name: PLUGIN_NAME,
-    async options(input) {
-      return {
-        ...input,
-        plugins: await replaceBuildPlugin<RolldownPlugin | { name: string }>(
-          input.plugins,
-          registration,
-          create(options),
-        ),
-      };
+    options: {
+      order: 'post',
+      async handler(input) {
+        const create = createUnplugin<Options, false>((selected, meta) =>
+          createKeywordPlugin(selected, meta, {
+            root,
+            treeshake: input.treeshake !== false,
+          }),
+        ).rolldown;
+        return {
+          ...input,
+          plugins: await replaceBuildPlugin<RolldownPlugin | { name: string }>(
+            input.plugins,
+            registration,
+            create(options),
+          ),
+        };
+      },
     },
   };
   return registration;
