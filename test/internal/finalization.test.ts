@@ -13,22 +13,15 @@ import {
   utimes,
   writeFile,
 } from 'node:fs/promises';
-import { SourceMap } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
-import {
-  context,
-  type Plugin as EsbuildPlugin,
-  build as esbuildBuild,
-  transform as esbuildTransform,
-} from 'esbuild';
+import { transform } from 'esbuild';
 import { rolldown, watch as watchRolldown } from 'rolldown';
 import { rollup, watch as watchRollup } from 'rollup';
 import { build as buildVite } from 'vite';
 import { expect, test } from 'vitest';
-import esbuildKeywords from '../../src/esbuild.js';
 import { createCounter, createHasher } from '../../src/internal/hash.js';
 import rolldownKeywords from '../../src/rolldown.js';
 import rollupKeywords from '../../src/rollup.js';
@@ -525,7 +518,7 @@ test('Rollup keeps an output when only an unrelated optimizer removes its native
           order: 'post',
           async handler(code) {
             return (
-              await esbuildTransform(code, {
+              await transform(code, {
                 loader: 'js',
                 minifySyntax: true,
                 define: { 'globalThis.optionalFeature': 'false' },
@@ -591,7 +584,7 @@ test('Rollup retains a proven-dead target if a later hook uses it with a URL suf
   }
 });
 
-test.for(['rollup', 'rolldown', 'esbuild'] as const)(
+test.for(['rollup', 'rolldown'] as const)(
   '%s keeps local re-exports as bindings when other keywords share a table',
   async (engine, { onTestFinished }) => {
     const root = await realpath(
@@ -609,27 +602,14 @@ test.for(['rollup', 'rolldown', 'esbuild'] as const)(
         'export const values = [firstField, secondField, thirdField, fourthField];',
       ].join('\n'),
     );
-    if (engine === 'esbuild') {
-      const output = await esbuildBuild({
-        absWorkingDir: root,
-        entryPoints: [input],
-        bundle: true,
-        write: false,
-        outfile,
-        format: 'esm',
-        plugins: [esbuildKeywords(options)],
-      });
-      await writeFile(outfile, output.outputFiles[0]!.contents);
-    } else {
-      const bundle =
-        engine === 'rollup'
-          ? await rollup({ input, plugins: [rollupKeywords(options)] })
-          : await rolldown({ input, plugins: [rolldownKeywords(options)] });
-      try {
-        await bundle.write({ file: outfile, format: 'es' });
-      } finally {
-        await bundle.close();
-      }
+    const bundle =
+      engine === 'rollup'
+        ? await rollup({ input, plugins: [rollupKeywords(options)] })
+        : await rolldown({ input, plugins: [rolldownKeywords(options)] });
+    try {
+      await bundle.write({ file: outfile, format: 'es' });
+    } finally {
+      await bundle.close();
     }
     const code = await readFile(outfile, 'utf8');
     expect(code).not.toMatch(
@@ -649,8 +629,8 @@ test.for(['rollup', 'rolldown', 'esbuild'] as const)(
 
 test.for([
   { engine: 'rollup', syntax: 'JSX', extension: '.jsx' },
-  { engine: 'esbuild', syntax: 'JSX', extension: '.jsx' },
-  { engine: 'esbuild', syntax: 'decorators', extension: '.js' },
+  { engine: 'rolldown', syntax: 'JSX', extension: '.jsx' },
+  { engine: 'rolldown', syntax: 'decorators', extension: '.js' },
 ] as const)(
   '$engine finalizes a keyword in preserved $syntax with source maps',
   async ({ engine, syntax, extension }, { onTestFinished }) => {
@@ -668,195 +648,31 @@ test.for([
     ].join('\n');
     const options = { isDev: false, secret };
     await writeFile(input, source);
-    let code: string;
-    let sourcesContent: (string | null)[] | undefined;
-    if (engine === 'esbuild') {
-      const { outputFiles } = await esbuildBuild({
-        absWorkingDir: root,
-        entryPoints: [input],
-        bundle: true,
-        write: false,
-        outfile,
-        format: 'esm',
-        jsx: 'preserve',
-        target: 'esnext',
-        sourcemap: 'external',
-        plugins: [esbuildKeywords(options)],
-      });
-      code = outputFiles.find((file) => file.path === outfile)!.text;
-      sourcesContent = JSON.parse(
-        outputFiles.find((file) => file.path === `${outfile}.map`)!.text,
-      ).sourcesContent;
-    } else {
-      const bundle = await rollup({
-        input,
-        jsx: 'preserve',
-        plugins: [rollupKeywords(options)],
-      });
-      try {
-        const { output } = await bundle.generate({
-          file: outfile,
-          format: 'es',
-          sourcemap: true,
-        });
-        ({ code } = output[0]);
-        sourcesContent = output[0].map?.sourcesContent;
-      } finally {
-        await bundle.close();
-      }
-    }
+    const bundle =
+      engine === 'rollup'
+        ? await rollup({
+            input,
+            jsx: 'preserve',
+            plugins: [rollupKeywords(options)],
+          })
+        : await rolldown({
+            input,
+            transform: { jsx: 'preserve' },
+            plugins: [rolldownKeywords(options)],
+          });
+    const {
+      output: [chunk],
+    } = await bundle
+      .generate({
+        file: outfile,
+        format: 'es',
+        sourcemap: true,
+      })
+      .finally(() => bundle.close());
+    expect.assert(chunk?.type === 'chunk');
+    const { code, map } = chunk;
     expect(code).toMatch(syntax === 'JSX' ? /<div\s+title=/ : /@\(?decorate\(/);
     expect(code).not.toMatch(/privateLabel|unplugin-keywords:pending:/);
-    expect(sourcesContent).toContain(source);
-  },
-);
-
-test('esbuild source maps keep authored sources without exposing provisional expressions', async (test) => {
-  const root = await realpath(
-    await mkdtemp(join(tmpdir(), 'keyword-esbuild-maps-')),
-  );
-  test.onTestFinished(() => rm(root, { recursive: true, force: true }));
-  const entry = join(root, 'entry.js');
-  const outfile = join(root, 'bundle.js');
-  const source =
-    "import * as K from '~keywords'; export const result = K.privateField;";
-  await writeFile(entry, source);
-  const { outputFiles } = await esbuildBuild({
-    absWorkingDir: root,
-    entryPoints: [entry],
-    bundle: true,
-    write: false,
-    outfile,
-    format: 'esm',
-    sourcemap: 'both',
-    plugins: [esbuildKeywords({ isDev: false, secret })],
-  });
-  const javascript = outputFiles.find((file) => file.path === outfile);
-  const map = outputFiles.find((file) => file.path === `${outfile}.map`);
-  expect.assert(javascript && map);
-  expect(javascript.text).not.toMatch(
-    /privateField|unplugin-keywords:pending:/,
-  );
-  const inline = /sourceMappingURL=data:application\/json;base64,(\S+)/.exec(
-    javascript.text,
-  )?.[1];
-  expect.assert(inline);
-  expect(Buffer.from(inline, 'base64').toString()).toBe(map.text);
-  expect(map.text).not.toContain('unplugin-keywords:pending:');
-  expect(JSON.parse(map.text).sourcesContent).toContain(source);
-});
-
-test.for([false, true])(
-  'fixed-name esbuild output stays identical when module loading order changes between rebuilds (isDev: %s)',
-  async (isDev, test) => {
-    const root = await realpath(
-      await mkdtemp(join(tmpdir(), 'keyword-esbuild-')),
-    );
-    test.onTestFinished(() => rm(root, { recursive: true, force: true }));
-    const input = join(root, 'entry.js');
-    const outfile = join(root, 'bundle.js');
-    await writeFile(
-      input,
-      "export { left } from './left.js'; export { right } from './right.js';",
-    );
-    await writeFile(
-      join(root, 'left.js'),
-      "import * as K from '~keywords'; export const left = K.privateLeft;",
-    );
-    await writeFile(
-      join(root, 'right.js'),
-      "import * as K from '~keywords'; export const right = K.privateRight;",
-    );
-    let slow = 'left';
-    const loading: EsbuildPlugin = {
-      name: 'swap-loading-order',
-      setup(build) {
-        build.onLoad({ filter: /\/(left|right)\.js$/ }, async ({ path }) => {
-          if (path.endsWith(`/${slow}.js`)) await delay(30);
-          return undefined;
-        });
-      },
-    };
-    const options = {
-      absWorkingDir: root,
-      entryPoints: [input],
-      bundle: true,
-      write: false as const,
-      outfile,
-      format: 'esm' as const,
-      sourcemap: 'external' as const,
-      sourcesContent: false,
-      mangleProps: /./,
-      mangleQuoted: true,
-      logLevel: 'silent' as const,
-      plugins: [loading, esbuildKeywords({ isDev, secret })],
-    };
-    const build = await context(options);
-    try {
-      const first = await build.rebuild();
-      slow = 'right';
-      const second = await build.rebuild();
-      expect(second.outputFiles).toEqual(first.outputFiles);
-      const [javascript] = second.outputFiles.filter(
-        ({ path }) => path === outfile,
-      );
-      expect.assert(javascript);
-      expect(javascript.text).not.toMatch(/unplugin-keywords:pending:/);
-      if (!isDev)
-        expect(javascript.text).not.toMatch(/privateLeft|privateRight/);
-      const values = await import(
-        `data:text/javascript;base64,${Buffer.from(javascript.contents).toString('base64')}`
-      );
-      const counter = createCounter(secret);
-      expect(values.left).toBe(
-        counter('privateLeft') + (isDev ? '.privateLeft' : ''),
-      );
-      expect(values.right).toBe(
-        counter('privateRight') + (isDev ? '.privateRight' : ''),
-      );
-      const map = second.outputFiles.find(({ path }) => path.endsWith('.map'));
-      expect.assert(map);
-      const sourceMap = new SourceMap(JSON.parse(map.text));
-      const lines = javascript.text.split('\n');
-      const line = lines.findIndex((text) => /\bvar left\b/.test(text));
-      expect(line).toBeGreaterThanOrEqual(0);
-      const location = sourceMap.findEntry(line, lines[line]!.indexOf('left'));
-      expect(location).toMatchObject({
-        originalSource: expect.stringMatching(/(?:^|\/)left\.js$/),
-        originalLine: 0,
-      });
-
-      const publicToken = createHasher(secret)('wire') + (isDev ? '' : '.wire');
-      const original = await readFile(input, 'utf8');
-      await writeFile(
-        input,
-        `import * as PK from '~keywords/public'; export const invalid = { ${JSON.stringify(publicToken)}: 1, [PK.wire]: 2 };`,
-      );
-      const diagnostic = async (run: () => Promise<unknown>) => {
-        try {
-          await run();
-        } catch (error) {
-          return String(error).match(
-            /\[COLLISION\][^\n]*one object[^\n]*/,
-          )?.[0];
-        }
-        throw new Error('An esbuild rebuild published a known collision.');
-      };
-      const warm = await diagnostic(() => build.rebuild());
-      expect(warm).toBeDefined();
-      expect(await diagnostic(() => esbuildBuild(options))).toBe(warm);
-      expect(
-        await diagnostic(() =>
-          esbuildBuild({
-            ...options,
-            plugins: [loading, esbuildKeywords({ isDev: !isDev, secret })],
-          }),
-        ),
-      ).toBe(warm);
-      await writeFile(input, original);
-      expect((await build.rebuild()).outputFiles).toEqual(first.outputFiles);
-    } finally {
-      await build.dispose();
-    }
+    expect(map?.sourcesContent).toContain(source);
   },
 );

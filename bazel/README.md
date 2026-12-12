@@ -170,9 +170,7 @@ Build the final artifact with `bazel build //app:bundle`. The bundle is written 
 
 `keyword_ts_project` owns declaration generation. When run through `rules_js`, the keyword plugin in the bundler uses the JavaScript graph directly and leaves declaration generation to the TypeScript targets.
 
-Rolldown and esbuild use the same Bazel target layout. Link the selected npm package and register `unplugin-keywords/rolldown` or `unplugin-keywords/esbuild` in that bundler's plugin list. See the [runtime target](../test/bazel-fixture/packages/runtime/BUILD.bazel) and [bundler entry point](../test/bazel-fixture/bundle.mts).
-
-For esbuild actions using `K`, use `write: false`, fixed output file names, and leave `splitting` and `metafile` disabled. Write the returned `outputFiles` to the Bazel-declared outputs. The adapter finalizes the keyword values before handing the bytes back to the action.
+Rolldown uses the same Bazel target layout as Rollup. Link Rolldown and register `unplugin-keywords/rolldown` in its plugin list. See the [runtime target](../test/bazel-fixture/packages/runtime/BUILD.bazel) and [bundler entry point](../test/bazel-fixture/bundle.mts).
 
 Webpack and Rspack give the optimizer the final local keys. Rollup and Rolldown finalize them during rendering. Rollup can remove unreferenced, hash-named ESM chunks when finalized `K` values make their imports provably unreachable. Computed imports and custom import renderers can keep extra chunks in the outputs.
 

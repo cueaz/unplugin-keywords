@@ -4,12 +4,10 @@
  * SPDX-License-Identifier: MIT
  */
 
-import { createUnplugin } from 'unplugin';
 import bun from './bun.js';
-import esbuild from './esbuild.js';
 import { PLUGIN_NAME } from './internal/constants.js';
 import type { Options } from './internal/options.js';
-import { unpluginFactory } from './internal/plugin.js';
+import { createKeywordPlugin } from './internal/plugin.js';
 import type { ApplyPlugin, KeywordPlugins } from './internal/registration.js';
 import rolldown from './rolldown.js';
 import rollup from './rollup.js';
@@ -17,9 +15,7 @@ import rspack from './rspack.js';
 import vite from './vite.js';
 import webpack from './webpack.js';
 
-const adapters = createUnplugin<Options, false>(unpluginFactory);
 const keywords: KeywordPlugins = {
-  esbuild,
   rollup,
   vite,
   rolldown,
@@ -40,7 +36,7 @@ const keywords: KeywordPlugins = {
     },
   }),
   bun,
-  raw: adapters.raw,
+  raw: createKeywordPlugin,
 };
 
 export default keywords;

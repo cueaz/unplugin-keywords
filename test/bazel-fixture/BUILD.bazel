@@ -25,7 +25,6 @@ npm_link_package(
 js_binary(
     name = "bundle_tool",
     data = [
-        ":node_modules/esbuild",
         ":node_modules/rolldown",
         ":node_modules/rollup",
         ":node_modules/unplugin-keywords",

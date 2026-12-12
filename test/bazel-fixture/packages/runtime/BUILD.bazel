@@ -23,8 +23,6 @@ js_run_binary(
         ":app.mjs",
     ],
     outs = [
-        "esbuild.bundle.mjs",
-        "esbuild.keywords.json",
         "rolldown.bundle.mjs",
         "rolldown.keywords.json",
         "rollup.bundle.mjs",
@@ -32,8 +30,6 @@ js_run_binary(
     ],
     args = [
         "$(execpath :app.mjs)",
-        "$(execpath :esbuild.bundle.mjs)",
-        "$(execpath :esbuild.keywords.json)",
         "$(execpath :rolldown.bundle.mjs)",
         "$(execpath :rolldown.keywords.json)",
         "$(execpath :rollup.bundle.mjs)",

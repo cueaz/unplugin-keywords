@@ -86,9 +86,9 @@ Install the package:
 npm install -D unplugin-keywords
 ```
 
-The plugin handles keyword imports in JavaScript and TypeScript, including JSX and TSX. It is built on [unplugin](https://github.com/unjs/unplugin) and provides adapters for Vite, Rollup, Rolldown, esbuild, webpack, Rspack, Rsbuild, and Bun. Use `bundle: true` with esbuild.
+The plugin handles keyword imports in JavaScript and TypeScript, including JSX and TSX. It is built on [unplugin](https://github.com/unjs/unplugin) and provides adapters for Vite, Rollup, Rolldown, webpack, Rspack, Rsbuild, and Bun. To migrate from the 2.x esbuild adapter, bundle with Rolldown and use `unplugin-keywords/rolldown`.
 
-Place the keyword plugin first when esbuild or Bun writes bundled output directly. With esbuild, bundles that use `K` require `write: false` and fixed output names. Leave `splitting` and `metafile` disabled and write the returned `outputFiles` if the bundle needs to go to disk.
+Place the keyword plugin first when Bun writes bundled output directly.
 
 Configure your bundler. The Vite adapter excludes keyword modules and keywordified dependencies from pre-bundling automatically.
 
@@ -159,7 +159,7 @@ When you depend on keywordified libraries, the CLI includes installed direct and
 **Choosing a Module:**
 Use `K` by default. The decision to reach for `PK` should be driven by a single question: _"Can both sides of this contract pass through the same bundler?"_ If yes, use `K`. If no (e.g., two separately deployed services communicating via RPC), use `PK`.
 
-When an object literal mixes keyword properties with fixed keys, write the fixed keys as usual. Bundle adapters that finalize local keys together skip names already used by fixed properties on that object, including keys copied through statically resolvable spreads. Fixed public tokens and adapters that assign keys during loading report a collision when they cannot use another name. Keep keyword properties in a dedicated object when spreading keys supplied at runtime.
+When an object literal mixes keyword properties with fixed keys, write the fixed keys as usual. The plugin skips local values already used by fixed properties on that object, including keys copied through statically resolvable spreads. A fixed public token that collides reports an error. Keep keyword properties in a dedicated object when spreading keys supplied at runtime.
 
 ## Library Integration
 

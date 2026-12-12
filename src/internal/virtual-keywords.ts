@@ -8,21 +8,12 @@ import { KeywordError } from './diagnostics.js';
 import { keywordDigest } from './hash.js';
 import { type KeywordBinding, parseKeywordBinding } from './modules.js';
 
-export const keywordVirtualId = /^(?:\0)?m\/v[a-f0-9]{40}$/;
-export const opaqueKeywordRequest = /^\0m\/v[a-f0-9]{40}$/;
+export const keywordVirtualId = /^\0m\/v[a-f0-9]{40}$/;
 
 export class VirtualKeywords {
   readonly #ids = new Map<string, string>();
   readonly #bindings = new Map<string, KeywordBinding>();
-  constructor(
-    private readonly prefix: string,
-    private readonly secret: string,
-  ) {}
-
-  clear(): void {
-    this.#ids.clear();
-    this.#bindings.clear();
-  }
+  constructor(private readonly secret: string) {}
 
   resolve(specifier: string, binding: KeywordBinding): string {
     const existing = this.#ids.get(specifier);
@@ -53,7 +44,7 @@ export class VirtualKeywords {
   }
 
   #id(specifier: string): string {
-    return `${this.prefix}m/v${keywordDigest(this.secret, 'virtual/v3', specifier).slice(0, 40)}`;
+    return `\0m/v${keywordDigest(this.secret, 'virtual/v3', specifier).slice(0, 40)}`;
   }
 
   #register(specifier: string, id: string, binding: KeywordBinding): void {
