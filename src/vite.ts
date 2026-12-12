@@ -11,6 +11,8 @@ import { VIRTUAL_MODULE_ID } from './internal/constants.js';
 import { DeclarationInventory } from './internal/declaration-inventory.js';
 import type { Options } from './internal/options.js';
 import { createKeywordPlugin, unpluginFactory } from './internal/plugin.js';
+import { keywordCandidate } from './internal/transform.js';
+import { keywordVirtualId } from './internal/virtual-keywords.js';
 import { DevKeywordSession } from './internal/vite-keywords.js';
 
 const adapter = createUnplugin<Options, false>(unpluginFactory).vite;
@@ -32,6 +34,14 @@ const keywords = (options: Options): Plugin => {
     );
 
   registration.sharedDuringBuild = true;
+  registration.configureVitest = ({ defineCacheKeyGenerator }) => {
+    // Keyword transforms register bindings and collision checks in this session.
+    defineCacheKeyGenerator?.(({ id, sourceCode }) => {
+      if (keywordVirtualId.test(id) || keywordCandidate.test(sourceCode))
+        return false;
+      return undefined;
+    });
+  };
   registration.configureServer = (server) =>
     devSession(server.config).connect(server);
   registration.buildApp = {
