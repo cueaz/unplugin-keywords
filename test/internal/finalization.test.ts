@@ -310,7 +310,12 @@ test.for<{
   minify: boolean;
   manifest: boolean | string;
   ssrManifest: boolean | string;
-  consumer?: 'asset' | 'later hook' | 'output hook' | 'preload hook';
+  consumer?:
+    | 'asset'
+    | 'later hook'
+    | 'output hook'
+    | 'preload hook'
+    | 'encoded preload';
 }>([
   { minify: true, manifest: false, ssrManifest: false },
   { minify: false, manifest: false, ssrManifest: false },
@@ -325,9 +330,17 @@ test.for<{
   { minify: true, manifest: true, ssrManifest: true, consumer: 'later hook' },
   { minify: true, manifest: true, ssrManifest: true, consumer: 'output hook' },
   { minify: true, manifest: true, ssrManifest: true, consumer: 'preload hook' },
+  {
+    minify: true,
+    manifest: true,
+    ssrManifest: true,
+    consumer: 'encoded preload',
+  },
 ])(
   'Vite projects the surviving chunks into HTML and manifests ($minify, $manifest, $ssrManifest, $consumer)',
   async ({ consumer, ...options }, test) => {
+    const preload =
+      consumer === 'preload hook' || consumer === 'encoded preload';
     const root = await realpath(
       await mkdtemp(join(tmpdir(), 'keyword-vite-split-')),
     );
@@ -390,11 +403,15 @@ test.for<{
         ...(consumer === 'output hook' && {
           rolldownOptions: { output: { plugins: [reference] } },
         }),
-        ...(consumer === 'preload hook' && {
+        ...(preload && {
           modulePreload: {
             resolveDependencies(_file, dependencies) {
               expect.assert(referenced);
-              return [...dependencies, referenced];
+              const alternate =
+                consumer === 'encoded preload'
+                  ? referenced.replace('/no-', '/%6Eo-')
+                  : referenced;
+              return [...dependencies, alternate];
             },
           },
         }),
@@ -420,9 +437,14 @@ test.for<{
       ]),
     );
     expect(entry.code).toContain('yes-');
-    if (consumer === 'preload hook') {
+    if (preload) {
       expect.assert(referenced);
-      expect(entry.code).toContain(referenced.split('/').at(-1));
+      const basename = referenced.split('/').at(-1)!;
+      expect(entry.code).toContain(
+        consumer === 'encoded preload'
+          ? basename.replace(/^n/, '%6E')
+          : basename,
+      );
     } else expect(entry.code).not.toContain('no-');
     const alternateFiles = files.filter((file) =>
       /^assets\/no-.*\.js(?:\.map)?$/.test(file),
@@ -599,6 +621,88 @@ test.for<{
   },
 );
 
+test.for<{
+  format: 'es' | 'iife';
+  shared?: boolean;
+  inline?: boolean;
+}>([
+  { format: 'es' },
+  { format: 'es', shared: true },
+  { format: 'es', inline: true },
+  { format: 'iife' },
+])(
+  'Vite keeps worker artifacts only when a live consumer uses them ($format, $shared, $inline)',
+  async ({ format, shared, inline }, test) => {
+    const root = await realpath(
+      await mkdtemp(join(tmpdir(), 'keyword-worker-assets-')),
+    );
+    test.onTestFinished(() => rm(root, { recursive: true, force: true }));
+    const worker = inline
+      ? "import Worker from './background.js?worker&inline'; export const boot = () => new Worker();"
+      : `export const boot = () => new Worker(new URL('./background.js', import.meta.url), { type: '${format === 'es' ? 'module' : 'classic'}' });`;
+    await Promise.all(
+      Object.entries({
+        'index.html': '<script type="module" src="/entry.js"></script>',
+        'entry.js':
+          "import * as K from '~keywords'; globalThis.route = (K.route !== '!never-a-key' ? import('./live.js') : import('./dead.js')).then(({boot})=>boot());",
+        'live.js': shared ? worker : "export const boot = () => 'live';",
+        'dead.js': `${worker}\nconsole.log('unselected branch');`,
+        'background.js':
+          format === 'es'
+            ? "self.onmessage = async () => postMessage((await import('./remote.js')).data);"
+            : "self.onmessage = () => postMessage('UNSELECTED_WORKER_PAYLOAD');",
+        'remote.js': "export const data = 'UNSELECTED_WORKER_PAYLOAD';",
+      }).map(([file, source]) => writeFile(join(root, file), source)),
+    );
+    let userWorkerBuilds = 0;
+    const built = await buildVite({
+      root,
+      configFile: false,
+      logLevel: 'silent',
+      plugins: [viteKeywords({ isDev: false, secret })],
+      worker: {
+        format,
+        plugins: () => [
+          {
+            name: 'worker-observer',
+            generateBundle() {
+              userWorkerBuilds++;
+            },
+          },
+        ],
+      },
+      build: {
+        assetsInlineLimit: 0,
+        write: false,
+        manifest: true,
+        ssrManifest: true,
+        sourcemap: true,
+      },
+    });
+    expect.assert('output' in built);
+    expect(userWorkerBuilds).toBeGreaterThan(0);
+    const visible = built.output.map((file) => file.fileName);
+    expect(visible).not.toContainEqual(expect.stringMatching(/^assets\/dead-/));
+    for (const name of ['background', 'remote']) {
+      const files = visible.filter((file) =>
+        file.startsWith(`assets/${name}-`),
+      );
+      if (shared)
+        expect(files.sort()).toEqual([
+          expect.stringMatching(/\.js$/),
+          expect.stringMatching(/\.js\.map$/),
+        ]);
+      else expect(files).toEqual([]);
+    }
+    const payload = built.output.some((file) =>
+      (file.type === 'asset' ? file.source.toString() : file.code).includes(
+        'UNSELECTED_WORKER_PAYLOAD',
+      ),
+    );
+    expect(payload).toBe(Boolean(shared));
+  },
+);
+
 test.for(['single', 'shared directory', 'separate directories'] as const)(
   'Vite watch publishes current manifests for $0',
   {
@@ -619,7 +723,13 @@ test.for(['single', 'shared directory', 'separate directories'] as const)(
         '<script type="module" src="/entry.js"></script>',
       ),
       writeFile(join(root, 'yes.js'), 'export const selected = true;'),
-      writeFile(join(root, 'no.js'), 'export const selected = false;'),
+      writeFile(
+        join(root, 'no.js'),
+        layout === 'single'
+          ? "export const selected = new Worker(new URL('./background.js', import.meta.url));"
+          : 'export const selected = false;',
+      ),
+      writeFile(join(root, 'background.js'), "postMessage('watched worker');"),
       writeFile(input, source('===')),
     ]);
     const snapshots: {
@@ -713,6 +823,12 @@ test.for(['single', 'shared directory', 'separate directories'] as const)(
         true,
       );
       for (const snapshot of selected) {
+        if (layout === 'single')
+          expect(
+            snapshot.files.some((file) =>
+              /^assets\/background-.*\.js$/.test(file),
+            ),
+          ).toBe(live === 'no');
         expect(
           snapshot.files.some((file) => file.includes(`/assets/${dead}-`)),
         ).toBe(false);

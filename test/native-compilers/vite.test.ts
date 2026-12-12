@@ -77,6 +77,57 @@ test('Vite production applies only the selected route stylesheet', async ({
   }
 });
 
+test('Vite production starts the selected worker without shipping the other worker', async ({
+  onTestFinished,
+}) => {
+  const root = await realpath(
+    await mkdtemp(join(tmpdir(), 'keyword-browser-worker-')),
+  );
+  onTestFinished(() => rm(root, { force: true, recursive: true }));
+  await Promise.all(
+    Object.entries({
+      'index.html': '<script type="module" src="/entry.js"></script>',
+      'entry.js':
+        "import * as K from '~keywords'; (K.route !== '!never-a-token' ? import('./live.js') : import('./dead.js')).then(({boot}) => boot());",
+      'live.js':
+        "export function boot() { const worker = new Worker(new URL('./live-worker.js', import.meta.url), {type: 'module'}); worker.onmessage = ({data}) => { document.body.dataset.worker = data; worker.terminate(); }; worker.postMessage('start'); }",
+      'dead.js':
+        "export function boot() { return new Worker(new URL('./dead-worker.js', import.meta.url), {type: 'module'}); }",
+      'live-worker.js':
+        "self.onmessage = async () => postMessage((await import('./live-message.js')).message);",
+      'dead-worker.js':
+        "self.onmessage = async () => postMessage((await import('./dead-message.js')).message);",
+      'live-message.js': "export const message = 'selected worker';",
+      'dead-message.js': "export const message = 'unselected worker';",
+    }).map(([file, source]) => writeFile(join(root, file), source)),
+  );
+  await build({
+    root,
+    logLevel: 'silent',
+    configFile: false,
+    plugins: [keywords({ secret: 'worker-browser-fixture', isDev: false })],
+    worker: { format: 'es' },
+    build: { sourcemap: true, manifest: true, ssrManifest: true },
+  });
+  const files = await readdir(join(root, 'dist', 'assets'));
+  expect(files).toContainEqual(expect.stringMatching(/^live-worker-.+\.js$/));
+  expect(files).not.toContainEqual(expect.stringMatching(/^dead-/));
+  const server = await preview({
+    root,
+    logLevel: 'silent',
+    configFile: false,
+    preview: { host: '127.0.0.1', port: 0 },
+  });
+  onTestFinished(() => server.close());
+  const browser = await chromium.launch();
+  onTestFinished(() => browser.close());
+  const page = await browser.newPage();
+  await page.goto(server.resolvedUrls!.local[0]!);
+  await expect
+    .poll(() => page.locator('body').getAttribute('data-worker'))
+    .toBe('selected worker');
+});
+
 test('Vite keeps browser state through HMR and reconnects after a late keyword remap', async ({
   onTestFinished,
 }) => {

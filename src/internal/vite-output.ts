@@ -11,12 +11,14 @@ import type {
   OutputPruner,
   OutputResources,
 } from './chunk-pruning.js';
+import type { ViteWorkerOutputs } from './vite-worker-output.js';
 
 interface ViteOutput {
   root: string;
   base: string;
   manifest?: string;
   ssrManifest?: string;
+  workers: ViteWorkerOutputs;
 }
 
 interface OutputFiles {
@@ -224,7 +226,10 @@ export const viteOutputPruner = (
   pruner: OutputPruner,
   options: ViteOutput,
 ) => {
-  const resources = new WeakMap<object, OutputResources>();
+  const resources = new WeakMap<
+    object,
+    { graph: OutputResources; files: Set<string> }
+  >();
   const pendingOutputs = new WeakMap<object, OutputFiles>();
   const publishedOutputs = new Map<object, OutputFiles>();
   const plugin: Plugin = {
@@ -238,7 +243,10 @@ export const viteOutputPruner = (
       handler(output, bundle) {
         // Vite builds its combined stylesheet from dynamicImports in generateBundle.
         if (pruner.project(output, bundle))
-          resources.set(output, captureResources(bundle));
+          resources.set(output, {
+            graph: captureResources(bundle),
+            files: new Set(Object.keys(bundle)),
+          });
       },
     },
     writeBundle(output) {
@@ -274,7 +282,12 @@ export const viteOutputPruner = (
       const removed = pruner.prune(
         output,
         bundle,
-        previous && captureResources(bundle, previous),
+        previous &&
+          options.workers.link(
+            bundle,
+            previous.files,
+            captureResources(bundle, previous.graph),
+          ),
         derived,
       );
       if (client?.type === 'asset' && manifest && removed?.size) {
