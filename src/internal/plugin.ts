@@ -4,7 +4,6 @@
  * SPDX-License-Identifier: MIT
  */
 
-import { createHash } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { SourceMap, type SourceMapPayload } from 'node:module';
 import {
@@ -45,7 +44,7 @@ import {
 } from './modules.js';
 import { type NativeCompiler, NativeKeywordBuild } from './native-keywords.js';
 import { type Options, validateOptions } from './options.js';
-import type { SetupPlugin } from './registration.js';
+import { type SetupPlugin, supportsFramework } from './registration.js';
 import {
   type ChunkImports,
   reconcileKeywordImports,
@@ -57,11 +56,7 @@ import {
   transformDevelopmentCode,
   transformWithBindings,
 } from './transform.js';
-import {
-  keywordVirtualId,
-  opaqueKeywordRequest,
-  VirtualKeywords,
-} from './virtual-keywords.js';
+import { keywordVirtualId, VirtualKeywords } from './virtual-keywords.js';
 import type { ViteKeywords } from './vite-keywords.js';
 
 export type { Options } from './options.js';
@@ -74,7 +69,7 @@ const viteDevModule = /^\0~keywords-internal\//;
 const mapHeader = Buffer.from(keywordMapHeader);
 
 const isKeywordRequest = (id: string): boolean =>
-  isKeywordModule(id) || opaqueKeywordRequest.test(id);
+  isKeywordModule(id) || keywordVirtualId.test(id);
 
 const externalKeyword = (): KeywordError =>
   new KeywordError(
@@ -83,7 +78,7 @@ const externalKeyword = (): KeywordError =>
   );
 
 const rejectKeywordExternals = (external?: readonly string[]): void => {
-  // These adapters skip resolveId for exact matches in their external list.
+  // Bun can skip resolveId for exact matches in its external list.
   if (external?.some((id) => !id.includes('*') && isKeywordModule(id))) {
     throw new KeywordError(
       'INVALID_OPTIONS',
@@ -158,7 +153,7 @@ const verifyBufferedImports = (code: string): void => {
       t.isCallExpression(node) &&
       node.arguments.length === 1 &&
       t.isStringLiteral(node.arguments[0]) &&
-      (opaqueKeywordRequest.test(node.arguments[0].value) ||
+      (keywordVirtualId.test(node.arguments[0].value) ||
         (t.isIdentifier(node.callee, { name: 'require' }) &&
           isKeywordModule(node.arguments[0].value)))
     )
@@ -227,25 +222,24 @@ interface BunBuildOutput {
 
 export const createKeywordPlugin = (
   options: Options,
-  meta: Parameters<UnpluginFactory<Options, false>>[1],
+  { framework }: { framework: string },
   project?: KeywordProject,
 ): ReturnType<UnpluginFactory<Options, false>> => {
   validateOptions(options);
+  if (!supportsFramework(framework))
+    throw new KeywordError(
+      'INVALID_OPTIONS',
+      `The ${framework} bundler is not supported.`,
+    );
   const { isDev, secret, exportMap = false } = options;
   const live = project?.live;
   let root = project?.root ?? process.cwd();
   let serve = project?.serve ?? false;
-  const sharedRollup = !project && meta.framework === 'rollup';
-  const esbuildSources =
-    meta.framework === 'esbuild' ? new Set<string>() : undefined;
-  const virtualKeywords = new VirtualKeywords(
-    esbuildSources ? '' : '\0',
-    secret,
-  );
+  const sharedRollup = !project && framework === 'rollup';
+  const virtualKeywords = new VirtualKeywords(secret);
   const late = new LateKeywords(secret);
   const verifyResolverPriority = (
     first: { name: string; setup: unknown } | undefined,
-    bundler: string,
   ): void => {
     const hasPriority = project?.registration
       ? first?.setup === project.registration.setup
@@ -253,61 +247,35 @@ export const createKeywordPlugin = (
     if (!hasPriority)
       throw new KeywordError(
         'INVALID_OPTIONS',
-        `Place the keyword plugin first when ${bundler} writes bundled output directly.`,
+        'Place the keyword plugin first when Bun writes bundled output directly.',
       );
   };
   const discardedImports = new WeakMap<object, Map<string, Set<string>>>();
   const outputEngine =
-    meta.framework === 'rollup' ||
-    meta.framework === 'rolldown' ||
-    meta.framework === 'vite';
-  const nativeEngine =
-    meta.framework === 'webpack' || meta.framework === 'rspack';
+    framework === 'rollup' || framework === 'rolldown' || framework === 'vite';
+  const nativeEngine = framework === 'webpack' || framework === 'rspack';
   const nativeBuild = nativeEngine
     ? new NativeKeywordBuild(secret, isDev, virtualKeywords, late)
     : undefined;
-  const finalized = new WeakSet<KeywordAllocation>();
-  const loadedKeys = new WeakMap<KeywordAllocation, KeywordSet>();
-  const keysFor = (allocation: KeywordAllocation): KeywordSet => {
-    let keys = loadedKeys.get(allocation);
-    if (!keys) {
-      keys = emptyKeywords();
-      loadedKeys.set(allocation, keys);
-    }
-    return keys;
-  };
-  let bufferedEsbuild = false;
-  let esbuildManglesProperties = false;
   let verifyBunConfig: (() => void) | undefined;
-  const usesOpaqueRequests =
-    meta.framework === 'esbuild' ||
-    meta.framework === 'bun' ||
-    meta.framework === 'webpack' ||
-    meta.framework === 'rspack';
-  const toRequest = (id: string): string => (esbuildSources ? `\0${id}` : id);
-  const fromRequest = (id: string): string =>
-    esbuildSources ? id.slice(1) : id;
+  const usesOpaqueRequests = framework === 'bun' || nativeEngine;
   const nativeBindingRoute = usesOpaqueRequests
     ? (namespace: Namespace, keyword: string) =>
-        toRequest(
-          virtualKeywords.resolve(keywordRoute(namespace, keyword), {
-            namespace,
-            keyword,
-          }),
-        )
+        virtualKeywords.resolve(keywordRoute(namespace, keyword), {
+          namespace,
+          keyword,
+        })
     : undefined;
   const nativeGroupRoute = nativeBindingRoute
     ? (namespace: Namespace, keys: Iterable<string>, table = false) => {
         const ordered = [...keys];
-        return toRequest(
-          virtualKeywords.resolve(
-            keywordGroupRoute(namespace, ordered, table),
-            {
-              namespace,
-              keys: ordered,
-              ...(table ? { table: true } : { numbered: true }),
-            },
-          ),
+        return virtualKeywords.resolve(
+          keywordGroupRoute(namespace, ordered, table),
+          {
+            namespace,
+            keys: ordered,
+            ...(table ? { table: true } : { numbered: true }),
+          },
         );
       }
     : undefined;
@@ -478,7 +446,6 @@ export const createKeywordPlugin = (
           chunk.fileName,
           allocation(this),
           Boolean(options.sourcemap),
-          undefined,
           discarded && output?.chunks
             ? { chunk, chunks: output.chunks, discarded }
             : undefined,
@@ -533,33 +500,21 @@ export const createKeywordPlugin = (
   };
   return {
     // These hosts can include the unplugin name in their emitted namespace.
-    name:
-      !isDev && (meta.framework === 'esbuild' || meta.framework === 'bun')
-        ? 'virtual-modules'
-        : PLUGIN_NAME,
+    name: !isDev && framework === 'bun' ? 'virtual-modules' : PLUGIN_NAME,
     enforce: 'post',
     buildStart() {
-      if (esbuildSources) {
-        esbuildSources.clear();
-        virtualKeywords.clear();
-      }
       const scope = buildScope(this);
       if (scope && !nativeEngine) scopes.set(scope, createAllocation());
       else allocationForBuild = createAllocation();
       const native = this.getNativeBuildContext?.();
       if (native?.framework === 'webpack' || native?.framework === 'rspack') {
         root = resolve(native.compiler.context);
-      } else if (
-        native?.framework === 'esbuild' &&
-        native.build.initialOptions.absWorkingDir
-      ) {
-        root = resolve(native.build.initialOptions.absWorkingDir);
       } else if (native?.framework === 'bun' && native.build.config.root) {
         root = resolve(native.build.config.root);
       }
     },
     async buildEnd(error?: unknown) {
-      if (esbuildSources || meta.framework === 'bun' || error) return;
+      if (framework === 'bun' || error) return;
       await flushDeclarations();
       await writeMap(this);
     },
@@ -664,107 +619,6 @@ export const createKeywordPlugin = (
         return flushDeclarations(error);
       },
     },
-    esbuild: {
-      setup(build) {
-        const options = build.initialOptions;
-        build.onStart(() => {
-          const {
-            bundle,
-            entryNames,
-            external,
-            metafile,
-            mangleProps,
-            outdir,
-            outfile,
-            splitting,
-            write,
-          } = options;
-          rejectKeywordExternals(external);
-          if (write !== false && bundle)
-            verifyResolverPriority(options.plugins?.[0], 'esbuild');
-          bufferedEsbuild = Boolean(
-            write === false &&
-              !splitting &&
-              !metafile &&
-              (outfile || !entryNames?.includes('[hash]')),
-          );
-          esbuildManglesProperties = Boolean(mangleProps);
-          const projectRoot = resolve(options.absWorkingDir ?? root);
-          verifyMap(mapPath(projectRoot), {
-            file: outfile && resolve(projectRoot, outfile),
-            dir: outdir && resolve(projectRoot, outdir),
-          });
-        });
-        build.onEnd(async (result) => {
-          if (result.errors.length) return;
-          const { outfile, outExtension, splitting } = options;
-          const projectRoot = resolve(options.absWorkingDir ?? root);
-          const scope = {
-            getNativeBuildContext: () => ({ framework: 'esbuild', build }),
-          };
-          const files = (result.outputFiles ?? []).filter((output) =>
-            outfile && !splitting
-              ? output.path === resolve(projectRoot, outfile)
-              : output.path === '<stdout>' ||
-                output.path.endsWith(outExtension?.['.js'] ?? '.js'),
-          );
-          if (
-            Object.values(result.metafile?.outputs ?? {}).some((output) =>
-              output.imports.some(
-                (item) => item.external && isKeywordRequest(item.path),
-              ),
-            )
-          )
-            throw externalKeyword();
-          if (bufferedEsbuild) {
-            const plan = allocation(scope);
-            const keys = keysFor(plan);
-            plan.complete(keys, 'counter');
-            late.prepare(plan, keys.local);
-            const byPath = new Map(
-              result.outputFiles?.map((file) => [file.path, file]),
-            );
-            const setText = (file: (typeof files)[number], text: string) => {
-              file.contents = Buffer.from(text);
-              file.hash = createHash('sha256')
-                .update(file.contents)
-                .digest('base64');
-            };
-            for (const output of files) {
-              const mapFile = byPath.get(`${output.path}.map`);
-              const link = /\n\/\/# sourceMappingURL=(\S+)\s*$/.exec(
-                output.text,
-              );
-              const inlinePrefix = 'data:application/json;base64,';
-              const inline = link?.[1]?.startsWith(inlinePrefix)
-                ? link[1].slice(inlinePrefix.length)
-                : undefined;
-              const inputMap =
-                mapFile?.text ??
-                (inline && Buffer.from(inline, 'base64').toString('utf8'));
-              const patch = late.replace(
-                output.text.slice(0, link?.index ?? output.text.length),
-                output.path,
-                plan,
-                Boolean(inputMap),
-                inputMap ? JSON.parse(inputMap) : undefined,
-              );
-              if (!patch) continue;
-              verifyFinalKeywords(patch.code);
-              if (mapFile && patch.map) setText(mapFile, patch.map);
-              const comment =
-                inline && patch.map
-                  ? `\n//# sourceMappingURL=${inlinePrefix}${Buffer.from(patch.map).toString('base64')}\n`
-                  : (link?.[0] ?? '');
-              setText(output, patch.code + comment);
-            }
-          }
-          for (const file of files) verifyBufferedImports(file.text);
-          await flushDeclarations(undefined, esbuildSources);
-          await writeMap(scope);
-        });
-      },
-    },
     bun: {
       setup(build) {
         const config = build.config;
@@ -772,7 +626,7 @@ export const createKeywordPlugin = (
           const { compile, external, outdir, plugins } = config;
           rejectKeywordExternals(external);
           const writesToDisk = Boolean(outdir || compile);
-          if (writesToDisk) verifyResolverPriority(plugins[0], 'Bun');
+          if (writesToDisk) verifyResolverPriority(plugins[0]);
           const outfile =
             typeof compile === 'object' ? compile?.outfile : undefined;
           verifyMap(mapPath(resolve(config.root ?? root)), {
@@ -791,6 +645,8 @@ export const createKeywordPlugin = (
         const scope = {
           getNativeBuildContext: () => ({ framework: 'bun', build }),
         };
+        const keys = emptyKeywords();
+        let finalized = false;
         build.onLoad(
           {
             filter: keywordVirtualId,
@@ -806,12 +662,12 @@ export const createKeywordPlugin = (
             const route = virtualKeywords.get(path);
             if (!route) throw externalKeyword();
             const plan = allocation(scope);
-            if (!finalized.has(plan)) {
-              addBinding(keysFor(plan), route);
+            if (!finalized) {
+              addBinding(keys, route);
               await defer();
-              if (!finalized.has(plan)) {
-                plan.complete(keysFor(plan), 'counter');
-                finalized.add(plan);
+              if (!finalized) {
+                plan.complete(keys, 'counter');
+                finalized = true;
               }
             }
             return {
@@ -872,16 +728,15 @@ export const createKeywordPlugin = (
       filter: {
         id: {
           include: nativeBindingRoute
-            ? [nativeModule, opaqueKeywordRequest]
+            ? [nativeModule, keywordVirtualId]
             : nativeModule,
         },
       },
       handler(id) {
         try {
           live?.ensureActive();
-          if (nativeBindingRoute && opaqueKeywordRequest.test(id)) {
-            const resolved = fromRequest(id);
-            if (virtualKeywords.get(resolved)) return resolved;
+          if (nativeBindingRoute && keywordVirtualId.test(id)) {
+            if (virtualKeywords.get(id)) return id;
             throw new KeywordError(
               'INVALID_MODULE',
               'Unknown keyword binding.',
@@ -915,7 +770,7 @@ export const createKeywordPlugin = (
       filter: {
         id: {
           include:
-            meta.framework === 'vite'
+            framework === 'vite'
               ? [keywordVirtualId, viteDevModule]
               : keywordVirtualId,
         },
@@ -932,11 +787,6 @@ export const createKeywordPlugin = (
               'Cannot load an unresolved keyword binding.',
             );
           }
-          if (esbuildSources && !bufferedEsbuild && route.namespace === 'local')
-            throw new KeywordError(
-              'INVALID_OPTIONS',
-              'esbuild local keywords require write: false, fixed output names, and splitting and metafile disabled.',
-            );
           if (live)
             return live.render(
               route,
@@ -944,8 +794,7 @@ export const createKeywordPlugin = (
             );
           const values = allocation(this);
           if (nativeBuild) return nativeBuild.render(id, route, values);
-          if ((outputEngine && !serve) || bufferedEsbuild) {
-            if (bufferedEsbuild) addBinding(keysFor(values), route);
+          if (outputEngine && !serve) {
             return renderBinding(route, (namespace, key) =>
               fixedOrLate(values, namespace, key),
             );
@@ -954,8 +803,6 @@ export const createKeywordPlugin = (
             JSON.stringify(values.value(namespace, key)),
           );
         } catch (error) {
-          // unplugin discards esbuild's collected diagnostics when load returns null.
-          if (meta.framework === 'esbuild') throw error;
           this.error(String(error));
           return null;
         }
@@ -967,9 +814,7 @@ export const createKeywordPlugin = (
         const file = id.split('?')[0]!;
         try {
           verifyBunConfig?.();
-          // esbuild may mangle namespace property reads before it links its
-          // virtual exports. Use lexical bindings under property mangling.
-          const development = (serve || isDev) && !esbuildManglesProperties;
+          const development = serve || isDev;
           const result = development
             ? transformDevelopmentCode(code, file)
             : transformWithBindings(
@@ -981,7 +826,7 @@ export const createKeywordPlugin = (
           let objectChecks = result?.objectChecks;
           if (
             objectChecks &&
-            meta.framework === 'vite' &&
+            framework === 'vite' &&
             /\.(?:[cm]?ts|[jt]sx)$/.test(file)
           )
             objectChecks = originalObjectChecks(objectChecks, this as Scope);
@@ -999,7 +844,7 @@ export const createKeywordPlugin = (
           let keys = result?.keywords;
           if (
             inventory &&
-            meta.framework === 'vite' &&
+            framework === 'vite' &&
             id === file &&
             typedId.test(file) &&
             isAbsolute(file)
@@ -1019,20 +864,10 @@ export const createKeywordPlugin = (
               keys = keys ? mergeKeywords([keys, original]) : original;
             }
           }
-          if (keys) esbuildSources?.add(id);
           inventory?.update(inventoryId(id), keys);
           if (serve) inventory?.schedule(onError);
           if (!result && !keys) return null;
           const native = this.getNativeBuildContext?.();
-          if (
-            native?.framework === 'esbuild' &&
-            !native.build.initialOptions.bundle
-          ) {
-            throw new KeywordError(
-              'INVALID_OPTIONS',
-              'Keyword imports require esbuild to use bundle: true.',
-            );
-          }
           if (
             native?.framework === 'webpack' ||
             native?.framework === 'rspack'
@@ -1073,27 +908,3 @@ export const createKeywordPlugin = (
 
 export const unpluginFactory: UnpluginFactory<Options, false> =
   createKeywordPlugin;
-
-export const setupKeywordPlugin =
-  <Context>(
-    adapter: (factory: UnpluginFactory<Options, false>) => (
-      options: Options,
-    ) => {
-      setup(context: Context): void | Promise<void>;
-    },
-  ): ((options: Options) => SetupPlugin) =>
-  (options) => {
-    const registration: SetupPlugin = {
-      name: PLUGIN_NAME,
-      setup(context) {
-        const create = adapter((selected, meta) =>
-          createKeywordPlugin(selected, meta, {
-            root: process.cwd(),
-            registration,
-          }),
-        );
-        return create(options).setup(context as Context);
-      },
-    };
-    return registration;
-  };

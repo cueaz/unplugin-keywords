@@ -60,9 +60,6 @@ export class LateKeywords {
     file: string,
     allocation: KeywordAllocation,
     sourcemap: boolean,
-    inputSourceMap?: NonNullable<
-      Parameters<typeof transformSync>[1]
-    >['inputSourceMap'],
     rollup?: {
       chunk: ChunkImports;
       chunks: Readonly<Record<string, unknown>>;
@@ -82,7 +79,6 @@ export class LateKeywords {
       parserOpts: bundleParserOptions,
       code: sourcemap,
       sourceMaps: sourcemap,
-      ...(inputSourceMap && { inputSourceMap }),
       generatorOpts: { retainLines: true },
       plugins: [
         () => ({

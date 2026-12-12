@@ -130,7 +130,9 @@ test('builds the released Bazel module and checks its application bundles', asyn
   const files = execFileSync('tar', ['-tzf', npmTarball], {
     encoding: 'utf8',
   });
-  expect(files).not.toMatch(/^package\/bazel\/|(?:^|\/)farm\.[^/]+$/m);
+  expect(files).not.toMatch(
+    /^package\/bazel\/|(?:^|\/)(?:esbuild|farm)\.[^/]+$/m,
+  );
   const npmManifest: unknown = JSON.parse(
     execFileSync('tar', ['-xOf', npmTarball, 'package/package.json'], {
       encoding: 'utf8',
@@ -138,6 +140,7 @@ test('builds the released Bazel module and checks its application bundles', asyn
   );
   expect(npmManifest).not.toHaveProperty('scripts');
   expect(npmManifest).not.toHaveProperty('devDependencies');
+  expect(npmManifest).not.toHaveProperty(['exports', './esbuild']);
 
   const consumer = join(root, 'npm-consumer');
   const installed = join(consumer, 'node_modules/unplugin-keywords');
@@ -160,6 +163,8 @@ test('builds the released Bazel module and checks its application bundles', asyn
         "const options: Options = { isDev: false, secret: 'fixture' };",
         'keywords.vite(options);',
         'keywords.rspack(options);',
+        '// @ts-expect-error The standalone esbuild adapter was removed.',
+        'keywords.esbuild(options);',
         'const { run } = createRunner();',
         'void run;',
       ].join('\n'),
@@ -372,7 +377,7 @@ use_repo(typescript, "npm_typescript")
 
   const runtime = join(root, 'bazel-bin/packages/runtime');
   const publicTokens = new Set<string>();
-  for (const backend of ['rollup', 'rolldown', 'esbuild']) {
+  for (const backend of ['rollup', 'rolldown']) {
     const file = join(runtime, `${backend}.bundle.mjs`);
     const code = await readFile(file, 'utf8');
     expect(code, backend).not.toMatch(

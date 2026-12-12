@@ -6,6 +6,21 @@
 
 import type { Options } from './options.js';
 
+const frameworks = [
+  'bun',
+  'rolldown',
+  'rollup',
+  'rspack',
+  'vite',
+  'webpack',
+] as const;
+
+type Framework = (typeof frameworks)[number];
+
+export function supportsFramework(framework: string): framework is Framework {
+  return frameworks.some((supported) => supported === framework);
+}
+
 export interface NamedPlugin {
   name: string;
 }
@@ -25,8 +40,7 @@ export interface KeywordPlugins {
   vite(options: Options): NamedPlugin;
   webpack(options: Options): ApplyPlugin;
   rspack(options: Options): ApplyPlugin;
-  esbuild(options: Options): SetupPlugin;
   bun(options: Options): SetupPlugin;
   rsbuild(options: Options): SetupPlugin;
-  raw(options: Options, context: { framework: string }): NamedPlugin;
+  raw(options: Options, context: { framework: Framework }): NamedPlugin;
 }

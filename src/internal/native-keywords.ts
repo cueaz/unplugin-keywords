@@ -16,10 +16,7 @@ import {
   parseKeywordBinding,
   renderBinding,
 } from './modules.js';
-import {
-  opaqueKeywordRequest,
-  type VirtualKeywords,
-} from './virtual-keywords.js';
+import { keywordVirtualId, type VirtualKeywords } from './virtual-keywords.js';
 
 const unresolvedKeyword = () =>
   new KeywordError(
@@ -158,7 +155,7 @@ const guardNativeOutputs = (
           module instanceof ExternalModule &&
           typeof module.userRequest === 'string' &&
           (isKeywordModule(module.userRequest) ||
-            opaqueKeywordRequest.test(module.userRequest))
+            keywordVirtualId.test(module.userRequest))
         ) {
           compilation.errors.push(unresolvedKeyword());
           return;
@@ -228,7 +225,7 @@ export class NativeKeywordBuild {
           const modules = reachableModules(compilation, (target, request) => {
             // Graph dependencies retain the original specifier after resolution.
             let id = request;
-            if (!opaqueKeywordRequest.test(request)) {
+            if (!keywordVirtualId.test(request)) {
               if (!isKeywordModule(request)) return;
               const route = parseKeywordBinding(request, this.isDev);
               if (!route) throw unresolvedKeyword();

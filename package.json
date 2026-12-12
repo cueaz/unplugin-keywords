@@ -35,10 +35,6 @@
       "types": "./dist/bun.d.ts",
       "default": "./dist/bun.js"
     },
-    "./esbuild": {
-      "types": "./dist/esbuild.d.ts",
-      "default": "./dist/esbuild.js"
-    },
     "./rolldown": {
       "types": "./dist/rolldown.d.ts",
       "default": "./dist/rolldown.js"

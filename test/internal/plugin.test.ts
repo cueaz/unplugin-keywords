@@ -17,13 +17,11 @@ import {
 import { SourceMap } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { type Plugin as EsbuildPlugin, build as esbuildBuild } from 'esbuild';
 import { rolldown } from 'rolldown';
 import { type RollupBuild, rollup } from 'rollup';
 import { createBuilder, createServer, build as viteBuild } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createRunner } from '../../src/api.js';
-import esbuildKeywords from '../../src/esbuild.js';
 import adapters from '../../src/index.js';
 import { DeclarationInventory } from '../../src/internal/declaration-inventory.js';
 import { createCounter, createHasher } from '../../src/internal/hash.js';
@@ -53,7 +51,6 @@ describe('plugin API', () => {
   it('exports only the supported host adapters and the raw factory', () => {
     expect(Object.keys(adapters).sort()).toEqual([
       'bun',
-      'esbuild',
       'raw',
       'rolldown',
       'rollup',
@@ -81,46 +78,21 @@ describe('plugin API', () => {
       ),
     ).toThrow('[INVALID_OPTIONS]');
   });
+
+  it.each(['esbuild', 'farm', 'unloader'])(
+    'rejects %s through the raw factory before registering hooks',
+    (framework) => {
+      expect(() =>
+        Reflect.apply(adapters.raw, undefined, [
+          { isDev: false, secret: 'fixture' },
+          { framework },
+        ]),
+      ).toThrow(`[INVALID_OPTIONS] The ${framework} bundler is not supported.`);
+    },
+  );
 });
 
-describe('esbuild artifact boundaries', () => {
-  it('does not send original keyword names to another production resolver', async () => {
-    const root = await project();
-    await writeFile(
-      join(root, 'entry.js'),
-      "export { privateArchitectureField as token } from '~keywords/public';",
-    );
-    const matchingRequests: string[] = [];
-    const result = await esbuildBuild({
-      absWorkingDir: root,
-      entryPoints: ['entry.js'],
-      bundle: true,
-      format: 'esm',
-      write: false,
-      metafile: true,
-      plugins: [
-        {
-          name: 'workspace-resolver',
-          setup(build) {
-            build.onResolve({ filter: /^~keywords-internal\// }, ({ path }) => {
-              matchingRequests.push(path);
-              return { path, external: true };
-            });
-          },
-        } satisfies EsbuildPlugin,
-        esbuildKeywords({ isDev: false, secret: 'fixture' }),
-      ],
-    });
-    expect(matchingRequests).toEqual([]);
-    expect(result.outputFiles[0]!.text).toMatch(/export \{/);
-    expect(result.outputFiles[0]!.text).not.toMatch(
-      /privateArchitectureField|~keywords|from /,
-    );
-    expect(JSON.stringify(result.metafile)).not.toMatch(
-      /privateArchitectureField|~keywords/,
-    );
-  });
-
+describe('Rolldown keyword integration', () => {
   it.each(['entry.js', 'package.json', 'linked.json'])(
     'preserves existing files when the map path is %s',
     async (exportMap) => {
@@ -129,32 +101,35 @@ describe('esbuild artifact boundaries', () => {
       const manifest = '{"type":"module"}\n';
       const entry = join(root, 'entry.js');
       const packageFile = join(root, 'package.json');
-      const outfile = join(root, 'dist', 'app.js');
+      const output = join(root, 'dist', 'app.js');
       await writeFile(entry, source);
       await writeFile(packageFile, manifest);
       await symlink(packageFile, join(root, 'linked.json'));
-      await expect(
-        esbuildBuild({
-          absWorkingDir: root,
-          entryPoints: ['entry.js'],
-          bundle: true,
-          logLevel: 'silent',
-          outfile,
-          plugins: [
-            esbuildKeywords({ isDev: false, secret: 'fixture', exportMap }),
-          ],
-        }),
-      ).rejects.toThrow(
-        'The keyword map path already contains a different file.',
-      );
-      expect(await readFile(entry, 'utf8')).toBe(source);
-      expect(await readFile(packageFile, 'utf8')).toBe(manifest);
-      await expect(readFile(outfile)).rejects.toMatchObject({ code: 'ENOENT' });
+      const bundle = await rolldown({
+        input: entry,
+        plugins: [
+          rolldownKeywords({
+            isDev: false,
+            secret: 'fixture',
+            exportMap: join(root, exportMap),
+          }),
+        ],
+      });
+      try {
+        await expect(bundle.write({ file: output })).rejects.toThrow(
+          'The keyword map path already contains a different file.',
+        );
+        expect(await readFile(entry, 'utf8')).toBe(source);
+        expect(await readFile(packageFile, 'utf8')).toBe(manifest);
+        await expect(readFile(output)).rejects.toMatchObject({
+          code: 'ENOENT',
+        });
+      } finally {
+        await bundle.close();
+      }
     },
   );
-});
 
-describe('Rolldown keyword integration', () => {
   it('rejects a private map inside the configured output directory', async () => {
     const root = await project();
     const input = join(root, 'entry.js');
@@ -591,25 +566,24 @@ describe('fixed keys in keyword objects', () => {
     }
   });
 
-  it('rejects a stable public token colliding with a fixed key in esbuild', async () => {
+  it('reports a public collision through a static spread before writing a Rolldown bundle', async () => {
     const root = await project();
     const entry = join(root, 'index.js');
+    const output = join(root, 'bundle.js');
     await writeFile(
       entry,
       `import * as PK from '~keywords/public';\nexport default { ...{ ${JSON.stringify(publicToken)}: 1 }, [PK.field]: 2 };`,
     );
-    const output = join(root, 'bundle.js');
-    await expect(
-      esbuildBuild({
-        absWorkingDir: root,
-        entryPoints: [entry],
-        bundle: true,
-        outfile: output,
-        logLevel: 'silent',
-        plugins: [esbuildKeywords({ isDev: false, secret })],
-      }),
-    ).rejects.toThrow(collision);
-    await expect(stat(output)).rejects.toMatchObject({ code: 'ENOENT' });
+    const bundle = await rolldown({
+      input: entry,
+      plugins: [rolldownKeywords({ isDev: false, secret })],
+    });
+    try {
+      await expect(bundle.write({ file: output })).rejects.toThrow(collision);
+      await expect(stat(output)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      await bundle.close();
+    }
   });
 
   it('avoids fixed keys in static spreads in Rolldown', async () => {
@@ -845,7 +819,7 @@ it('allocates large imports and re-exports through one virtual module per group'
   }
 });
 
-it('preserves computed keys and getter effects across real Rollup and esbuild builds', async () => {
+it('preserves computed keys and getter effects across Rollup and Rolldown builds', async () => {
   const root = await project();
   const entry = join(root, 'entry.js');
   const options = { isDev: false, secret: 'differential-fixture' };
@@ -893,18 +867,16 @@ it('preserves computed keys and getter effects across real Rollup and esbuild bu
     plugins: [rollupKeywords(root, options)],
   });
   const rollupOutput = await execute(bundle).finally(() => bundle.close());
-  const native = await esbuildBuild({
-    absWorkingDir: root,
-    entryPoints: [entry],
-    bundle: true,
-    format: 'cjs',
-    write: false,
-    logLevel: 'silent',
-    plugins: [esbuildKeywords(options)],
+  const native = await rolldown({
+    input: entry,
+    plugins: [rolldownKeywords(options)],
   });
-  const code = native.outputFiles[0]!.text;
-  const module: { exports: Record<string, unknown> } = { exports: {} };
-  new Function('module', 'exports', code)(module, module.exports);
+  const {
+    output: [chunk],
+  } = await native.generate({ format: 'cjs' }).finally(() => native.close());
+  expect.assert(chunk?.type === 'chunk');
+  const rolldownExports: Record<string, unknown> = {};
+  new Function('exports', chunk.code)(rolldownExports);
   expect(rollupOutput.exports.result).toEqual([
     5,
     1,
@@ -916,9 +888,9 @@ it('preserves computed keys and getter effects across real Rollup and esbuild bu
     false,
     'unchanged',
   ]);
-  expect(module.exports.result).toEqual(rollupOutput.exports.result);
-  expect(module.exports.wire).toBe(rollupOutput.exports.wire);
-  for (const artifact of [rollupOutput.code, code]) {
+  expect(rolldownExports.result).toEqual(rollupOutput.exports.result);
+  expect(rolldownExports.wire).toBe(rollupOutput.exports.wire);
+  for (const artifact of [rollupOutput.code, chunk.code]) {
     expect(artifact).not.toMatch(
       /private:\/|shared wire|~keywords|differential-fixture/,
     );
