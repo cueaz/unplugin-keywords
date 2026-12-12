@@ -625,14 +625,16 @@ test.for<{
   format: 'es' | 'iife';
   shared?: boolean;
   inline?: boolean;
+  opaque?: boolean;
 }>([
   { format: 'es' },
   { format: 'es', shared: true },
   { format: 'es', inline: true },
+  { format: 'es', opaque: true },
   { format: 'iife' },
 ])(
-  'Vite keeps worker artifacts only when a live consumer uses them ($format, $shared, $inline)',
-  async ({ format, shared, inline }, test) => {
+  'Vite preserves reachable worker artifacts ($format, $shared, $inline, $opaque)',
+  async ({ format, shared, inline, opaque }, test) => {
     const root = await realpath(
       await mkdtemp(join(tmpdir(), 'keyword-worker-assets-')),
     );
@@ -645,13 +647,19 @@ test.for<{
         'index.html': '<script type="module" src="/entry.js"></script>',
         'entry.js':
           "import * as K from '~keywords'; globalThis.route = (K.route !== '!never-a-key' ? import('./live.js') : import('./dead.js')).then(({boot})=>boot());",
-        'live.js': shared ? worker : "export const boot = () => 'live';",
+        'live.js': opaque
+          ? "export const boot = () => new Worker(new URL('./loader.js', import.meta.url), { type: 'module' });"
+          : shared
+            ? worker
+            : "export const boot = () => 'live';",
         'dead.js': `${worker}\nconsole.log('unselected branch');`,
         'background.js':
           format === 'es'
             ? "self.onmessage = async () => postMessage((await import('./remote.js')).data);"
             : "self.onmessage = () => postMessage('UNSELECTED_WORKER_PAYLOAD');",
         'remote.js': "export const data = 'UNSELECTED_WORKER_PAYLOAD';",
+        'loader.js':
+          'self.onmessage = async ({ data }) => postMessage((await import(/* @vite-ignore */ data)).data);',
       }).map(([file, source]) => writeFile(join(root, file), source)),
     );
     let userWorkerBuilds = 0;
@@ -682,12 +690,14 @@ test.for<{
     expect.assert('output' in built);
     expect(userWorkerBuilds).toBeGreaterThan(0);
     const visible = built.output.map((file) => file.fileName);
-    expect(visible).not.toContainEqual(expect.stringMatching(/^assets\/dead-/));
+    expect(visible.some((file) => /^assets\/dead-/.test(file))).toBe(
+      Boolean(opaque),
+    );
     for (const name of ['background', 'remote']) {
       const files = visible.filter((file) =>
         file.startsWith(`assets/${name}-`),
       );
-      if (shared)
+      if (shared || opaque)
         expect(files.sort()).toEqual([
           expect.stringMatching(/\.js$/),
           expect.stringMatching(/\.js\.map$/),
@@ -699,7 +709,7 @@ test.for<{
         'UNSELECTED_WORKER_PAYLOAD',
       ),
     );
-    expect(payload).toBe(Boolean(shared));
+    expect(payload).toBe(Boolean(shared || opaque));
   },
 );
 
