@@ -14,7 +14,7 @@ import { createKeywordPlugin, unpluginFactory } from './internal/plugin.js';
 import { keywordCandidate } from './internal/transform.js';
 import { keywordVirtualId } from './internal/virtual-keywords.js';
 import { DevKeywordSession } from './internal/vite-keywords.js';
-import { viteManifestPruner } from './internal/vite-manifest.js';
+import { viteOutputPruner } from './internal/vite-output.js';
 
 const adapter = createUnplugin<Options, false>(unpluginFactory).vite;
 const keywords = (options: Options): Plugin => {
@@ -73,15 +73,8 @@ const keywords = (options: Options): Plugin => {
       const stem = file.slice(0, file.length - extension.length);
       exportMap = `${stem}.${environment.name}${extension}`;
     }
-    const { build, experimental } = environment.config;
-    const preload = build.modulePreload;
-    const pruneBeforeManifest =
-      config.command === 'build' &&
-      !config.isWorker &&
-      (build.manifest || build.ssrManifest) &&
-      !experimental.renderBuiltUrl &&
-      (preload === false || !preload.resolveDependencies);
-    let finalizeImports: Plugin | undefined;
+    const { build } = environment.config;
+    let outputPlugin: Plugin | undefined;
     const create = createUnplugin<Options, false>((selected, meta) =>
       createKeywordPlugin(selected, meta, {
         root: config.root,
@@ -93,38 +86,40 @@ const keywords = (options: Options): Plugin => {
         inventory,
         inventoryScope: environment.name,
         onError: (error) => config.logger.error(String(error)),
-        ...(pruneBeforeManifest && {
-          beforeManifest(prune) {
-            const ssrManifest =
-              build.ssrManifest === true
-                ? '.vite/ssr-manifest.json'
-                : build.ssrManifest;
-            const watchedManifest =
-              build.watch &&
-              ssrManifest &&
-              !Array.isArray(build.rolldownOptions.output)
-                ? {
-                    file: ssrManifest,
-                    base: environment.config.base,
-                    root: config.root,
-                  }
-                : undefined;
-            const { plugin, finalize } = viteManifestPruner(
-              `${registration.name}:finalize-imports`,
-              prune,
-              watchedManifest,
-            );
-            finalizeImports = plugin;
-            return watchedManifest ? finalize : undefined;
-          },
-        }),
+        ...(config.command === 'build' &&
+          !config.isWorker && {
+            configureOutput(prune) {
+              const { plugin, finalize } = viteOutputPruner(
+                `${registration.name}:finalize-imports`,
+                prune,
+                {
+                  root: config.root,
+                  base: environment.config.base,
+                  ...(build.manifest && {
+                    manifest:
+                      build.manifest === true
+                        ? '.vite/manifest.json'
+                        : build.manifest,
+                  }),
+                  ...(build.ssrManifest && {
+                    ssrManifest:
+                      build.ssrManifest === true
+                        ? '.vite/ssr-manifest.json'
+                        : build.ssrManifest,
+                  }),
+                },
+              );
+              outputPlugin = plugin;
+              return finalize;
+            },
+          }),
       }),
     ).vite;
     const plugin = create({
       ...options,
       ...(exportMap !== undefined && { exportMap }),
     });
-    return finalizeImports ? [plugin, finalizeImports] : plugin;
+    return outputPlugin ? [plugin, outputPlugin] : plugin;
   };
   return registration;
 };

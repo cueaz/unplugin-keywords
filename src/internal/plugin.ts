@@ -23,6 +23,7 @@ import {
   type ChunkImports,
   type GeneratedBundle,
   type OutputPruner,
+  projectKeywordImports,
   reconcileKeywordImports,
 } from './chunk-pruning.js';
 import { PLUGIN_NAME, VIRTUAL_MODULE_ID } from './constants.js';
@@ -211,9 +212,9 @@ interface KeywordProject {
   onError?: (error: unknown) => void;
   registration?: SetupPlugin;
   live?: ViteKeywords | undefined;
-  beforeManifest?: (
+  configureOutput?: (
     prune: OutputPruner,
-  ) => ((output: object, bundle: GeneratedBundle) => void) | undefined;
+  ) => (output: object, bundle: GeneratedBundle, isWrite: boolean) => void;
 }
 
 interface BunBuildOutput {
@@ -435,13 +436,35 @@ export const createKeywordPlugin = (
     const file = mapPath();
     if (file) await writeText(file, allocation(context).mapText(), mapHeader);
   };
-  const pruneOutput: OutputPruner = (output, bundle) => {
-    const discarded = discardedImports.get(output);
-    if (!discarded?.size) return;
-    discardedImports.delete(output);
-    reconcileKeywordImports(bundle, discarded);
+  const projectedImports = new WeakMap<
+    object,
+    ReturnType<typeof projectKeywordImports>
+  >();
+  const outputPruner: OutputPruner = {
+    project(output, bundle) {
+      const discarded = discardedImports.get(output);
+      if (!discarded?.size) return false;
+      const projected = projectKeywordImports(bundle, discarded);
+      if (!projected.size) return false;
+      projectedImports.set(output, projected);
+      return true;
+    },
+    prune(output, bundle, resources, inventories) {
+      const discarded = discardedImports.get(output);
+      if (!discarded?.size) return;
+      const projected = projectedImports.get(output);
+      discardedImports.delete(output);
+      projectedImports.delete(output);
+      return reconcileKeywordImports(
+        bundle,
+        discarded,
+        projected,
+        resources,
+        inventories,
+      );
+    },
   };
-  const finalizeManifest = project?.beforeManifest?.(pruneOutput);
+  const finalizeOutput = project?.configureOutput?.(outputPruner);
   let treeShaking = project?.treeshake !== false;
   const outputHooks = {
     options(input: { treeshake?: unknown }) {
@@ -452,6 +475,7 @@ export const createKeywordPlugin = (
       input: { treeshake?: unknown; plugins: readonly unknown[] },
     ) {
       discardedImports.delete(output);
+      projectedImports.delete(output);
       const plugins = [...input.plugins, ...output.plugins];
       const isKeywordPlugin = (plugin: unknown): boolean =>
         typeof plugin === 'object' &&
@@ -512,8 +536,8 @@ export const createKeywordPlugin = (
         isWrite: boolean,
       ) {
         const generated = bundle as GeneratedBundle;
-        pruneOutput(options, generated);
-        finalizeManifest?.(options, generated);
+        if (finalizeOutput) finalizeOutput(options, generated, isWrite);
+        else outputPruner.prune(options, generated);
         verifyOutput(bundle);
         verifyMap(mapPath(), options, bundle);
         if (!isWrite) await writeMap(this);

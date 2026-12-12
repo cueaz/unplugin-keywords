@@ -14,7 +14,22 @@ import type { OutputBundle, OutputChunk } from 'rollup';
 import { bundleParserOptions } from './transform.js';
 
 export type GeneratedBundle = OutputBundle | RolldownBundle;
-export type OutputPruner = (output: object, bundle: GeneratedBundle) => void;
+type FileDependencies = ReadonlyMap<string, ReadonlySet<string>>;
+
+export interface OutputResources {
+  links: FileDependencies;
+  entryAssets: ReadonlySet<string>;
+}
+
+export interface OutputPruner {
+  project(output: object, bundle: GeneratedBundle): boolean;
+  prune(
+    output: object,
+    bundle: GeneratedBundle,
+    resources?: OutputResources,
+    inventories?: ReadonlySet<string>,
+  ): ReadonlySet<string> | undefined;
+}
 type GeneratedChunk = OutputChunk | RolldownChunk;
 
 const chunksOf = (bundle: GeneratedBundle): GeneratedChunk[] =>
@@ -339,22 +354,18 @@ const remainingImports = (chunk: GeneratedChunk): Set<string> | undefined => {
   }
 };
 
-export const reconcileKeywordImports = (
-  bundle: GeneratedBundle,
-  proven: ReadonlyMap<string, ReadonlySet<string>>,
-): void => {
-  const chunks = chunksOf(bundle);
+const identifyDiscardedImports = (
+  chunks: readonly GeneratedChunk[],
+  proven: FileDependencies,
+): Map<string, ReadonlySet<string>> => {
   const finalNames = new Map(
     chunks.map((chunk) => [chunk.preliminaryFileName, chunk.fileName]),
   );
   const droppedImports = new Map<string, ReadonlySet<string>>();
-  const parsedImports = new Map<string, Set<string> | undefined>();
-  const discarded = new Set<string>();
   for (const chunk of chunks) {
     const before = proven.get(chunk.preliminaryFileName);
     if (!before?.size) continue;
     const remaining = remainingImports(chunk);
-    parsedImports.set(chunk.fileName, remaining);
     if (!remaining) continue;
     const remove = new Set<string>();
     for (const beforeName of before) {
@@ -363,36 +374,91 @@ export const reconcileKeywordImports = (
         file &&
         chunk.dynamicImports.includes(file) &&
         !remaining.has(posix.basename(file))
-      ) {
+      )
         remove.add(file);
-        discarded.add(file);
-      }
     }
     if (remove.size) droppedImports.set(chunk.fileName, remove);
   }
-  if (!discarded.size) return;
-  const removed = removeDiscardedChunks(
-    bundle,
-    chunks,
-    discarded,
-    droppedImports,
-    parsedImports,
-  );
+  return droppedImports;
+};
+
+const applyDiscardedImports = (
+  chunks: readonly GeneratedChunk[],
+  droppedImports: FileDependencies,
+): void => {
   for (const chunk of chunks) {
     const dropped = droppedImports.get(chunk.fileName);
-    if (dropped && !removed.has(chunk.fileName))
+    if (dropped)
       chunk.dynamicImports = chunk.dynamicImports.filter(
         (file) => !dropped.has(file),
       );
   }
 };
 
-const dependencies = (
-  chunk: GeneratedChunk,
-  droppedImports?: ReadonlySet<string>,
-): string[] => [
+// Some hosts derive CSS and other outputs from dynamicImports before building
+// their manifests. Publish proven edge removals before those hooks consume it.
+export const projectKeywordImports = (
+  bundle: GeneratedBundle,
+  proven: FileDependencies,
+): FileDependencies => {
+  const chunks = chunksOf(bundle);
+  const dropped = identifyDiscardedImports(chunks, proven);
+  applyDiscardedImports(chunks, dropped);
+  return dropped;
+};
+
+export const reconcileKeywordImports = (
+  bundle: GeneratedBundle,
+  proven: FileDependencies,
+  projected?: FileDependencies,
+  resources?: OutputResources,
+  inventories?: ReadonlySet<string>,
+): ReadonlySet<string> | undefined => {
+  const chunks = chunksOf(bundle);
+  const dropped = identifyDiscardedImports(chunks, proven);
+  const parsedImports = new Map<string, Set<string> | undefined>();
+  if (projected) {
+    for (const [file, targets] of projected) {
+      const chunk = bundle[file];
+      if (chunk?.type !== 'chunk') {
+        dropped.set(file, targets);
+        continue;
+      }
+      const remaining = remainingImports(chunk);
+      parsedImports.set(file, remaining);
+      const discarded = new Set(dropped.get(file));
+      const restored = new Set(chunk.dynamicImports);
+      for (const target of targets) {
+        if (
+          bundle[target] &&
+          (!remaining || remaining.has(posix.basename(target)))
+        )
+          restored.add(target);
+        else discarded.add(target);
+      }
+      if (restored.size !== chunk.dynamicImports.length)
+        chunk.dynamicImports = [...restored];
+      if (discarded.size) dropped.set(file, discarded);
+    }
+  }
+  if (!dropped.size) return;
+  const discarded = new Set<string>();
+  for (const targets of dropped.values())
+    for (const file of targets) discarded.add(file);
+  applyDiscardedImports(chunks, dropped);
+  return removeDiscardedChunks(
+    bundle,
+    chunks,
+    discarded,
+    parsedImports,
+    resources,
+    inventories,
+  );
+};
+
+const dependencies = (chunk: GeneratedChunk): string[] => [
   ...chunk.imports,
-  ...chunk.dynamicImports.filter((file) => !droppedImports?.has(file)),
+  ...chunk.dynamicImports,
   ...('implicitlyLoadedBefore' in chunk ? chunk.implicitlyLoadedBefore : []),
   ...('referencedFiles' in chunk ? chunk.referencedFiles : []),
 ];
@@ -445,18 +511,21 @@ const removeDiscardedChunks = (
   bundle: GeneratedBundle,
   chunks: readonly GeneratedChunk[],
   discarded: ReadonlySet<string>,
-  droppedImports: ReadonlyMap<string, ReadonlySet<string>>,
   parsedImports: ReadonlyMap<string, Set<string> | undefined>,
+  resources?: OutputResources,
+  inventories?: ReadonlySet<string>,
 ): Set<string> => {
   const removed = new Set<string>();
-  const byName = new Map(chunks.map((chunk) => [chunk.fileName, chunk]));
   const links = (file: string): string[] => {
-    const chunk = byName.get(file);
-    return chunk ? dependencies(chunk, droppedImports.get(file)) : [];
+    const item = bundle[file];
+    return [
+      ...(item?.type === 'chunk' ? dependencies(item) : []),
+      ...(resources?.links.get(file) ?? []),
+    ];
   };
   const candidates = reachable(discarded, links);
   const prunable = new Set<string>();
-  const roots = new Set<string>();
+  const roots = new Set(resources?.entryAssets);
   const allMaps = new Set<string>();
   for (const chunk of chunks) {
     if (chunk.sourcemapFileName) allMaps.add(chunk.sourcemapFileName);
@@ -471,19 +540,36 @@ const removeDiscardedChunks = (
       prunable.add(chunk.fileName);
     else roots.add(chunk.fileName);
   }
+  for (const item of Object.values(bundle)) {
+    if (
+      item.type !== 'asset' ||
+      allMaps.has(item.fileName) ||
+      inventories?.has(item.fileName)
+    )
+      continue;
+    if (
+      candidates.has(item.fileName) &&
+      item.names.length === 1 &&
+      item.originalFileNames.length === 1 &&
+      /^[\w.~-]+$/.test(posix.basename(item.fileName))
+    )
+      prunable.add(item.fileName);
+    else roots.add(item.fileName);
+  }
   if (!prunable.size) return removed;
   const references = fileReferences(prunable);
-  for (const item of Object.values(bundle)) {
-    if (item.type !== 'asset' || allMaps.has(item.fileName)) continue;
-    const text =
-      typeof item.source === 'string'
-        ? item.source
-        : Buffer.from(item.source).toString();
-    for (const file of references(text)) roots.add(file);
-  }
   const live = reachable(roots, (file) => {
-    const chunk = byName.get(file);
-    if (!chunk) return [];
+    const chunk = bundle[file];
+    if (!chunk) return links(file);
+    if (chunk.type === 'asset')
+      return [
+        ...links(file),
+        ...references(
+          typeof chunk.source === 'string'
+            ? chunk.source
+            : Buffer.from(chunk.source).toString(),
+        ),
+      ];
     if (
       /\bimport\s*(?:\(|\/)/.test(chunk.code) &&
       !(parsedImports.has(file)
@@ -500,14 +586,20 @@ const removeDiscardedChunks = (
   );
   for (const file of prunable) {
     if (live.has(file)) continue;
-    const chunk = byName.get(file)!;
+    const chunk = bundle[file];
     delete bundle[file];
     removed.add(file);
-    const map = chunk.sourcemapFileName;
+    const map = chunk?.type === 'chunk' ? chunk.sourcemapFileName : undefined;
     if (!map || liveMaps.has(map) || live.has(map)) continue;
     const asset = bundle[map];
-    if (asset?.type === 'asset' && asset.source === chunk.map?.toString())
+    if (
+      asset?.type === 'asset' &&
+      chunk?.type === 'chunk' &&
+      asset.source === chunk.map?.toString()
+    ) {
       delete bundle[map];
+      removed.add(map);
+    }
   }
   return removed;
 };
