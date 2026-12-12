@@ -4,14 +4,78 @@
  * SPDX-License-Identifier: MIT
  */
 
-import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium } from 'playwright-core';
-import { createServer } from 'vite';
+import { build, createServer, preview } from 'vite';
 import { expect, test } from 'vitest';
-import { createHasher } from '../../dist/api.js';
+import { createCounter, createHasher } from '../../dist/api.js';
 import keywords from '../../dist/vite.js';
+
+test('Vite production applies only the selected route stylesheet', async ({
+  onTestFinished,
+}) => {
+  const root = await realpath(
+    await mkdtemp(join(tmpdir(), 'keyword-browser-css-')),
+  );
+  onTestFinished(() => rm(root, { force: true, recursive: true }));
+  const secret = 'browser-css';
+  const value = JSON.stringify(createCounter(secret)('screen'));
+  await Promise.all(
+    Object.entries({
+      'index.html':
+        '<body><script type="module" src="/entry.js"></script></body>',
+      'entry.js': `import * as K from '~keywords'; const route = K.screen === ${value} ? import('./live.js') : import('./dead.js'); route.then(({ selected }) => document.body.dataset.route = selected);`,
+      'live.js': "import './live.css'; export const selected = 'live';",
+      'dead.js':
+        "import './dead.css'; import payload from './dead.txt?url'; export const selected = payload;",
+      'live.css': 'body { color: green; }',
+      'dead.css': 'body { color: red; }',
+      'dead.txt': 'unused runtime asset',
+    }).map(([file, source]) => writeFile(join(root, file), source)),
+  );
+  const browser = await chromium.launch();
+  onTestFinished(() => browser.close());
+  for (const cssCodeSplit of [true, false]) {
+    const outDir = `dist-${cssCodeSplit}`;
+    await build({
+      root,
+      logLevel: 'silent',
+      configFile: false,
+      plugins: [keywords({ secret, isDev: false })],
+      build: {
+        outDir,
+        cssCodeSplit,
+        manifest: true,
+        ssrManifest: true,
+        assetsInlineLimit: 0,
+      },
+    });
+    expect(await readdir(join(root, outDir, 'assets'))).not.toContainEqual(
+      expect.stringMatching(/^dead-/),
+    );
+    const server = await preview({
+      root,
+      logLevel: 'silent',
+      configFile: false,
+      build: { outDir },
+      preview: { host: '127.0.0.1', port: 0 },
+    });
+    const page = await browser.newPage();
+    try {
+      await page.goto(server.resolvedUrls!.local[0]!);
+      const body = page.locator('body');
+      await expect.poll(() => body.getAttribute('data-route')).toBe('live');
+      expect(
+        await body.evaluate((element) => getComputedStyle(element).color),
+      ).toBe('rgb(0, 128, 0)');
+    } finally {
+      await page.close();
+      await server.close();
+    }
+  }
+});
 
 test('Vite keeps browser state through HMR and reconnects after a late keyword remap', async ({
   onTestFinished,

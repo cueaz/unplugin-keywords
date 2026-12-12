@@ -305,8 +305,12 @@ for (const { name, createCompiler } of [
         warm = await snapshot();
         await delay(120);
         await replaceEntry(root, invalid);
-        warmError = message(await next((stats) => stats.hasErrors()));
-        expect(warmError).toBeDefined();
+        const invalidReport = await next((stats) => stats.hasErrors());
+        warmError = message(invalidReport);
+        expect(
+          warmError,
+          invalidReport.toString({ all: false, errors: true }),
+        ).toBeDefined();
         expect(await snapshot()).toEqual(warm);
         await delay(120);
         await replaceEntry(root, changed);
