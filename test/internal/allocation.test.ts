@@ -61,7 +61,9 @@ describe('allocation and semantic boundaries', () => {
 
   it('rejects fixed property collisions on either side of allocation', () => {
     const secret = 'object-property-order';
-    const fixed = createCounter(secret)('field');
+    const counter = createCounter(secret);
+    const fixed = counter('field');
+    const next = counter('next');
     const checks = {
       file: '/project/entry.js',
       objects: [
@@ -84,7 +86,7 @@ describe('allocation and semantic boundaries', () => {
       /\[COLLISION\].*entry\.js:7:4/,
     );
     before.removeObjectChecks('/project/entry.js');
-    expect(before.value('local', 'field')).toBe(fixed);
+    expect(before.value('local', 'field')).toBe(next);
 
     const after = new KeywordAllocation(secret, false);
     expect(after.value('local', 'field')).toBe(fixed);
@@ -152,6 +154,25 @@ describe('allocation and semantic boundaries', () => {
     expect(() => build.value('raw', token)).toThrow('[COLLISION]');
     expect(() => build.value('raw', base)).toThrow('[COLLISION]');
   });
+
+  it.each(['counter', 'prefix'] as const)(
+    'rejects either spelling of a public key against an active raw key in %s builds',
+    (strategy) => {
+      const secret = 'wire-contract';
+      const token = createHasher(secret)('field');
+      for (const raw of [token, `${token}.field`]) {
+        const keys = emptyKeywords();
+        keys.raw.add(raw);
+        keys.public.add('field');
+        for (const isDev of [false, true])
+          expect(() =>
+            new KeywordAllocation(secret, isDev).complete(keys, strategy),
+          ).toThrow(
+            '[COLLISION] Two keyword bindings produce the same property.',
+          );
+      }
+    },
+  );
 
   it('ignores prototype setters when publishing maps and preserves exact raw spellings', () => {
     const build = new KeywordAllocation('test-only', false);

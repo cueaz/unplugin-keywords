@@ -58,6 +58,12 @@ const project = async (context: TestContext) => {
   return linked;
 };
 
+const replaceEntry = async (root: string, source: string) => {
+  const staged = join(root, 'entry.next');
+  await writeFile(staged, source);
+  await rename(staged, join(root, 'entry.mjs'));
+};
+
 const bundlerOptions = (root: string) => ({
   context: root,
   mode: 'production' as const,
@@ -77,12 +83,22 @@ const bundlerOptions = (root: string) => ({
 
 const pluginOptions = (
   root: string,
-  exportMap = join(root, 'private', 'keywords.json'),
+  {
+    exportMap = join(root, 'private', 'keywords.json'),
+    isDev = false,
+  }: FixtureOptions = {},
 ) => ({
-  isDev: false,
+  isDev,
   secret,
   exportMap,
 });
+
+interface FixtureOptions {
+  external?: boolean;
+  exportMap?: string;
+  cacheDirectory?: string;
+  isDev?: boolean;
+}
 
 const verifyBundle = async (root: string) => {
   const bundle = join(root, 'dist', 'bundle.cjs');
@@ -148,57 +164,52 @@ const compile = async (
 for (const { name, createCompiler } of [
   {
     name: 'webpack',
-    createCompiler: (
-      root: string,
-      external: boolean,
-      exportMap?: string,
-      cacheDirectory?: string,
-    ) =>
+    createCompiler: (root: string, options: FixtureOptions = {}) =>
       webpack({
         ...bundlerOptions(root),
-        cache: cacheDirectory ? { type: 'filesystem', cacheDirectory } : false,
-        ...(external && {
+        cache: options.cacheDirectory
+          ? { type: 'filesystem', cacheDirectory: options.cacheDirectory }
+          : false,
+        ...(options.external && {
           externalsType: 'commonjs',
           externals: externalKeywords,
         }),
         plugins: [
-          external
+          options.external
             ? keywords.webpack(pluginOptions(root))
-            : webpackKeywords(pluginOptions(root, exportMap)),
+            : webpackKeywords(pluginOptions(root, options)),
         ],
       }),
   },
   {
     name: 'Rspack',
-    createCompiler: (
-      root: string,
-      external: boolean,
-      exportMap?: string,
-      cacheDirectory?: string,
-    ) =>
+    createCompiler: (root: string, options: FixtureOptions = {}) =>
       rspack({
         ...bundlerOptions(root),
-        cache: cacheDirectory
+        cache: options.cacheDirectory
           ? {
               type: 'persistent',
-              storage: { type: 'filesystem', directory: cacheDirectory },
+              storage: {
+                type: 'filesystem',
+                directory: options.cacheDirectory,
+              },
             }
           : false,
-        ...(external && {
+        ...(options.external && {
           externalsType: 'commonjs',
           externals: externalKeywords,
         }),
         plugins: [
-          external
+          options.external
             ? keywords.rspack(pluginOptions(root))
-            : rspackKeywords(pluginOptions(root, exportMap)),
+            : rspackKeywords(pluginOptions(root, options)),
         ],
       }),
   },
 ]) {
   test(`${name} bundles through a linked root without emitting keyword names`, async (context) => {
     const root = await project(context);
-    const compiler = createCompiler(root, false);
+    const compiler = createCompiler(root);
     expect.assert(compiler);
     const stats = await compile(compiler);
     expect(
@@ -210,7 +221,7 @@ for (const { name, createCompiler } of [
 
   test(`${name} rejects external keyword bindings before publishing artifacts`, async (context) => {
     const root = await project(context);
-    const compiler = createCompiler(root, true);
+    const compiler = createCompiler(root, { external: true });
     expect.assert(compiler);
     const stats = await compile(compiler);
     expect(stats.hasErrors()).toBeTruthy();
@@ -226,7 +237,7 @@ for (const { name, createCompiler } of [
       join(root, 'entry.mjs'),
       `import * as PK from '~keywords/public';\nexport const table = { ...{ "${wireToken}": 1 }, [PK.publicWireField]: 2 };`,
     );
-    const compiler = createCompiler(root, false);
+    const compiler = createCompiler(root);
     expect.assert(compiler);
     const stats = await compile(compiler);
     expect(stats.hasErrors()).toBeTruthy();
@@ -236,85 +247,94 @@ for (const { name, createCompiler } of [
     await verifyNoOutput(root);
   });
 
-  test(`${name} publishes the same keywords and diagnostics in watch and cold builds`, async (context) => {
-    const root = await project(context);
-    const entry = join(root, 'entry.mjs');
-    const replaceEntry = async (source: string) => {
-      const staged = join(root, 'entry.next');
-      await writeFile(staged, source);
-      await rename(staged, entry);
-    };
-    const compiler = createCompiler(root, false);
-    const changed = [
-      "import * as K from '~keywords';",
-      "import { state } from './library.mjs';",
-      'export const result = [K.earlier, state[K.privateFieldA], K.privateFieldB];',
-    ].join('\n');
-    const invalid = [
-      "import * as PK from '~keywords/public';",
-      `export const result = { "${wireToken}": 1, [PK.publicWireField]: 2 };`,
-    ].join('\n');
-    const snapshot = async () => ({
-      code: await readFile(join(root, 'dist', 'bundle.cjs'), 'utf8'),
-      map: await readFile(pluginOptions(root).exportMap, 'utf8'),
-    });
-    const message = (stats: Stats) =>
-      stats
-        .toString({ all: false, errors: true })
-        .match(/\[COLLISION\].*fixed key.*one object[^\n]*/)?.[0];
-    const reports: Stats[] = [];
-    let buildError: Error | undefined;
-    const watcher = compiler.watch(
-      { poll: 25, aggregateTimeout: 10 },
-      (error, stats) => {
-        if (error) buildError = error;
-        if (stats) reports.push(stats);
-      },
-    );
-    expect.assert(watcher);
-    const next = async (
-      accept: (stats: Stats) => boolean | Promise<boolean>,
-    ) => {
-      for (let attempt = 0; attempt < 400; attempt++) {
-        if (buildError) throw buildError;
-        const report = reports.shift();
-        if (report && (await accept(report))) return report;
-        await delay(25);
-      }
-      throw new Error('Watch did not compile the edited keyword inputs.');
-    };
-    let warm: Awaited<ReturnType<typeof snapshot>>;
-    let warmError: string | undefined;
-    try {
-      await next((stats) => !stats.hasErrors());
-      await delay(120);
-      await replaceEntry(changed);
-      await next(
-        async (stats) =>
-          !stats.hasErrors() && (await snapshot()).map.includes('"earlier"'),
+  test.for([false, true])(
+    `${name} publishes the same keywords and diagnostics in watch and cold builds (isDev: %s)`,
+    async (isDev, context) => {
+      const root = await project(context);
+      const entry = join(root, 'entry.mjs');
+      const compiler = createCompiler(root, { isDev });
+      const fixed = wireToken + (isDev ? '' : '.publicWireField');
+      const changed = [
+        "import * as K from '~keywords';",
+        "import { state } from './library.mjs';",
+        'export const result = [K.earlier, state[K.privateFieldA], K.privateFieldB];',
+      ].join('\n');
+      const invalid = [
+        "import * as PK from '~keywords/public';",
+        `export const result = { "${fixed}": 1, [PK.publicWireField]: 2 };`,
+      ].join('\n');
+      const snapshot = async () => ({
+        code: await readFile(join(root, 'dist', 'bundle.cjs'), 'utf8'),
+        map: await readFile(pluginOptions(root).exportMap, 'utf8'),
+      });
+      const message = (stats: Stats) =>
+        stats
+          .toString({ all: false, errors: true })
+          .match(/\[COLLISION\].*fixed key.*one object[^\n]*/)?.[0];
+      const reports: Stats[] = [];
+      let buildError: Error | undefined;
+      const watcher = compiler.watch(
+        { poll: 25, aggregateTimeout: 10 },
+        (error, stats) => {
+          if (error) buildError = error;
+          if (stats) reports.push(stats);
+        },
       );
-      warm = await snapshot();
-      await delay(120);
-      await replaceEntry(invalid);
-      warmError = message(await next((stats) => stats.hasErrors()));
-      expect(warmError).toBeDefined();
+      expect.assert(watcher);
+      const next = async (
+        accept: (stats: Stats) => boolean | Promise<boolean>,
+      ) => {
+        for (let attempt = 0; attempt < 400; attempt++) {
+          if (buildError) throw buildError;
+          const report = reports.shift();
+          if (report && (await accept(report))) return report;
+          await delay(25);
+        }
+        throw new Error('Watch did not compile the edited keyword inputs.');
+      };
+      let warm: Awaited<ReturnType<typeof snapshot>>;
+      let warmError: string | undefined;
+      try {
+        await next((stats) => !stats.hasErrors());
+        await delay(120);
+        await replaceEntry(root, changed);
+        await next(
+          async (stats) =>
+            !stats.hasErrors() && (await snapshot()).map.includes('"earlier"'),
+        );
+        warm = await snapshot();
+        await delay(120);
+        await replaceEntry(root, invalid);
+        warmError = message(await next((stats) => stats.hasErrors()));
+        expect(warmError).toBeDefined();
+        expect(await snapshot()).toEqual(warm);
+        await delay(120);
+        await replaceEntry(root, changed);
+        await next((stats) => !stats.hasErrors());
+        expect(await snapshot()).toEqual(warm);
+      } finally {
+        await new Promise<void>((resolve) => watcher.close(() => resolve()));
+        await new Promise<void>((resolve) => compiler.close(() => resolve()));
+      }
+      await writeFile(entry, invalid);
+      expect(message(await compile(createCompiler(root, { isDev })))).toBe(
+        warmError,
+      );
+      expect(
+        message(await compile(createCompiler(root, { isDev: !isDev }))),
+      ).toBe(warmError);
+      await writeFile(entry, changed);
+      expect(
+        (await compile(createCompiler(root, { isDev }))).hasErrors(),
+      ).toBeFalsy();
       expect(await snapshot()).toEqual(warm);
-    } finally {
-      await new Promise<void>((resolve) => watcher.close(() => resolve()));
-      await new Promise<void>((resolve) => compiler.close(() => resolve()));
-    }
-    expect(message(await compile(createCompiler(root, false)))).toBe(warmError);
-    await writeFile(entry, changed);
-    expect(
-      (await compile(createCompiler(root, false))).hasErrors(),
-    ).toBeFalsy();
-    expect(await snapshot()).toEqual(warm);
-  });
+    },
+  );
 
   test(`${name} rejects a private map inside the configured output directory`, async (context) => {
     const root = await project(context);
     const map = join(root, 'dist', 'keywords.json');
-    const compiler = createCompiler(root, false, map);
+    const compiler = createCompiler(root, { exportMap: map });
     expect.assert(compiler);
     await expect(compile(compiler)).rejects.toThrow(
       'Place the private keyword map outside the bundle outputs.',
@@ -331,7 +351,10 @@ for (const { name, createCompiler } of [
     const snapshot = () => Promise.all([readFile(code), readFile(map)]);
     const bundle = async (cacheDirectory?: string) => {
       const stats = await compile(
-        createCompiler(root, false, map, cacheDirectory),
+        createCompiler(root, {
+          exportMap: map,
+          ...(cacheDirectory && { cacheDirectory }),
+        }),
       );
       expect(stats.toString({ all: false, errors: true })).toBe('');
       return snapshot();
@@ -352,13 +375,13 @@ for (const { name, createCompiler } of [
   });
 }
 
-const buildRsbuild = async (root: string, external = false) => {
+const rsbuildFixture = async (root: string, options: FixtureOptions = {}) => {
   const { entry, output, optimization } = bundlerOptions(root);
-  const rsbuild = await createRsbuild({
+  return createRsbuild({
     cwd: root,
     config: {
       logLevel: 'silent',
-      plugins: [keywords.rsbuild(pluginOptions(root))],
+      plugins: [keywords.rsbuild(pluginOptions(root, options))],
       source: { entry: { bundle: entry } },
       output: { target: 'node', distPath: { root: output.path } },
       tools: {
@@ -366,11 +389,16 @@ const buildRsbuild = async (root: string, external = false) => {
           Object.assign(config.output, output);
           config.optimization = { ...config.optimization, ...optimization };
           config.devtool = false;
-          if (external) config.externals = externalKeywords;
+          config.watchOptions = { poll: 25, aggregateTimeout: 10 };
+          if (options.external) config.externals = externalKeywords;
         },
       },
     },
   });
+};
+
+const buildRsbuild = async (root: string, external = false) => {
+  const rsbuild = await rsbuildFixture(root, { external });
   const failedBuild: { stats: Stats | undefined } = { stats: undefined };
   rsbuild.onAfterBuild((result) => {
     failedBuild.stats = result.stats;
@@ -404,3 +432,53 @@ test('Rsbuild rejects external keyword bindings without writing artifacts', asyn
   await buildRsbuild(root, true);
   await verifyNoOutput(root);
 });
+
+test.for([false, true])(
+  'Rsbuild watch and cold builds agree after a collision and recovery (isDev: %s)',
+  async (isDev, context) => {
+    const root = await project(context);
+    const entry = join(root, 'entry.mjs');
+    const source = await readFile(entry, 'utf8');
+    const fixed = wireToken + (isDev ? '' : '.publicWireField');
+    const invalid = `import * as PK from '~keywords/public';\nexport const result = { "${fixed}": 1, [PK.publicWireField]: 2 };`;
+    const diagnostic = (stats: Stats) =>
+      stats
+        .toString({ all: false, errors: true })
+        .match(/\[COLLISION\].*one object[^\n]*/)?.[0];
+    const bundle = join(root, 'dist', 'bundle.cjs');
+    const reports: Stats[] = [];
+    const watch = await rsbuildFixture(root, { isDev });
+    watch.onAfterBuild(({ stats }) => {
+      if (stats) reports.push(stats);
+    });
+    const watcher = await watch.build({ watch: true });
+    let warmError: string | undefined;
+    try {
+      await expect.poll(() => reports.at(-1)?.hasErrors()).toBe(false);
+      const first = await readFile(bundle);
+      await replaceEntry(root, invalid);
+      await expect
+        .poll(() => {
+          const latest = reports.at(-1);
+          return latest && diagnostic(latest);
+        })
+        .toBeDefined();
+      warmError = diagnostic(reports.at(-1)!);
+      expect(warmError).toBeDefined();
+      expect(await readFile(bundle)).toEqual(first);
+      await replaceEntry(root, source);
+      await expect.poll(() => reports.at(-1)?.hasErrors()).toBe(false);
+      expect(await readFile(bundle)).toEqual(first);
+    } finally {
+      await watcher.close();
+    }
+    await writeFile(entry, invalid);
+    const cold = await rsbuildFixture(root, { isDev });
+    let coldError: string | undefined;
+    cold.onAfterBuild(({ stats }) => {
+      if (stats) coldError = diagnostic(stats);
+    });
+    await expect(cold.build()).rejects.toThrow(/Rspack build failed/);
+    expect(coldError).toBe(warmError);
+  },
+);

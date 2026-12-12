@@ -50,10 +50,12 @@ export interface TransformResult {
 }
 interface BindingTransformResult extends TransformResult {
   readonly objectChecks: ObjectPropertyGraph | undefined;
+  readonly runtimeKeywords: KeywordSet;
 }
 type Binding = NonNullable<ReturnType<NodePath['scope']['getBinding']>>;
 interface Imported {
   readonly declaration: t.ImportDeclaration;
+  readonly local: t.Identifier;
   readonly namespace: Namespace;
   readonly keyword?: string;
   readonly typeOnly: boolean;
@@ -63,8 +65,11 @@ interface Occurrence {
   readonly path: NodePath;
   readonly imported: Imported;
   readonly key: string;
-  readonly kind: 'value' | 'query' | 'jsx' | 'export';
+  readonly kind: 'value' | 'query' | 'type-key' | 'jsx' | 'export';
 }
+
+const isRuntime = ({ kind }: Occurrence): boolean =>
+  kind !== 'query' && kind !== 'type-key';
 
 function fail(
   path: NodePath,
@@ -266,6 +271,7 @@ const analyze = (
           );
         bindings.set(binding, {
           declaration: statement.node,
+          local: specifier.node.local,
           namespace: route.namespace,
           ...(key !== undefined ? { keyword: key } : {}),
           typeOnly,
@@ -358,8 +364,14 @@ const analyze = (
         'A type-only keyword import cannot be used at runtime.',
       );
     assertRead(reference, file);
+    const typeKey = reference.findParent(
+      (path) =>
+        path.isTSPropertySignature() ||
+        path.isTSMethodSignature() ||
+        ('declare' in path.node && path.node.declare === true),
+    );
     if (imported.keyword !== undefined) {
-      let kind: Occurrence['kind'] = 'value';
+      let kind: Occurrence['kind'] = typeKey ? 'type-key' : 'value';
       if (parent.isExportSpecifier()) kind = 'export';
       else if (reference.isJSXIdentifier()) kind = 'jsx';
       occurrence(reference, imported, imported.keyword, kind);
@@ -381,7 +393,7 @@ const analyze = (
           'UNSUPPORTED_SYNTAX',
           'Use a literal key, static template, or literal-only concatenation.',
         );
-      occurrence(parent, imported, key, 'value');
+      occurrence(parent, imported, key, typeKey ? 'type-key' : 'value');
     } else if (
       parent.isJSXMemberExpression() &&
       parent.node.object === reference.node
@@ -570,6 +582,31 @@ const analyze = (
   };
 };
 
+const exportedKeyword = (
+  specifier: t.ExportSpecifier,
+  keyword?: string,
+): string => {
+  const local = specifier.local as t.Identifier | t.StringLiteral;
+  return keyword ?? (t.isIdentifier(local) ? local.name : local.value);
+};
+
+const runtimeKeywords = ({
+  occurrences,
+  exports,
+}: ReturnType<typeof analyze>): KeywordSet => {
+  const keys = emptyKeywords();
+  for (const occurrence of occurrences)
+    if (isRuntime(occurrence))
+      keys[occurrence.imported.namespace].add(occurrence.key);
+  for (const { path, namespace, keyword } of exports) {
+    if (path.node.exportKind === 'type') continue;
+    for (const specifier of path.node.specifiers)
+      if (t.isExportSpecifier(specifier) && specifier.exportKind !== 'type')
+        keys[namespace].add(exportedKeyword(specifier, keyword));
+  }
+  return keys;
+};
+
 const atSource = <T extends t.Node>(replacement: T, original: t.Node): T => {
   if (original.loc) replacement.loc = original.loc;
   return replacement;
@@ -579,28 +616,48 @@ const preserveDevelopmentBindings = ({
   imports,
   exports,
   occurrences,
+  retainedTypes,
 }: ReturnType<typeof analyze>): void => {
   const runtimeKeys = new Map<t.ImportDeclaration, Set<string>>();
-  for (const { node } of imports) {
-    if (node.importKind === 'type') continue;
-    const keys = new Set<string>();
-    let hasValue = false;
-    for (const specifier of node.specifiers) {
-      if (t.isImportSpecifier(specifier)) {
-        if (specifier.importKind === 'type') continue;
-        const name = specifier.imported;
-        keys.add(t.isIdentifier(name) ? name.name : name.value);
-      } else if (t.isImportDefaultSpecifier(specifier)) keys.add('default');
-      hasValue = true;
+  const runtimeBindings = new Set<t.Identifier>();
+  for (const occurrence of occurrences) {
+    const { imported, key } = occurrence;
+    if (!isRuntime(occurrence)) {
+      retainedTypes.add(imported.local);
+      continue;
     }
-    if (hasValue) runtimeKeys.set(node, keys);
+    runtimeBindings.add(imported.local);
+    let keys = runtimeKeys.get(imported.declaration);
+    if (!keys) {
+      keys = new Set();
+      runtimeKeys.set(imported.declaration, keys);
+    }
+    keys.add(key);
   }
-  for (const { imported, key, kind } of occurrences) {
-    if (kind !== 'query') runtimeKeys.get(imported.declaration)?.add(key);
-  }
-  for (const { node } of imports) {
+  for (const path of imports) {
+    const { node } = path;
+    if (node.importKind === 'type') continue;
     const keys = runtimeKeys.get(node);
-    if (!keys) continue;
+    const types = node.specifiers.filter(
+      (specifier) =>
+        !runtimeBindings.has(specifier.local) &&
+        (retainedTypes.has(specifier.local) ||
+          (t.isImportSpecifier(specifier) && specifier.importKind === 'type')),
+    );
+    if (types.length) {
+      const declaration = t.importDeclaration(types, t.cloneNode(node.source));
+      declaration.importKind = 'type';
+      for (const specifier of types)
+        if (t.isImportSpecifier(specifier)) specifier.importKind = 'value';
+      path.insertBefore(atSource(declaration, node));
+    }
+    if (!keys) {
+      path.remove();
+      continue;
+    }
+    node.specifiers = node.specifiers.filter((specifier) =>
+      runtimeBindings.has(specifier.local),
+    );
     const route = parseKeywordModule(node.source.value);
     if (route && route.keyword === undefined) {
       node.source = atSource(
@@ -616,8 +673,7 @@ const preserveDevelopmentBindings = ({
     const keys = node.specifiers.flatMap((specifier) => {
       if (!t.isExportSpecifier(specifier) || specifier.exportKind === 'type')
         return [];
-      const local = specifier.local as t.Identifier | t.StringLiteral;
-      return [t.isIdentifier(local) ? local.name : local.value];
+      return [exportedKeyword(specifier)];
     });
     if (keys.length) {
       node.source = atSource(
@@ -660,18 +716,18 @@ const lowerKeywordBindings = (
   const runtimeKeys = emptyKeywords();
   const identifierKeys = emptyKeywords();
   const repeatedKeys = emptyKeywords();
-  if (groupRouteFor)
-    for (const {
+  for (const occurrence of current.occurrences) {
+    const {
       imported: { namespace },
       key,
       kind,
-    } of current.occurrences) {
-      if (kind !== 'value') identifierKeys[namespace].add(key);
-      if (kind !== 'query') {
-        if (runtimeKeys[namespace].has(key)) repeatedKeys[namespace].add(key);
-        runtimeKeys[namespace].add(key);
-      }
+    } = occurrence;
+    if (kind !== 'value') identifierKeys[namespace].add(key);
+    if (isRuntime(occurrence)) {
+      if (runtimeKeys[namespace].has(key)) repeatedKeys[namespace].add(key);
+      runtimeKeys[namespace].add(key);
     }
+  }
   // Value expressions can share a table. JSX, type queries and exports need bindings.
   const groupBindings = (ns: Namespace) => {
     const names: string[] = [];
@@ -706,13 +762,14 @@ const lowerKeywordBindings = (
         group.imports.push(
           t.importSpecifier(value, t.identifier(groupExportName(index))),
         );
-      else
-        declarations.push(
-          t.importDeclaration(
-            [t.importDefaultSpecifier(value)],
-            t.stringLiteral(routeFor(ns, key)),
-          ),
+      else {
+        const declaration = t.importDeclaration(
+          [t.importDefaultSpecifier(value)],
+          t.stringLiteral(routeFor(ns, key)),
         );
+        if (!runtimeKeys[ns].has(key)) declaration.importKind = 'type';
+        declarations.push(declaration);
+      }
     }
     return t.cloneNode(value);
   };
@@ -744,12 +801,8 @@ const lowerKeywordBindings = (
   for (const group of current.exports) {
     if (group.path.node.exportKind === 'type') continue;
     const replacements: t.ExportNamedDeclaration[] = [];
-    const getKey = (specifier: t.ExportSpecifier): string => {
-      const local = specifier.local as t.Identifier | t.StringLiteral;
-      return (
-        group.keyword ?? (t.isIdentifier(local) ? local.name : local.value)
-      );
-    };
+    const getKey = (specifier: t.ExportSpecifier): string =>
+      exportedKeyword(specifier, group.keyword);
     const batch = groupFor(
       group.namespace,
       group.path.node.specifiers
@@ -854,6 +907,7 @@ const compile = (
       'Expected source text and a source filename.',
     );
   let analysis: ReturnType<typeof analyze> | undefined;
+  let runtime = emptyKeywords();
   const plugin: PluginObject = {
     visitor: {
       Program(program) {
@@ -865,6 +919,7 @@ const compile = (
         );
         analysis = current;
         if (!transform || !current.relevant) return;
+        runtime = runtimeKeywords(current);
         if (context.preserveBindings) {
           preserveDevelopmentBindings(current);
           return;
@@ -904,6 +959,7 @@ const compile = (
           code: result.code ?? '',
           map: result.map ? JSON.stringify(result.map) : null,
           keywords: analysis.keywords,
+          runtimeKeywords: runtime,
           objectChecks: analysis.objectChecks,
         }
       : null;

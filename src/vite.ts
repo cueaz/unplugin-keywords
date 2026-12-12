@@ -11,17 +11,29 @@ import { VIRTUAL_MODULE_ID } from './internal/constants.js';
 import { DeclarationInventory } from './internal/declaration-inventory.js';
 import type { Options } from './internal/options.js';
 import { createKeywordPlugin, unpluginFactory } from './internal/plugin.js';
+import { DevKeywordSession } from './internal/vite-keywords.js';
 
 const adapter = createUnplugin<Options, false>(unpluginFactory).vite;
 const keywords = (options: Options): Plugin => {
   const registration = adapter(options);
   const inventories = new WeakMap<ResolvedConfig, DeclarationInventory>();
+  const devSessions = new WeakMap<ResolvedConfig, DevKeywordSession>();
+  const devSession = (config: ResolvedConfig) => {
+    let session = devSessions.get(config);
+    if (!session) {
+      session = DevKeywordSession.create(config, options.secret);
+      devSessions.set(config, session);
+    }
+    return session;
+  };
   const createInventory = (root: string) =>
     new DeclarationInventory(() =>
       join(root, 'node_modules', VIRTUAL_MODULE_ID),
     );
 
   registration.sharedDuringBuild = true;
+  registration.configureServer = (server) =>
+    devSession(server.config).connect(server);
   registration.buildApp = {
     order: 'pre',
     async handler({ config, environments }) {
@@ -54,6 +66,10 @@ const keywords = (options: Options): Plugin => {
       createKeywordPlugin(selected, meta, {
         root: config.root,
         serve: config.command === 'serve',
+        live:
+          config.command === 'serve'
+            ? devSession(config).environment(environment.name)
+            : undefined,
         inventory,
         inventoryScope: environment.name,
         onError: (error) => config.logger.error(String(error)),

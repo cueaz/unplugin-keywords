@@ -6,6 +6,7 @@
 
 import { createHash } from 'node:crypto';
 import { realpathSync } from 'node:fs';
+import { SourceMap, type SourceMapPayload } from 'node:module';
 import {
   basename,
   dirname,
@@ -15,6 +16,7 @@ import {
   resolve,
   sep,
 } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { parseSync, types as t } from '@babel/core';
 import type { OutputBundle as RollupOutputBundle } from 'rollup';
 import type { UnpluginFactory } from 'unplugin';
@@ -60,6 +62,7 @@ import {
   opaqueKeywordRequest,
   VirtualKeywords,
 } from './virtual-keywords.js';
+import type { ViteKeywords } from './vite-keywords.js';
 
 export type { Options } from './options.js';
 
@@ -166,6 +169,7 @@ const verifyBufferedImports = (code: string): void => {
 type Scope = {
   environment?: { config?: { consumer?: string } };
   getModuleInfo?: (id: string) => unknown;
+  getCombinedSourcemap?: () => SourceMapPayload;
   getNativeBuildContext?:
     | (() => {
         framework: string;
@@ -175,6 +179,33 @@ type Scope = {
     | undefined;
 };
 
+const originalObjectChecks = (
+  graph: ObjectPropertyGraph,
+  context: Scope,
+): ObjectPropertyGraph => {
+  const payload = context.getCombinedSourcemap?.();
+  if (!payload?.mappings) return graph;
+  const map = new SourceMap(payload);
+  return {
+    ...graph,
+    objects: graph.objects.map((object) => {
+      if (object.line === undefined) return object;
+      const entry = map.findEntry(object.line - 1, object.column ?? 0);
+      if (!('originalSource' in entry) || !entry.originalSource) return object;
+      const source = entry.originalSource;
+      const file = source.startsWith('file:')
+        ? fileURLToPath(source)
+        : resolve(dirname(graph.file), source);
+      return {
+        ...object,
+        file,
+        line: entry.originalLine + 1,
+        column: entry.originalColumn,
+      };
+    }),
+  };
+};
+
 interface KeywordProject {
   root: string;
   serve?: boolean;
@@ -182,6 +213,7 @@ interface KeywordProject {
   inventoryScope?: string;
   onError?: (error: unknown) => void;
   registration?: SetupPlugin;
+  live?: ViteKeywords | undefined;
 }
 
 interface BunBuildOutput {
@@ -200,6 +232,7 @@ export const createKeywordPlugin = (
 ): ReturnType<UnpluginFactory<Options, false>> => {
   validateOptions(options);
   const { isDev, secret, exportMap = false } = options;
+  const live = project?.live;
   let root = project?.root ?? process.cwd();
   let serve = project?.serve ?? false;
   const sharedRollup = !project && meta.framework === 'rollup';
@@ -244,6 +277,7 @@ export const createKeywordPlugin = (
     return keys;
   };
   let bufferedEsbuild = false;
+  let esbuildManglesProperties = false;
   let verifyBunConfig: (() => void) | undefined;
   const usesOpaqueRequests =
     meta.framework === 'esbuild' ||
@@ -639,6 +673,7 @@ export const createKeywordPlugin = (
             entryNames,
             external,
             metafile,
+            mangleProps,
             outdir,
             outfile,
             splitting,
@@ -651,8 +686,9 @@ export const createKeywordPlugin = (
             write === false &&
               !splitting &&
               !metafile &&
-              (outfile || (outdir && !entryNames?.includes('[hash]'))),
+              (outfile || !entryNames?.includes('[hash]')),
           );
+          esbuildManglesProperties = Boolean(mangleProps);
           const projectRoot = resolve(options.absWorkingDir ?? root);
           verifyMap(mapPath(projectRoot), {
             file: outfile && resolve(projectRoot, outfile),
@@ -842,6 +878,7 @@ export const createKeywordPlugin = (
       },
       handler(id) {
         try {
+          live?.ensureActive();
           if (nativeBindingRoute && opaqueKeywordRequest.test(id)) {
             const resolved = fromRequest(id);
             if (virtualKeywords.get(resolved)) return resolved;
@@ -857,6 +894,8 @@ export const createKeywordPlugin = (
               'Keyword imports require a static source binding.',
             );
           }
+          if (live)
+            return virtualKeywords.resolve(`${id}?${live.generation}`, route);
           // Server-side transforms can outlive this process in the runner cache.
           // Browser modules use short URLs, even with large namespace imports.
           if (
@@ -893,15 +932,15 @@ export const createKeywordPlugin = (
               'Cannot load an unresolved keyword binding.',
             );
           }
-          if (
-            managedByBazel &&
-            esbuildSources &&
-            !bufferedEsbuild &&
-            route.namespace === 'local'
-          )
+          if (esbuildSources && !bufferedEsbuild && route.namespace === 'local')
             throw new KeywordError(
               'INVALID_OPTIONS',
-              'Bazel esbuild keyword bundles require write: false, fixed output names, and splitting and metafile disabled.',
+              'esbuild local keywords require write: false, fixed output names, and splitting and metafile disabled.',
+            );
+          if (live)
+            return live.render(
+              route,
+              (this as Scope).environment?.config?.consumer === 'client',
             );
           const values = allocation(this);
           if (nativeBuild) return nativeBuild.render(id, route, values);
@@ -928,7 +967,9 @@ export const createKeywordPlugin = (
         const file = id.split('?')[0]!;
         try {
           verifyBunConfig?.();
-          const development = serve || isDev;
+          // esbuild may mangle namespace property reads before it links its
+          // virtual exports. Use lexical bindings under property mangling.
+          const development = (serve || isDev) && !esbuildManglesProperties;
           const result = development
             ? transformDevelopmentCode(code, file)
             : transformWithBindings(
@@ -937,9 +978,23 @@ export const createKeywordPlugin = (
                 nativeBindingRoute,
                 nativeGroupRoute,
               );
-          if (nativeBuild) nativeBuild.record(id, result?.objectChecks);
+          let objectChecks = result?.objectChecks;
+          if (
+            objectChecks &&
+            meta.framework === 'vite' &&
+            /\.(?:[cm]?ts|[jt]sx)$/.test(file)
+          )
+            objectChecks = originalObjectChecks(objectChecks, this as Scope);
+          if (live)
+            live.record(
+              id,
+              result
+                ? { runtimeKeywords: result.runtimeKeywords, objectChecks }
+                : undefined,
+            );
+          else if (nativeBuild) nativeBuild.record(id, objectChecks);
           else if (!outputEngine || serve)
-            allocation(this).setObjectChecks(id, result?.objectChecks);
+            allocation(this).setObjectChecks(id, objectChecks);
           const inventory = inventoryForBuild();
           let keys = result?.keywords;
           if (
@@ -990,7 +1045,7 @@ export const createKeywordPlugin = (
             meta: keys
               ? {
                   keywordDevelopment: development,
-                  keywordObjectGraph: result?.objectChecks ?? null,
+                  keywordObjectGraph: objectChecks ?? null,
                   keywordInventory: Object.fromEntries(
                     namespaces.map((ns) => [ns, [...keys[ns]]]),
                   ),
@@ -1004,7 +1059,8 @@ export const createKeywordPlugin = (
       },
     },
     watchChange(id, { event }) {
-      if (serve) allocation(this).removeObjectChecks(id);
+      if (live) live.removeFile(id);
+      else if (serve) allocation(this).removeObjectChecks(id);
       if (event === 'delete') {
         nativeBuild?.record(id);
         const inventory = inventoryForBuild();

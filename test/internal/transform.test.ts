@@ -8,9 +8,40 @@ import { describe, expect, it } from 'vitest';
 import {
   extractKeywords,
   transformCode,
+  transformDevelopmentCode,
+  transformWithBindings,
 } from '../../src/internal/transform.js';
 
 describe('internal/transform', () => {
+  it('uses the same runtime bindings in both modes and keeps type-only keys in declarations', () => {
+    const source = `
+      import * as K from '~keywords';
+      import * as TypeNamespace from '~keywords';
+      import { "fixed" as unused } from '~keywords/raw';
+      import { wire as contract } from '~keywords/public';
+      import type { explicit } from '~keywords/raw';
+      type TypeKeys = { [TypeNamespace.typeField]: typeof explicit };
+      export type { TypeKeys };
+      export const value = { [K.field]: contract };
+      export { rawValue as publicName } from '~keywords/raw';
+    `;
+    const dev = transformDevelopmentCode(source, 'entry.ts')!;
+    const prod = transformWithBindings(source, 'entry.ts')!;
+    const expected = {
+      local: new Set(['field']),
+      public: new Set(['wire']),
+      raw: new Set(['rawValue']),
+    };
+    expect(dev.runtimeKeywords).toEqual(expected);
+    expect(prod.runtimeKeywords).toEqual(expected);
+    expect(dev.keywords.local).toContain('typeField');
+    expect(prod.keywords.raw).toContain('fixed');
+    expect(dev.code).toContain('K.field');
+    expect(dev.code).not.toContain('as unused');
+    expect(dev.code).toContain('import type * as TypeNamespace from');
+    expect(prod.code).toMatch(/import type .*typeField/);
+  });
+
   describe('transformCode', () => {
     it('transforms named imports', () => {
       const code = `
