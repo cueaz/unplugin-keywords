@@ -41,9 +41,9 @@ describe('internal/io', () => {
     onTestFinished(() => rm(root, { recursive: true, force: true }));
     const file = join(root, 'table.jsonl');
     const first = `${'x'.repeat(64 * 1024 - 1)}🧩`;
-    await writeText(file, [first, '\r\n', 'middle\n', 'end']);
+    await writeText(file, ['\uFEFF', first, '\r\n', '\uFEFFmiddle\n', 'end']);
     const lines = await Array.fromAsync(readLines(file));
-    expect(lines).toEqual([first, 'middle', 'end']);
+    expect(lines).toEqual([first, '\uFEFFmiddle', 'end']);
   });
 
   it('publishes complete content and removes staging files when writes compete', async ({

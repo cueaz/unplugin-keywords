@@ -7,7 +7,7 @@
 import { type NodePath, types as t } from '@babel/core';
 import type { ObjectKeyword, ObjectPropertyGraph } from './model.js';
 
-const isWrapper = (path: NodePath) =>
+export const isExpressionWrapper = (path: NodePath): boolean =>
   path.isParenthesizedExpression() ||
   path.isTSAsExpression() ||
   path.isTSSatisfiesExpression() ||
@@ -15,7 +15,7 @@ const isWrapper = (path: NodePath) =>
   path.isTSNonNullExpression();
 
 const unwrap = (path: NodePath): NodePath => {
-  while (isWrapper(path)) path = path.get('expression') as NodePath;
+  while (isExpressionWrapper(path)) path = path.get('expression') as NodePath;
   return path;
 };
 
@@ -23,7 +23,7 @@ const wrappedReference = (path: NodePath): NodePath => {
   while (
     path.parentPath &&
     path.key === 'expression' &&
-    isWrapper(path.parentPath)
+    isExpressionWrapper(path.parentPath)
   )
     path = path.parentPath;
   return path;
@@ -59,7 +59,7 @@ const constantExpression = (path: NodePath): NodePath => {
 };
 
 interface ObjectShape {
-  node: t.ObjectExpression;
+  node: t.ObjectExpression | t.ClassBody;
   hasGetter: boolean;
   fixed: Set<string>;
   keywords: Set<ObjectKeyword>;
@@ -67,8 +67,22 @@ interface ObjectShape {
   spreadInto: Set<ObjectShape>;
 }
 
+const propertyShape = (node: ObjectShape['node']): ObjectShape => ({
+  node,
+  hasGetter:
+    t.isObjectExpression(node) &&
+    node.properties.some(
+      (member) => t.isObjectMethod(member) && member.kind === 'get',
+    ),
+  fixed: new Set(),
+  keywords: new Set(),
+  spreads: new Set(),
+  spreadInto: new Set(),
+});
+
 export const collectObjectPropertyChecks = (
   objects: readonly NodePath<t.ObjectExpression>[],
+  classes: readonly NodePath<t.ClassBody>[],
   keywordKeys: ReadonlyMap<t.Node, ObjectKeyword>,
   staticString: (node: t.Node) => string | undefined,
   file: string,
@@ -131,21 +145,29 @@ export const collectObjectPropertyChecks = (
   const shapeOf = (node: t.ObjectExpression): ObjectShape => {
     const known = shapes.get(node);
     if (known) return known;
-    const shape: ObjectShape = {
-      node,
-      hasGetter: node.properties.some(
-        (member) => t.isObjectMethod(member) && member.kind === 'get',
-      ),
-      fixed: new Set(),
-      keywords: new Set(),
-      spreads: new Set(),
-      spreadInto: new Set(),
-    };
+    const shape = propertyShape(node);
     shapes.set(node, shape);
     return shape;
   };
 
   const candidates = new Set<ObjectShape>();
+  const propertyKey = (
+    shape: ObjectShape,
+    keyPath: NodePath,
+    computed: boolean,
+  ) => {
+    const key = computed ? constantExpression(keyPath).node : keyPath.node;
+    const keyword = keywordKeys.get(key);
+    if (keyword) {
+      shape.keywords.add(keyword);
+      candidates.add(shape);
+      return;
+    }
+    const name =
+      !computed && t.isIdentifier(key) ? key.name : staticString(key);
+    // Emitted local and public strings start with an ASCII letter.
+    if (name !== undefined && /^[A-Za-z]/.test(name)) shape.fixed.add(name);
+  };
   for (const object of objects) {
     const shape = shapeOf(object.node);
     for (const property of object.get('properties')) {
@@ -159,22 +181,29 @@ export const collectObjectPropertyChecks = (
         copied.spreadInto.add(shape);
         continue;
       }
-      const keyPath = property.get('key');
-      const key = property.node.computed
-        ? constantExpression(keyPath).node
-        : keyPath.node;
-      const keyword = keywordKeys.get(key);
-      if (keyword) {
-        shape.keywords.add(keyword);
-        candidates.add(shape);
+      propertyKey(shape, property.get('key'), property.node.computed ?? false);
+    }
+  }
+  for (const body of classes) {
+    const instance = propertyShape(body.node);
+    const statics = propertyShape(body.node);
+    for (const member of body.get('body')) {
+      if (
+        !member.isClassMethod() &&
+        !member.isClassProperty() &&
+        !member.isClassAccessorProperty()
+      )
         continue;
-      }
-      const name =
-        !property.node.computed && t.isIdentifier(key)
-          ? key.name
-          : staticString(key);
-      // Emitted local and public strings start with an ASCII letter.
-      if (name !== undefined && /^[A-Za-z]/.test(name)) shape.fixed.add(name);
+      if (
+        member.node.abstract ||
+        ('declare' in member.node && member.node.declare)
+      )
+        continue;
+      propertyKey(
+        member.node.static ? statics : instance,
+        member.get('key'),
+        member.node.computed ?? false,
+      );
     }
   }
 

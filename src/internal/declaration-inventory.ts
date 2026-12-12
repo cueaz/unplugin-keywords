@@ -46,12 +46,16 @@ export class DeclarationInventory {
     else this.#modules.delete(id);
   }
 
-  retain(ids: Iterable<string>): void {
+  retain(ids: Iterable<string>, scope?: string): void {
     if (this.#modules.size === 0) return;
+    const prefix = scope === undefined ? '' : `${scope}\0`;
     const active = new Set<string>();
-    for (const id of ids) if (this.#modules.has(id)) active.add(id);
+    for (const id of ids) {
+      const key = `${prefix}${id}`;
+      if (this.#modules.has(key)) active.add(key);
+    }
     for (const id of this.#modules.keys()) {
-      if (!active.has(id)) this.update(id);
+      if (id.startsWith(prefix) && !active.has(id)) this.update(id);
     }
   }
 

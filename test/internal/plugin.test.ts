@@ -19,7 +19,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { rolldown } from 'rolldown';
 import { type RollupBuild, rollup } from 'rollup';
-import { createBuilder, createServer, build as viteBuild } from 'vite';
+import {
+  createBuilder,
+  createServer,
+  resolveConfig,
+  build as viteBuild,
+} from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createRunner } from '../../src/api.js';
 import adapters from '../../src/index.js';
@@ -93,6 +98,105 @@ describe('plugin API', () => {
 });
 
 describe('Rolldown keyword integration', () => {
+  it.each(['rollup', 'rolldown'] as const)(
+    'processes codegen and non-JavaScript virtual inputs in %s',
+    async (engine) => {
+      const root = await project();
+      const input = join(root, 'entry.js');
+      await writeFile(
+        input,
+        "import styles from 'fixture-styles'; export const result = styles;",
+      );
+      const codegen = {
+        name: 'fixture-codegen',
+        resolveId(id: string) {
+          if (id === 'fixture-styles') return '\0fixture:styles.css';
+          return null;
+        },
+        load(id: string) {
+          if (id === '\0fixture:styles.css')
+            return {
+              code: 'div~kbd { color: red }',
+              moduleType: 'js' as const,
+            };
+          return null;
+        },
+        transform: {
+          order: 'post' as const,
+          handler(code: string, id: string) {
+            if (id === '\0fixture:styles.css')
+              return `export default ${JSON.stringify(code)};`;
+            return null;
+          },
+        },
+      };
+      const keywords = { isDev: false, secret: 'fixture' };
+      const before = {
+        name: 'fixture-source',
+        transform(code: string, id: string) {
+          if (id === input)
+            return `import * as K from '~keywords'; ${code.replace('= styles', '= [K.field, styles]')}`;
+          return null;
+        },
+      };
+      const bundle =
+        engine === 'rollup'
+          ? await rollup({
+              input,
+              plugins: [rollupKeywords(root, keywords), codegen, before],
+            })
+          : await rolldown({
+              input,
+              plugins: [rolldownKeywords(keywords), codegen, before],
+            });
+      try {
+        const output = await bundle.generate({ format: 'cjs' });
+        const exports: { result?: [string, string] } = {};
+        new Function('exports', output.output[0].code)(exports);
+        expect(exports.result).toEqual([
+          expect.stringMatching(/^[A-Za-z]$/),
+          'div~kbd { color: red }',
+        ]);
+      } finally {
+        await bundle.close();
+      }
+    },
+  );
+
+  it('rejects private maps through symlink and filesystem case aliases', async () => {
+    const root = await project();
+    const dir = join(root, 'dist');
+    const input = join(root, 'entry.js');
+    await mkdir(dir);
+    await symlink(dir, join(root, 'linked-dist'), 'junction');
+    await writeFile(
+      input,
+      "export { privateField as token } from '~keywords';",
+    );
+    const paths = [join(root, 'linked-dist', 'nested', 'map.json')];
+    if (
+      (await stat(join(root, 'DIST')).catch(() => undefined))?.ino ===
+      (await stat(dir)).ino
+    )
+      paths.push(join(root, 'DIST', 'nested', 'map.json'));
+    for (const exportMap of paths) {
+      const bundle = await rolldown({
+        input,
+        plugins: [
+          rolldownKeywords({ secret: 'fixture', isDev: false, exportMap }),
+        ],
+      });
+      try {
+        await expect(bundle.write({ dir })).rejects.toThrow(
+          'Place the private keyword map outside the bundle outputs.',
+        );
+        await expect(stat(exportMap)).rejects.toMatchObject({ code: 'ENOENT' });
+      } finally {
+        await bundle.close();
+      }
+    }
+  });
+
   it.each(['entry.js', 'package.json', 'linked.json'])(
     'preserves existing files when the map path is %s',
     async (exportMap) => {
@@ -205,6 +309,57 @@ describe('declaration refresh', () => {
 });
 
 describe('Vite keyword integration', () => {
+  it('applies keyword dependency resolution to a server environment added by config hooks', async () => {
+    const root = await project();
+    const dependency = join(root, 'node_modules', 'fixture-keywordified');
+    await mkdir(dependency, { recursive: true });
+    await writeFile(
+      join(root, 'package.json'),
+      '{"dependencies":{"fixture-keywordified":"1.0.0"}}',
+    );
+    await writeFile(
+      join(dependency, 'package.json'),
+      '{"name":"fixture-keywordified","keywordified":true}',
+    );
+    const resolve = (external: string[]) =>
+      resolveConfig(
+        {
+          root,
+          configFile: false,
+          logLevel: 'silent',
+          plugins: [
+            viteKeywords({ isDev: false, secret: 'fixture' }),
+            {
+              name: 'fixture-server-environment',
+              config: {
+                order: 'post',
+                handler: () => ({
+                  environments: { edge: { resolve: { external } } },
+                }),
+              },
+            },
+          ],
+        },
+        'serve',
+      );
+    const config = await resolve([]);
+    expect(config.environments.edge?.consumer).toBe('server');
+    expect(config.environments.edge?.resolve.noExternal).toContain(
+      'fixture-keywordified',
+    );
+    expect(config.environments.edge?.optimizeDeps.exclude).toEqual(
+      expect.arrayContaining([
+        '~keywords',
+        '~keywords/public',
+        '~keywords/raw',
+        'fixture-keywordified',
+      ]),
+    );
+    await expect(resolve(['fixture-keywordified/server'])).rejects.toThrow(
+      'Remove them from server externals.',
+    );
+  });
+
   it('keeps each environment map and shares declarations for a multi-environment app', async () => {
     const root = await project();
     const input = join(root, 'entry.js');
@@ -585,6 +740,42 @@ describe('fixed keys in keyword objects', () => {
       await bundle.close();
     }
   });
+
+  it.each([false, true])(
+    'checks class properties while separating static and instance members (same namespace: %s)',
+    async (same) => {
+      const root = await project();
+      const input = join(root, 'class.js');
+      await writeFile(
+        input,
+        `import * as PK from '~keywords/public';
+      export class Fixture {
+        ${same ? 'static ' : ''}${publicToken} = 'fixed';
+        static [PK.field]() { return 'keyword'; }
+      }`,
+      );
+      const building = rollup({
+        input,
+        plugins: [rollupKeywords(root, { secret, isDev: false })],
+      });
+      if (same) {
+        await expect(building).rejects.toThrow(collision);
+        return;
+      }
+      const bundle = await building;
+      try {
+        const { exports } = await execute(bundle);
+        const fixture = exports.Fixture as {
+          new (): Record<string, string>;
+          [key: string]: unknown;
+        };
+        expect(new fixture()[publicToken]).toBe('fixed');
+        expect(typeof fixture[publicToken]).toBe('function');
+      } finally {
+        await bundle.close();
+      }
+    },
+  );
 
   it('avoids fixed keys in static spreads in Rolldown', async () => {
     const root = await project();

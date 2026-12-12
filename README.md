@@ -161,6 +161,8 @@ Use `K` by default. The decision to reach for `PK` should be driven by a single 
 
 When an object literal mixes keyword properties with fixed keys, write the fixed keys as usual. The plugin skips local values already used by fixed properties on that object, including keys copied through statically resolvable spreads. A fixed public token that collides reports an error. Keep keyword properties in a dedicated object when spreading keys supplied at runtime.
 
+The same checks apply to fields, methods, and accessors declared on a class. Static members and instance members are checked independently.
+
 ## Library Integration
 
 When publishing libraries intended for consumers who also use `unplugin-keywords`, do not use the plugin during your library's build step. Instead, solely use the `keywords` CLI to generate types for development experience.

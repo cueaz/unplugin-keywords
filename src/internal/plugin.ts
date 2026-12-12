@@ -22,6 +22,7 @@ import { KeywordAllocation, keywordMapHeader } from './allocation.js';
 import {
   type ChunkImports,
   type GeneratedBundle,
+  literalSpecifier,
   type OutputPruner,
   projectKeywordImports,
   reconcileKeywordImports,
@@ -48,9 +49,14 @@ import {
   parseKeywordBinding,
   renderBinding,
 } from './modules.js';
-import { type NativeCompiler, NativeKeywordBuild } from './native-keywords.js';
+import {
+  type NativeCompiler,
+  NativeKeywordBuild,
+  type NativeModuleMetadata,
+} from './native-keywords.js';
 import { type Options, validateOptions } from './options.js';
 import { type SetupPlugin, supportsFramework } from './registration.js';
+import { provideRspackChildVirtualModules } from './rspack-child.js';
 import {
   bundleParserOptions,
   extractSourceKeywords,
@@ -63,7 +69,8 @@ import type { ViteKeywords } from './vite-keywords.js';
 
 export type { Options } from './options.js';
 
-const runtimeId = /^\0|\.(?:[cm]?[jt]s|[jt]sx)(?:$|\?)/;
+const runtimeId =
+  /^\0(?:[^?]*[/\\])?[^./\\?]+(?:\?.*)?$|\.(?:[cm]?[jt]s|[jt]sx)(?:$|\?)/;
 const declarationId = /\.d\.[cm]?ts(?:$|\?)/;
 const typedId = /\.(?:[cm]?ts|tsx)$/;
 const nativeModule = /^~keywords(?:-internal)?(?:\/|$)/;
@@ -81,7 +88,7 @@ const externalKeyword = (): KeywordError =>
 
 const rejectKeywordExternals = (external?: readonly string[]): void => {
   // Bun can skip resolveId for exact matches in its external list.
-  if (external?.some((id) => !id.includes('*') && isKeywordModule(id))) {
+  if (external?.some((id) => !id.includes('*') && isKeywordRequest(id))) {
     throw new KeywordError(
       'INVALID_OPTIONS',
       'Keyword imports must be bundled. Remove keyword modules from the external list.',
@@ -109,7 +116,7 @@ interface OutputPaths {
 // a symlink to an output directory does not bypass the check.
 const canonicalPath = (file: string): string => {
   try {
-    return realpathSync(file);
+    return realpathSync.native(file);
   } catch (error) {
     if (!isMissing(error)) throw error;
     const parent = dirname(file);
@@ -133,7 +140,11 @@ const verifyOutput = (bundle: OutputBundle): void => {
 
 const verifyBufferedImports = (code: string): void => {
   verifyFinalKeywords(code);
-  if (!/\b(?:x00|u0000|0)m\/v[a-f0-9]{40}|~keywords/.test(code)) return;
+  if (
+    !/\0|\\(?:0|x00|u0000|u\{0+\})/.test(code) &&
+    !keywordCandidate.test(code)
+  )
+    return;
   const ast = parseSync(code, {
     babelrc: false,
     configFile: false,
@@ -143,23 +154,25 @@ const verifyBufferedImports = (code: string): void => {
   if (!ast) return;
   t.traverseFast(ast, (node) => {
     if (
-      (t.isImportDeclaration(node) ||
-        t.isExportNamedDeclaration(node) ||
-        t.isExportAllDeclaration(node) ||
-        t.isImportExpression(node)) &&
-      t.isStringLiteral(node.source) &&
-      isKeywordRequest(node.source.value)
-    )
-      throw externalKeyword();
-    if (
-      t.isCallExpression(node) &&
-      node.arguments.length === 1 &&
-      t.isStringLiteral(node.arguments[0]) &&
-      (keywordVirtualId.test(node.arguments[0].value) ||
-        (t.isIdentifier(node.callee, { name: 'require' }) &&
-          isKeywordModule(node.arguments[0].value)))
-    )
-      throw externalKeyword();
+      t.isImportDeclaration(node) ||
+      t.isExportNamedDeclaration(node) ||
+      t.isExportAllDeclaration(node) ||
+      t.isImportExpression(node)
+    ) {
+      const specifier = node.source && literalSpecifier(node.source);
+      if (specifier && isKeywordRequest(specifier)) throw externalKeyword();
+    }
+    if (t.isCallExpression(node) && node.arguments.length === 1) {
+      const specifier = literalSpecifier(node.arguments[0]!);
+      if (
+        specifier &&
+        (keywordVirtualId.test(specifier) ||
+          (t.isIdentifier(node.callee) &&
+            ['require', '__require'].includes(node.callee.name) &&
+            isKeywordModule(specifier)))
+      )
+        throw externalKeyword();
+    }
   });
 };
 
@@ -172,6 +185,7 @@ type Scope = {
         framework: string;
         compilation?: object | undefined;
         build?: object | undefined;
+        loaderContext?: { _module?: NativeModuleMetadata } | undefined;
       })
     | undefined;
 };
@@ -239,6 +253,7 @@ export const createKeywordPlugin = (
     );
   const { isDev, secret, exportMap = false } = options;
   const live = project?.live;
+  let keywordifiedDependencies: string[] = [];
   let root = project?.root ?? process.cwd();
   let serve = project?.serve ?? false;
   const sharedRollup = !project && framework === 'rollup';
@@ -385,7 +400,7 @@ export const createKeywordPlugin = (
   ): Promise<void> => {
     const inventory = inventoryForBuild();
     if (error || !inventory) return;
-    if (ids && !serve) inventory.retain(ids);
+    if (ids && !serve) inventory.retain(ids, project?.inventoryScope);
     await inventory.flush();
   };
   const mapPath = (projectRoot = root): string | undefined =>
@@ -617,7 +632,7 @@ export const createKeywordPlugin = (
       },
       ...outputHooks,
       async config(config) {
-        const dependencies = [
+        keywordifiedDependencies = [
           ...new Set(
             (
               await getKeywordifiedDependencies(
@@ -626,13 +641,22 @@ export const createKeywordPlugin = (
             ).flatMap((pkg) => pkg.names),
           ),
         ];
-        const serverConfig = (external?: true | string[]) => {
+      },
+      configEnvironment: {
+        order: 'post',
+        handler(name, environment) {
+          const server =
+            (environment.consumer ??
+              (name === 'client' ? 'client' : 'server')) === 'server';
+          const external = environment.resolve?.external;
           if (
-            dependencies.length &&
+            server &&
+            keywordifiedDependencies.length &&
             (external === true ||
               external?.some((entry) =>
-                dependencies.some(
-                  (name) => entry === name || entry.startsWith(`${name}/`),
+                keywordifiedDependencies.some(
+                  (dependency) =>
+                    entry === dependency || entry.startsWith(`${dependency}/`),
                 ),
               ))
           ) {
@@ -641,32 +665,20 @@ export const createKeywordPlugin = (
               'Keywordified dependencies must pass through the application bundler. Remove them from server externals.',
             );
           }
-          return { noExternal: dependencies };
-        };
-        return {
-          optimizeDeps: {
-            exclude: [
-              '~keywords',
-              '~keywords/public',
-              '~keywords/raw',
-              ...dependencies,
-            ],
-          },
-          ssr: serverConfig(config.ssr?.external),
-          environments: Object.fromEntries(
-            Object.entries(config.environments ?? {}).map(
-              ([name, environment]) => [
-                name,
-                {
-                  optimizeDeps: { exclude: dependencies },
-                  ...(environment.consumer === 'server'
-                    ? { resolve: serverConfig(environment.resolve?.external) }
-                    : {}),
-                },
+          return {
+            optimizeDeps: {
+              exclude: [
+                '~keywords',
+                '~keywords/public',
+                '~keywords/raw',
+                ...keywordifiedDependencies,
               ],
-            ),
-          ),
-        };
+            },
+            ...(server && {
+              resolve: { noExternal: keywordifiedDependencies },
+            }),
+          };
+        },
       },
       configResolved(config) {
         root = resolve(config.root);
@@ -677,7 +689,7 @@ export const createKeywordPlugin = (
       },
       buildEnd(error) {
         if (!error) completeOutput(this, this.getModuleIds());
-        return flushDeclarations(error);
+        return flushDeclarations(error, this.getModuleIds());
       },
     },
     bun: {
@@ -707,7 +719,10 @@ export const createKeywordPlugin = (
           getNativeBuildContext: () => ({ framework: 'bun', build }),
         };
         const keys = emptyKeywords();
-        let finalized = false;
+        let completion:
+          | { ok: true }
+          | { ok: false; error: unknown }
+          | undefined;
         build.onLoad(
           {
             filter: keywordVirtualId,
@@ -723,14 +738,19 @@ export const createKeywordPlugin = (
             const route = virtualKeywords.get(path);
             if (!route) throw externalKeyword();
             const plan = allocation(scope);
-            if (!finalized) {
+            if (!completion) {
               addBinding(keys, route);
               await defer();
-              if (!finalized) {
-                plan.complete(keys, 'counter');
-                finalized = true;
+              if (!completion) {
+                try {
+                  plan.complete(keys, 'counter');
+                  completion = { ok: true };
+                } catch (error) {
+                  completion = { ok: false, error };
+                }
               }
             }
+            if (!completion.ok) throw completion.error;
             return {
               loader: 'js',
               contents: renderBinding(route, (namespace, key) =>
@@ -784,6 +804,7 @@ export const createKeywordPlugin = (
     },
     rspack(compiler) {
       nativeBuild?.register(compiler, () => verifyNativeMap(compiler));
+      provideRspackChildVirtualModules(compiler, isKeywordRequest);
     },
     resolveId: {
       filter: {
@@ -853,8 +874,12 @@ export const createKeywordPlugin = (
               route,
               (this as Scope).environment?.config?.consumer === 'client',
             );
+          if (nativeBuild) {
+            const compilation = buildScope(this);
+            if (!compilation) throw externalKeyword();
+            return nativeBuild.render(compilation, id, route);
+          }
           const values = allocation(this);
-          if (nativeBuild) return nativeBuild.render(id, route, values);
           if (outputEngine && !serve) {
             return renderBinding(route, (namespace, key) =>
               fixedOrLate(values, namespace, key),
@@ -870,6 +895,7 @@ export const createKeywordPlugin = (
       },
     },
     transform: {
+      ...(outputEngine && framework !== 'vite' && { order: 'post' as const }),
       filter: { id: { include: runtimeId, exclude: declarationId } },
       async handler(code, id) {
         const file = id.split('?')[0]!;
@@ -898,8 +924,15 @@ export const createKeywordPlugin = (
                 ? { runtimeKeywords: result.runtimeKeywords, objectChecks }
                 : undefined,
             );
-          else if (nativeBuild) nativeBuild.record(id, objectChecks);
-          else if (!outputEngine || serve)
+          else if (nativeBuild) {
+            // Build metadata follows the host's module cache and compilation graph.
+            const metadata = (this as Scope).getNativeBuildContext?.()
+              ?.loaderContext?._module?.buildInfo;
+            if (metadata) {
+              if (objectChecks) metadata.keywordObjectGraph = objectChecks;
+              else delete metadata.keywordObjectGraph;
+            }
+          } else if (!outputEngine || serve)
             allocation(this).setObjectChecks(id, objectChecks);
           const inventory = inventoryForBuild();
           let keys = result?.keywords;
@@ -958,7 +991,6 @@ export const createKeywordPlugin = (
       if (live) live.removeFile(id);
       else if (serve) allocation(this).removeObjectChecks(id);
       if (event === 'delete') {
-        nativeBuild?.record(id);
         const inventory = inventoryForBuild();
         inventory?.removeFile(inventoryId(id));
         if (serve) inventory?.schedule(onError);

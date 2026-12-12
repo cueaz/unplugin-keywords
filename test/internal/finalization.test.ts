@@ -26,12 +26,83 @@ import {
   type Plugin as VitePlugin,
 } from 'vite';
 import { expect, test } from 'vitest';
+import { fileReferences } from '../../src/internal/chunk-pruning.js';
 import { createCounter, createHasher } from '../../src/internal/hash.js';
 import rolldownKeywords from '../../src/rolldown.js';
 import rollupKeywords from '../../src/rollup.js';
 import viteKeywords from '../../src/vite.js';
 
 const secret = 'finalization-fixture';
+
+test('output reference matching preserves suffix matches and encoded names', () => {
+  const files = [
+    'first/abcd.js',
+    'second/bcd.js',
+    'third/bcd.js',
+    'fourth/cd.js',
+    'five/x-y.js',
+  ];
+  const references = fileReferences(files);
+  expect(
+    [...references('assets/abcd.js and abcd.js, x%2Dy.js')].sort(),
+  ).toEqual([...files].sort());
+  expect([...references('x%2Fy.js and a'.repeat(1024))]).toEqual([]);
+});
+
+test('keeps Vite’s merged manifest consistent across split and inline outputs', async ({
+  onTestFinished,
+}) => {
+  const root = await realpath(
+    await mkdtemp(join(tmpdir(), 'keyword-mixed-outputs-')),
+  );
+  onTestFinished(() => rm(root, { recursive: true, force: true }));
+  const value = JSON.stringify(createCounter(secret)('choice'));
+  const input = join(root, 'entry.js');
+  await Promise.all([
+    writeFile(
+      input,
+      `import * as K from '~keywords'; export const route = K.choice === ${value} ? import('./live.js') : import('./dead.js');`,
+    ),
+    writeFile(join(root, 'live.js'), 'export const selected = true;'),
+    writeFile(join(root, 'dead.js'), 'export const selected = false;'),
+  ]);
+  const result = await buildVite({
+    root,
+    configFile: false,
+    logLevel: 'silent',
+    plugins: [viteKeywords({ secret, isDev: false })],
+    build: {
+      manifest: true,
+      ssrManifest: true,
+      minify: false,
+      rolldownOptions: {
+        input,
+        output: [
+          {
+            format: 'es',
+            entryFileNames: 'split/[name].mjs',
+            chunkFileNames: 'split/[name]-[hash].mjs',
+          },
+          {
+            format: 'es',
+            entryFileNames: 'inline/[name].mjs',
+            codeSplitting: false,
+          },
+        ],
+      },
+    },
+  });
+  expect(Array.isArray(result)).toBe(true);
+  const dir = join(root, 'dist');
+  const manifest = JSON.parse(
+    await readFile(join(dir, '.vite/manifest.json'), 'utf8'),
+  ) as Manifest;
+  expect(
+    Object.values(manifest).some(({ file }) => file.startsWith('split/dead-')),
+  ).toBe(false);
+  for (const { file } of Object.values(manifest))
+    await readFile(join(dir, file));
+});
 
 for (const engine of ['rollup', 'rolldown', 'vite'] as const) {
   test.for([false, true])(
@@ -77,6 +148,9 @@ for (const engine of ['rollup', 'rolldown', 'vite'] as const) {
         'export const result = [token, K.first];',
       ].join('\n');
       const updated = source.replace('K.first]', 'K.first, K.added]');
+      const removed = updated
+        .replace("import { token } from './other.js';", '')
+        .replace('[token, K.first', '[K.first');
       const publicToken = createHasher(secret)('wire') + (isDev ? '' : '.wire');
       const invalid = [
         "import * as PK from '~keywords/public';",
@@ -183,6 +257,25 @@ for (const engine of ['rollup', 'rolldown', 'vite'] as const) {
           }
           return (await snapshot()).map.includes('"added"');
         });
+        expect(await snapshot()).toEqual(warm);
+        await delay(125);
+        await edit(removed);
+        await nextSuccess(
+          async () => !(await snapshot()).map.includes('"second"'),
+        );
+        if (engine === 'vite') {
+          const declarations = await readFile(
+            join(root, 'node_modules', '~keywords', 'index.d.ts'),
+            'utf8',
+          );
+          expect(declarations).toContain('as "added"');
+          expect(declarations).not.toContain('as "second"');
+        }
+        await delay(125);
+        await edit(updated);
+        await nextSuccess(async () =>
+          (await snapshot()).map.includes('"second"'),
+        );
         expect(await snapshot()).toEqual(warm);
       } finally {
         await close();
@@ -632,6 +725,7 @@ test.for<{
   { format: 'es', inline: true },
   { format: 'es', opaque: true },
   { format: 'iife' },
+  { format: 'iife', opaque: true },
 ])(
   'Vite preserves reachable worker artifacts ($format, $shared, $inline, $opaque)',
   async ({ format, shared, inline, opaque }, test) => {
@@ -639,16 +733,18 @@ test.for<{
       await mkdtemp(join(tmpdir(), 'keyword-worker-assets-')),
     );
     test.onTestFinished(() => rm(root, { recursive: true, force: true }));
+    const workerEntry = (path: string) =>
+      `export const boot = () => new Worker(new URL('${path}', import.meta.url), { type: '${format === 'es' ? 'module' : 'classic'}' });`;
     const worker = inline
       ? "import Worker from './background.js?worker&inline'; export const boot = () => new Worker();"
-      : `export const boot = () => new Worker(new URL('./background.js', import.meta.url), { type: '${format === 'es' ? 'module' : 'classic'}' });`;
+      : workerEntry('./background.js');
     await Promise.all(
       Object.entries({
         'index.html': '<script type="module" src="/entry.js"></script>',
         'entry.js':
           "import * as K from '~keywords'; globalThis.route = (K.route !== '!never-a-key' ? import('./live.js') : import('./dead.js')).then(({boot})=>boot());",
         'live.js': opaque
-          ? "export const boot = () => new Worker(new URL('./loader.js', import.meta.url), { type: 'module' });"
+          ? workerEntry('./loader.js')
           : shared
             ? worker
             : "export const boot = () => 'live';",
@@ -659,7 +755,9 @@ test.for<{
             : "self.onmessage = () => postMessage('UNSELECTED_WORKER_PAYLOAD');",
         'remote.js': "export const data = 'UNSELECTED_WORKER_PAYLOAD';",
         'loader.js':
-          'self.onmessage = async ({ data }) => postMessage((await import(/* @vite-ignore */ data)).data);',
+          format === 'es'
+            ? 'self.onmessage = async ({ data }) => postMessage((await import(/* @vite-ignore */ data)).data);'
+            : 'self.onmessage = ({ data }) => importScripts(data);',
       }).map(([file, source]) => writeFile(join(root, file), source)),
     );
     let userWorkerBuilds = 0;
@@ -697,7 +795,7 @@ test.for<{
       const files = visible.filter((file) =>
         file.startsWith(`assets/${name}-`),
       );
-      if (shared || opaque)
+      if ((shared || opaque) && (name === 'background' || format === 'es'))
         expect(files.sort()).toEqual([
           expect.stringMatching(/\.js$/),
           expect.stringMatching(/\.js\.map$/),

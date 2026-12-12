@@ -15,7 +15,7 @@ const record = (value: unknown): value is Record<string, unknown> =>
 const metadata = async (file: string): Promise<Record<string, unknown>> => {
   try {
     const text = await readText(file);
-    const value: unknown = JSON.parse(text);
+    const value: unknown = JSON.parse(text.replace(/^\uFEFF/, ''));
     if (!record(value)) throw new Error('Expected package metadata.');
     return value;
   } catch (cause) {
@@ -50,8 +50,19 @@ const dependencyRoot = async (
       pending = stat(file)
         .then((info) => (info.isFile() ? realpath(dirname(file)) : undefined))
         .catch((error: unknown) => {
-          if (!isMissing(error)) throw error;
-          return undefined;
+          if (
+            isMissing(error) ||
+            (error as NodeJS.ErrnoException)?.code === 'ENOTDIR'
+          )
+            return undefined;
+          throw new KeywordError(
+            'DISCOVERY_ERROR',
+            'Cannot locate dependency package metadata.',
+            {
+              cause: error,
+              location: { file },
+            },
+          );
         });
       manifests.set(file, pending);
     }

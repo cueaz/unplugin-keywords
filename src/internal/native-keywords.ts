@@ -27,7 +27,7 @@ const unresolvedKeyword = () =>
 interface NativeCompilation {
   errors: Error[];
   hooks: {
-    processAssets: {
+    afterProcessAssets: {
       tap(
         name: string,
         callback: (
@@ -41,9 +41,13 @@ interface NativeCompilation {
   };
 }
 
-interface GraphModule {
+export interface NativeModuleMetadata {
+  buildInfo?: { keywordObjectGraph?: ObjectPropertyGraph | undefined };
+}
+
+interface GraphModule extends NativeModuleMetadata {
   identifier(): string;
-  resource?: string;
+  originalSource?(): { source(): string | Uint8Array } | null;
 }
 
 interface BuildCompilation extends NativeCompilation {
@@ -69,7 +73,7 @@ interface BuildCompilation extends NativeCompilation {
 
 const reachableModules = function* (
   compilation: BuildCompilation,
-  visitRequest: (module: GraphModule, request: string) => void,
+  visitRequest: (module: GraphModule | null, request: string) => void,
 ) {
   const graph = compilation.moduleGraph;
   const pending: GraphModule[] = [];
@@ -91,10 +95,9 @@ const reachableModules = function* (
     yield module;
     for (const connection of graph.getOutgoingConnections(module)) {
       const target = connection.module;
-      if (!target) continue;
       const request = connection.dependency?.request;
       if (typeof request === 'string') visitRequest(target, request);
-      pending.push(target);
+      if (target) pending.push(target);
     }
   }
 };
@@ -107,7 +110,7 @@ export interface NativeCompiler {
     NoEmitOnErrorsPlugin: new () => { apply(compiler: NativeCompiler): void };
   };
   hooks: {
-    thisCompilation: {
+    compilation: {
       tap(
         name: string,
         callback: (compilation: NativeCompilation) => void,
@@ -125,16 +128,14 @@ export interface NativeCompiler {
 const guardNativeOutputs = (
   compiler: NativeCompiler,
   verifyMap: () => void,
-  initialize: (compilation: NativeCompilation) => void,
 ): void => {
   const { ExternalModule, NoEmitOnErrorsPlugin } = compiler.webpack;
   new NoEmitOnErrorsPlugin().apply(compiler);
-  compiler.hooks.thisCompilation.tap(PLUGIN_NAME, (compilation) => {
-    initialize(compilation);
+  compiler.hooks.compilation.tap(PLUGIN_NAME, (compilation) => {
     verifyMap();
-    compilation.hooks.processAssets.tap(PLUGIN_NAME, (assets) => {
+    compilation.hooks.afterProcessAssets.tap(PLUGIN_NAME, (assets) => {
       for (const [name, asset] of Object.entries(assets)) {
-        if (!/\.[cm]?js$/.test(name)) continue;
+        if (!/\.(?:[cm]?js|html)(?:$|\?)/.test(name)) continue;
         try {
           const source = asset.source();
           verifyFinalKeywords(
@@ -165,11 +166,14 @@ const guardNativeOutputs = (
   });
 };
 
+interface CompilationKeywords {
+  plan: KeywordAllocation;
+  sources: Map<string, string>;
+  finalized: boolean;
+}
+
 export class NativeKeywordBuild {
-  readonly #graphs = new Map<string, ObjectPropertyGraph>();
-  readonly #sources = new Map<string, string>();
-  readonly #plans = new WeakMap<object, KeywordAllocation>();
-  readonly #finalized = new WeakSet<KeywordAllocation>();
+  readonly #compilations = new WeakMap<object, CompilationKeywords>();
 
   constructor(
     private readonly secret: string,
@@ -178,47 +182,46 @@ export class NativeKeywordBuild {
     private readonly late: LateKeywords,
   ) {}
 
-  #createAllocation(): KeywordAllocation {
-    return new KeywordAllocation(this.secret, this.isDev);
+  #state(compilation: object): CompilationKeywords {
+    let state = this.#compilations.get(compilation);
+    if (!state) {
+      state = {
+        plan: new KeywordAllocation(this.secret, this.isDev),
+        sources: new Map(),
+        finalized: false,
+      };
+      this.#compilations.set(compilation, state);
+    }
+    return state;
   }
 
   allocation(compilation: object): KeywordAllocation {
-    let plan = this.#plans.get(compilation);
-    if (!plan) {
-      plan = this.#createAllocation();
-      this.#plans.set(compilation, plan);
-    }
-    return plan;
+    return this.#state(compilation).plan;
   }
 
-  record(id: string, graph?: ObjectPropertyGraph): void {
-    if (graph) this.#graphs.set(id, graph);
-    else this.#graphs.delete(id);
-  }
-
-  render(id: string, route: KeywordBinding, plan: KeywordAllocation): string {
-    const source = this.#finalized.has(plan)
+  render(compilation: object, id: string, route: KeywordBinding): string {
+    const { plan, sources, finalized } = this.#state(compilation);
+    const source = finalized
       ? renderBinding(route, (namespace, key) =>
           JSON.stringify(plan.value(namespace, key)),
         )
-      : (this.#sources.get(id) ??
+      : (sources.get(id) ??
         renderBinding(route, (namespace, key) =>
           namespace === 'local'
             ? this.late.expression(key)
             : JSON.stringify(plan.fixedValue(namespace, key)),
         ));
-    this.#sources.set(id, source);
+    sources.set(id, source);
     return source;
   }
 
   register(compiler: NativeCompiler, verifyMap: () => void): void {
-    guardNativeOutputs(compiler, verifyMap, (compilation) =>
-      this.#plans.set(compilation, this.#createAllocation()),
-    );
+    guardNativeOutputs(compiler, verifyMap);
     compiler.hooks.finishMake.tapPromise(
       { name: PLUGIN_NAME, stage: 2_147_483_647 },
       async (compilation) => {
-        const plan = this.allocation(compilation);
+        const state = this.#state(compilation);
+        const { plan, sources } = state;
         const keys = emptyKeywords();
         const leaves = new Map<string, GraphModule>();
         try {
@@ -231,38 +234,46 @@ export class NativeKeywordBuild {
               if (!route) throw unresolvedKeyword();
               id = this.virtualKeywords.resolve(request, route);
             }
-            if (leaves.has(id)) return;
             const route = this.virtualKeywords.get(id);
-            if (!route || target instanceof compiler.webpack.ExternalModule)
+            if (
+              !route ||
+              !target ||
+              target instanceof compiler.webpack.ExternalModule
+            )
               throw unresolvedKeyword();
+            if (leaves.has(id)) return;
             leaves.set(id, target);
             addBinding(keys, route);
           });
           for (const module of modules) {
-            const resource = module.resource;
-            if (!resource) continue;
-            const graph = this.#graphs.get(resource);
-            if (graph) plan.setObjectChecks(resource, graph);
+            const graph = module.buildInfo?.keywordObjectGraph;
+            if (graph) plan.setObjectChecks(module.identifier(), graph);
           }
           plan.complete(keys, 'prefix');
-          this.#finalized.add(plan);
-          await Promise.all(
+          state.finalized = true;
+          const settled = await Promise.allSettled(
             [...leaves].map(([id, module]) => {
               const source = renderBinding(
                 this.virtualKeywords.get(id)!,
                 (namespace, key) => JSON.stringify(plan.value(namespace, key)),
               );
-              if (source === this.#sources.get(id)) return undefined;
+              const existing =
+                sources.get(id) ?? module.originalSource?.()?.source();
+              if (existing?.toString() === source) return undefined;
               return new Promise<void>((resolve, reject) => {
                 compilation.rebuildModule(module, (error) => {
                   if (error) reject(error);
-                  else if (this.#sources.get(id) !== source)
+                  else if (sources.get(id) !== source)
                     reject(unresolvedKeyword());
                   else resolve();
                 });
               });
             }),
           );
+          const failure = settled.find(
+            (result) => result.status === 'rejected',
+          );
+          if (failure) throw failure.reason;
         } catch (error) {
           if (!(error instanceof KeywordError)) throw error;
           compilation.errors.push(error);

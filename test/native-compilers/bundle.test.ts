@@ -98,6 +98,7 @@ interface FixtureOptions {
   exportMap?: string;
   cacheDirectory?: string;
   isDev?: boolean;
+  child?: boolean;
 }
 
 const verifyBundle = async (root: string) => {
@@ -161,6 +162,39 @@ const compile = async (
   }
 };
 
+const attachWebpackChild = (compiler: webpack.Compiler) => {
+  compiler.hooks.make.tapAsync('fixture-child', (compilation, done) => {
+    const child = compilation.createChildCompiler('fixture-child', {
+      filename: 'child.cjs',
+    });
+    new webpack.library.EnableLibraryPlugin('commonjs2').apply(child);
+    new webpack.EntryPlugin(compiler.context, './entry.mjs', 'child').apply(
+      child,
+    );
+    child.runAsChild((error) => done(error));
+  });
+};
+
+const attachRspackChild = (compiler: RspackCompiler) => {
+  let environmentInitialized = false;
+  compiler.hooks.afterEnvironment.tap('fixture-child', () => {
+    expect(environmentInitialized).toBe(false);
+    environmentInitialized = true;
+  });
+  compiler.hooks.make.tapAsync('fixture-child', (compilation, done) => {
+    const child = compilation.createChildCompiler(
+      'fixture-child',
+      { filename: 'child.cjs' },
+      [],
+    );
+    new rspack.library.EnableLibraryPlugin('commonjs2').apply(child);
+    new rspack.EntryPlugin(compiler.context, './entry.mjs', {
+      name: 'child',
+    }).apply(child);
+    child.runAsChild((error) => done(error ?? undefined));
+  });
+};
+
 for (const { name, createCompiler } of [
   {
     name: 'webpack',
@@ -178,6 +212,7 @@ for (const { name, createCompiler } of [
           options.external
             ? keywords.webpack(pluginOptions(root))
             : webpackKeywords(pluginOptions(root, options)),
+          ...(options.child ? [{ apply: attachWebpackChild }] : []),
         ],
       }),
   },
@@ -203,10 +238,33 @@ for (const { name, createCompiler } of [
           options.external
             ? keywords.rspack(pluginOptions(root))
             : rspackKeywords(pluginOptions(root, options)),
+          ...(options.child ? [{ apply: attachRspackChild }] : []),
         ],
       }),
   },
 ]) {
+  test(`${name} finalizes a keyword used by both parent and child compilations`, async (context) => {
+    const root = await project(context);
+    await writeFile(
+      join(root, 'entry.mjs'),
+      "export { sharedField as value } from '~keywords';",
+    );
+    const compiler = createCompiler(root, { child: true });
+    expect.assert(compiler);
+    const stats = await compile(compiler);
+    expect(stats.toString({ all: false, errors: true })).toBe('');
+    const outputs = ['bundle.cjs', 'child.cjs'].map((file) =>
+      join(root, 'dist', file),
+    );
+    for (const file of outputs)
+      expect(await readFile(file, 'utf8')).not.toMatch(
+        /sharedField|~keywords|unplugin-keywords:pending/,
+      );
+    const parent = require(outputs[0]!) as { value: string };
+    expect(parent.value).toMatch(/^[A-Za-z]$/);
+    expect(require(outputs[1]!) as unknown).toEqual(parent);
+  });
+
   test(`${name} bundles through a linked root without emitting keyword names`, async (context) => {
     const root = await project(context);
     const compiler = createCompiler(root);
@@ -247,12 +305,16 @@ for (const { name, createCompiler } of [
     await verifyNoOutput(root);
   });
 
-  test.for([false, true])(
-    `${name} publishes the same keywords and diagnostics in watch and cold builds (isDev: %s)`,
-    async (isDev, context) => {
+  test.for(
+    [false, true].flatMap((isDev) =>
+      [false, true].map((child) => ({ isDev, child })),
+    ),
+  )(
+    `${name} publishes the same keywords and diagnostics in watch and cold builds (isDev: $isDev, child: $child)`,
+    async ({ isDev, child }, context) => {
       const root = await project(context);
       const entry = join(root, 'entry.mjs');
-      const compiler = createCompiler(root, { isDev });
+      const compiler = createCompiler(root, { isDev, child });
       const fixed = wireToken + (isDev ? '' : '.publicWireField');
       const changed = [
         "import * as K from '~keywords';",
@@ -266,6 +328,9 @@ for (const { name, createCompiler } of [
       const snapshot = async () => ({
         code: await readFile(join(root, 'dist', 'bundle.cjs'), 'utf8'),
         map: await readFile(pluginOptions(root).exportMap, 'utf8'),
+        child: child
+          ? await readFile(join(root, 'dist', 'child.cjs'), 'utf8')
+          : undefined,
       });
       const message = (stats: Stats) =>
         stats
@@ -321,15 +386,15 @@ for (const { name, createCompiler } of [
         await new Promise<void>((resolve) => compiler.close(() => resolve()));
       }
       await writeFile(entry, invalid);
-      expect(message(await compile(createCompiler(root, { isDev })))).toBe(
-        warmError,
-      );
       expect(
-        message(await compile(createCompiler(root, { isDev: !isDev }))),
+        message(await compile(createCompiler(root, { isDev, child }))),
+      ).toBe(warmError);
+      expect(
+        message(await compile(createCompiler(root, { isDev: !isDev, child }))),
       ).toBe(warmError);
       await writeFile(entry, changed);
       expect(
-        (await compile(createCompiler(root, { isDev }))).hasErrors(),
+        (await compile(createCompiler(root, { isDev, child }))).hasErrors(),
       ).toBeFalsy();
       expect(await snapshot()).toEqual(warm);
     },

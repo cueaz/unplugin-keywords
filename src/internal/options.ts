@@ -19,6 +19,7 @@ export function validateOptions(options: unknown): asserts options is Options {
   if (
     typeof options !== 'object' ||
     options === null ||
+    Array.isArray(options) ||
     !('isDev' in options) ||
     typeof options.isDev !== 'boolean' ||
     !('secret' in options) ||
@@ -34,7 +35,10 @@ export function validateOptions(options: unknown): asserts options is Options {
   if (
     exportMap !== undefined &&
     typeof exportMap !== 'boolean' &&
-    (typeof exportMap !== 'string' || !exportMap || exportMap.includes('\0'))
+    (typeof exportMap !== 'string' ||
+      !exportMap ||
+      !exportMap.isWellFormed() ||
+      exportMap.includes('\0'))
   ) {
     throw new KeywordError(
       'INVALID_OPTIONS',
