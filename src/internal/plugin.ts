@@ -17,9 +17,11 @@ import {
 } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseSync, types as t } from '@babel/core';
+import type { OutputBundle as RolldownOutputBundle } from 'rolldown';
 import type { OutputBundle as RollupOutputBundle } from 'rollup';
 import type { UnpluginFactory } from 'unplugin';
 import { KeywordAllocation, keywordMapHeader } from './allocation.js';
+import { type ChunkImports, reconcileKeywordImports } from './chunk-pruning.js';
 import { PLUGIN_NAME, VIRTUAL_MODULE_ID } from './constants.js';
 import { DeclarationInventory } from './declaration-inventory.js';
 import { KeywordError } from './diagnostics.js';
@@ -45,10 +47,6 @@ import {
 import { type NativeCompiler, NativeKeywordBuild } from './native-keywords.js';
 import { type Options, validateOptions } from './options.js';
 import { type SetupPlugin, supportsFramework } from './registration.js';
-import {
-  type ChunkImports,
-  reconcileKeywordImports,
-} from './rollup-branches.js';
 import {
   bundleParserOptions,
   extractSourceKeywords,
@@ -204,6 +202,7 @@ const originalObjectChecks = (
 interface KeywordProject {
   root: string;
   serve?: boolean;
+  treeshake?: boolean;
   inventory?: () => DeclarationInventory;
   inventoryScope?: string;
   onError?: (error: unknown) => void;
@@ -430,7 +429,46 @@ export const createKeywordPlugin = (
     const file = mapPath();
     if (file) await writeText(file, allocation(context).mapText(), mapHeader);
   };
+  let treeShaking = project?.treeshake !== false;
   const outputHooks = {
+    options(input: { treeshake?: unknown }) {
+      treeShaking = input.treeshake !== false;
+    },
+    renderStart(
+      output: { format: string; plugins: readonly unknown[] },
+      input: { treeshake?: unknown; plugins: readonly unknown[] },
+    ) {
+      discardedImports.delete(output);
+      const plugins = [...input.plugins, ...output.plugins];
+      const isKeywordPlugin = (plugin: unknown): boolean =>
+        typeof plugin === 'object' &&
+        plugin !== null &&
+        'name' in plugin &&
+        plugin.name === PLUGIN_NAME;
+      // Vite wraps hook objects when adapting its environment to Rolldown.
+      const wrappedHook =
+        framework === 'vite' && plugins.filter(isKeywordPlugin).length === 1;
+      if (
+        output.format === 'es' &&
+        treeShaking &&
+        input.treeshake !== false &&
+        !plugins.some((plugin) => {
+          if (typeof plugin !== 'object' || !plugin) return false;
+          if ('renderDynamicImport' in plugin && plugin.renderDynamicImport)
+            return true;
+          const hook = 'generateBundle' in plugin && plugin.generateBundle;
+          return (
+            hook !== outputHooks.generateBundle &&
+            !(wrappedHook && isKeywordPlugin(plugin)) &&
+            typeof hook === 'object' &&
+            hook !== null &&
+            'order' in hook &&
+            hook.order === 'post'
+          );
+        })
+      )
+        discardedImports.set(output, new Map());
+    },
     renderChunk: {
       order: 'pre' as const,
       handler(
@@ -462,7 +500,10 @@ export const createKeywordPlugin = (
       ) {
         const discarded = discardedImports.get(options);
         if (discarded?.size)
-          reconcileKeywordImports(bundle as RollupOutputBundle, discarded);
+          reconcileKeywordImports(
+            bundle as RollupOutputBundle | RolldownOutputBundle,
+            discarded,
+          );
         verifyOutput(bundle);
         verifyMap(mapPath(), options, bundle);
         if (!isWrite) await writeMap(this);
@@ -522,20 +563,6 @@ export const createKeywordPlugin = (
       moduleParsed: rememberParsed,
       shouldTransformCachedModule: restoreCachedRoutes,
       ...outputHooks,
-      renderStart(output, input) {
-        if (
-          output.format === 'es' &&
-          input.treeshake !== false &&
-          ![...input.plugins, ...output.plugins].some(
-            ({ renderDynamicImport, generateBundle }) =>
-              renderDynamicImport ||
-              (generateBundle !== outputHooks.generateBundle &&
-                typeof generateBundle === 'object' &&
-                generateBundle.order === 'post'),
-          )
-        )
-          discardedImports.set(output, new Map());
-      },
       buildEnd(error) {
         if (!error) completeOutput(this, this.getModuleIds());
         return flushDeclarations(error, this.getModuleIds());

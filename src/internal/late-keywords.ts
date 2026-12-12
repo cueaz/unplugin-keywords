@@ -6,9 +6,9 @@
 
 import { types as t, transformSync } from '@babel/core';
 import type { KeywordAllocation } from './allocation.js';
+import { type ChunkImports, trackKeywordImports } from './chunk-pruning.js';
 import { KeywordError } from './diagnostics.js';
 import { keywordDigest } from './hash.js';
-import { type ChunkImports, trackKeywordImports } from './rollup-branches.js';
 import { bundleParserOptions } from './transform.js';
 
 const prefix = 'unplugin-keywords:pending:';
@@ -60,7 +60,7 @@ export class LateKeywords {
     file: string,
     allocation: KeywordAllocation,
     sourcemap: boolean,
-    rollup?: {
+    pruning?: {
       chunk: ChunkImports;
       chunks: Readonly<Record<string, unknown>>;
       discarded: Map<string, Set<string>>;
@@ -85,16 +85,16 @@ export class LateKeywords {
           visitor: {
             Program: {
               exit(path) {
-                if (!rollup?.chunk.dynamicImports.length) return;
+                if (!pruning?.chunk.dynamicImports.length) return;
                 const imports = trackKeywordImports(
                   path,
                   literals,
-                  rollup.chunk,
-                  rollup.chunks,
+                  pruning.chunk,
+                  pruning.chunks,
                   (start, end) => edits.push({ start, end, value: '(void 0)' }),
                 );
                 if (imports.size)
-                  rollup.discarded.set(rollup.chunk.fileName, imports);
+                  pruning.discarded.set(pruning.chunk.fileName, imports);
               },
             },
             CallExpression: (path) => {

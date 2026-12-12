@@ -258,34 +258,32 @@ for (const engine of ['rollup', 'rolldown'] as const) {
             !chunk.code.includes('unplugin-keywords:pending:'),
         ),
       ).toBeTruthy();
-      if (engine === 'rollup') {
-        expect(output).toHaveLength(2);
-        const entryChunk = output.find(
-          (chunk) => chunk.type === 'chunk' && chunk.isEntry,
-        );
-        expect(
-          entryChunk?.type === 'chunk' && entryChunk.dynamicImports,
-        ).toEqual([expect.stringMatching(/^yes-/)]);
-        const mapped = await bundle.generate({
-          format: 'es',
-          entryFileNames: '[name].mjs',
-          chunkFileNames: '[name]-[hash].mjs',
-          sourcemap: true,
-        });
-        expect(mapped.output.map((item) => item.fileName).sort()).toEqual([
-          'entry.mjs',
-          'entry.mjs.map',
-          expect.stringMatching(/^yes-.*\.mjs$/),
-          expect.stringMatching(/^yes-.*\.mjs\.map$/),
-        ]);
-        const named = await bundle.generate({
-          format: 'es',
-          chunkFileNames: '[name].js',
-        });
-        expect(
-          named.output.some((item) => item.fileName === 'no.js'),
-        ).toBeTruthy();
-      }
+      expect(output).toHaveLength(2);
+      const entryChunk = output.find(
+        (chunk) => chunk.type === 'chunk' && chunk.isEntry,
+      );
+      expect(entryChunk?.type === 'chunk' && entryChunk.dynamicImports).toEqual(
+        [expect.stringMatching(/^yes-/)],
+      );
+      const mapped = await bundle.generate({
+        format: 'es',
+        entryFileNames: '[name].mjs',
+        chunkFileNames: '[name]-[hash].mjs',
+        sourcemap: true,
+      });
+      expect(mapped.output.map((item) => item.fileName).sort()).toEqual([
+        'entry.mjs',
+        'entry.mjs.map',
+        expect.stringMatching(/^yes-.*\.mjs$/),
+        expect.stringMatching(/^yes-.*\.mjs\.map$/),
+      ]);
+      const named = await bundle.generate({
+        format: 'es',
+        chunkFileNames: '[name].js',
+      });
+      expect(
+        named.output.some((item) => item.fileName === 'no.js'),
+      ).toBeTruthy();
     } finally {
       await bundle.close();
     }
@@ -304,16 +302,112 @@ for (const engine of ['rollup', 'rolldown'] as const) {
   });
 }
 
-for (const kind of [
+test.for([
+  { minify: true, manifest: false, ssrManifest: false },
+  { minify: false, manifest: false, ssrManifest: false },
+  { minify: true, manifest: true, ssrManifest: true },
+])(
+  'Vite keeps the HTML entry and live preload dependencies ($minify, $manifest)',
+  async (options, test) => {
+    const root = await realpath(
+      await mkdtemp(join(tmpdir(), 'keyword-vite-split-')),
+    );
+    test.onTestFinished(() => rm(root, { recursive: true, force: true }));
+    const first = JSON.stringify(createCounter(secret)('choice'));
+    await Promise.all([
+      writeFile(
+        join(root, 'index.html'),
+        '<script type="module" src="/entry.js"></script>',
+      ),
+      writeFile(
+        join(root, 'entry.js'),
+        `import * as K from '~keywords'; globalThis.choice = K.choice === ${first} ? import('./yes.js') : import('./no.js');`,
+      ),
+      writeFile(
+        join(root, 'yes.js'),
+        "import './yes.css'; export const selected = true;",
+      ),
+      writeFile(join(root, 'yes.css'), ':root { color: green; }'),
+      writeFile(join(root, 'no.js'), 'export const selected = false;'),
+    ]);
+    const built = await buildVite({
+      base: './',
+      configFile: false,
+      logLevel: 'silent',
+      root,
+      plugins: [viteKeywords({ isDev: false, secret })],
+      build: { ...options, write: false, sourcemap: true },
+    });
+    const generated = Array.isArray(built) ? built[0] : built;
+    expect.assert(generated && 'output' in generated);
+    const files = generated.output.map((item) => item.fileName);
+    const entry = generated.output.find(
+      (item) => item.type === 'chunk' && item.isEntry,
+    );
+    expect.assert(entry?.type === 'chunk');
+    expect(entry.dynamicImports).toEqual([
+      expect.stringMatching(/^assets\/yes-.*\.js$/),
+    ]);
+    const [live] = entry.dynamicImports;
+    expect(files).toEqual(
+      expect.arrayContaining([
+        'index.html',
+        live,
+        `${live}.map`,
+        expect.stringMatching(/^assets\/yes-.*\.css$/),
+      ]),
+    );
+    expect(entry.code).toContain('yes-');
+    expect(entry.code).not.toContain('no-');
+    const dead = files.find((file) => /^assets\/no-.*\.js$/.test(file));
+    if (options.manifest) {
+      expect.assert(dead);
+      for (const manifest of [
+        '.vite/manifest.json',
+        '.vite/ssr-manifest.json',
+      ]) {
+        const item = generated.output.find(
+          (item) => item.fileName === manifest,
+        );
+        expect.assert(
+          item?.type === 'asset' && typeof item.source === 'string',
+        );
+        expect(item.source).toContain(dead);
+      }
+      expect(files).toContain(`${dead}.map`);
+    } else {
+      expect(files).not.toEqual(
+        expect.arrayContaining([
+          expect.stringMatching(/^assets\/no-.*\.js(?:\.map)?$/),
+        ]),
+      );
+    }
+  },
+);
+
+const chunkConsumers = [
   'second entry',
   'second import',
   'computed import',
-  'custom dynamic import hook',
+  'computed import from a second entry',
+  'emitted entry',
   'manifest',
   'post manifest',
   'disabled tree shaking',
-] as const) {
-  test(`keeps a Rollup chunk with a surviving consumer or explicit retention (${kind})`, async (test) => {
+] as const;
+
+test.for([
+  ...chunkConsumers.flatMap(
+    (kind) =>
+      [
+        ['rollup', kind],
+        ['rolldown', kind],
+      ] as const,
+  ),
+  ['rollup', 'custom dynamic import hook'] as const,
+])(
+  '%s keeps a chunk with a surviving consumer or explicit retention (%s)',
+  async ([engine, kind], test) => {
     const root = await realpath(
       await mkdtemp(join(tmpdir(), 'keyword-chunk-retention-')),
     );
@@ -334,46 +428,102 @@ for (const kind of [
           : []),
       ].join('\n'),
     );
-    await writeFile(alternate, "export const load = () => import('./no.js');");
+    await writeFile(
+      alternate,
+      kind === 'computed import from a second entry'
+        ? 'export const load = (path) => import(path);'
+        : "export const load = () => import('./no.js');",
+    );
     await writeFile(join(root, 'yes.js'), 'export const selected = true;');
     await writeFile(join(root, 'no.js'), 'export const selected = false;');
-    const bundle = await rollup({
-      input: kind === 'second entry' ? [input, alternate] : input,
+    const config = {
+      input:
+        kind === 'second entry' ||
+        kind === 'computed import from a second entry'
+          ? [input, alternate]
+          : input,
       treeshake: kind !== 'disabled tree shaking',
-      plugins: [
-        rollupKeywords({ isDev: false, secret }),
-        ...(kind === 'custom dynamic import hook'
-          ? [
-              {
-                name: 'custom-dynamic-import',
-                renderDynamicImport: () => ({ left: 'import(', right: ')' }),
-              },
-            ]
-          : []),
-        {
-          name: 'retain-manifest-target',
-          generateBundle: {
-            ...(kind === 'post manifest' && { order: 'post' }),
-            handler(_options, bundle) {
-              if (kind !== 'manifest' && kind !== 'post manifest') return;
-              const target = Object.values(bundle).find(
-                (item) =>
-                  item.type === 'chunk' && item.fileName.startsWith('no-'),
-              );
-              this.emitFile({
-                type: 'asset',
-                fileName: 'manifest.json',
-                source: JSON.stringify({ alternate: target?.fileName }),
-              });
-            },
+    };
+    const consumer = {
+      name: 'retain-chunk',
+      buildStart(this: {
+        emitFile(chunk: {
+          type: 'chunk';
+          id: string;
+          fileName: string;
+        }): string;
+      }) {
+        if (kind === 'emitted entry')
+          this.emitFile({
+            type: 'chunk',
+            id: join(root, 'no.js'),
+            fileName: 'public-fallback.js',
+          });
+      },
+      generateBundle: {
+        ...(kind === 'post manifest' && { order: 'post' as const }),
+        handler(
+          this: {
+            emitFile(asset: {
+              type: 'asset';
+              fileName: string;
+              source: string;
+            }): string;
           },
+          _options: unknown,
+          output: Readonly<Record<string, { type: string; fileName: string }>>,
+        ) {
+          if (kind !== 'manifest' && kind !== 'post manifest') return;
+          const target = Object.values(output).find(
+            (item) => item.type === 'chunk' && item.fileName.startsWith('no-'),
+          );
+          this.emitFile({
+            type: 'asset',
+            fileName: 'manifest.json',
+            source: JSON.stringify({ alternate: target?.fileName }),
+          });
         },
-      ],
-    });
+      },
+    };
+    const options = { isDev: false, secret };
+    const bundle =
+      engine === 'rollup'
+        ? await rollup({
+            ...config,
+            plugins: [
+              rollupKeywords(options),
+              consumer,
+              ...(kind === 'custom dynamic import hook'
+                ? [
+                    {
+                      name: 'custom-dynamic-import',
+                      renderDynamicImport: () => ({
+                        left: 'import(',
+                        right: ')',
+                      }),
+                    },
+                  ]
+                : []),
+            ],
+          })
+        : await rolldown({
+            ...config,
+            plugins: [rolldownKeywords(options), consumer],
+          });
     try {
-      const { output } = await bundle.generate({ format: 'es' });
+      const { output } = await bundle.generate({
+        format: 'es',
+        entryFileNames: '[name].js',
+        chunkFileNames: '[name]-[hash].js',
+      });
       expect(
-        output.some((item) => item.fileName.startsWith('no-')),
+        output.some((item) =>
+          kind === 'emitted entry'
+            ? item.fileName === 'public-fallback.js' &&
+              item.type === 'chunk' &&
+              item.isEntry
+            : item.fileName.startsWith('no-'),
+        ),
       ).toBeTruthy();
       const rootChunk = output.find(
         (item) => item.type === 'chunk' && item.fileName === 'entry.js',
@@ -391,8 +541,8 @@ for (const kind of [
     } finally {
       await bundle.close();
     }
-  });
-}
+  },
+);
 
 test('Rollup prunes dead imports across control flow without erasing effects or hoists', async (test) => {
   const root = await realpath(

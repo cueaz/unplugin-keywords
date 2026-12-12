@@ -172,7 +172,7 @@ Build the final artifact with `bazel build //app:bundle`. The bundle is written 
 
 Rolldown uses the same Bazel target layout as Rollup. Link Rolldown and register `unplugin-keywords/rolldown` in its plugin list. See the [runtime target](../test/bazel-fixture/packages/runtime/BUILD.bazel) and [bundler entry point](../test/bazel-fixture/bundle.mts).
 
-Webpack and Rspack give the optimizer the final local keys. Rollup and Rolldown finalize them during rendering. Rollup can remove unreferenced, hash-named ESM chunks when finalized `K` values make their imports provably unreachable. Computed imports and custom import renderers can keep extra chunks in the outputs.
+Webpack and Rspack give the optimizer the final local keys. Rollup and Rolldown finalize them during rendering and can remove unreferenced, hash-named ESM chunks when finalized `K` values make their imports provably unreachable. Computed imports, custom import renderers, and references in other output files can keep chunks in the bundle.
 
 ### Export a private keyword map
 
