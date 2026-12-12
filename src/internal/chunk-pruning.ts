@@ -19,6 +19,7 @@ type FileDependencies = ReadonlyMap<string, ReadonlySet<string>>;
 export interface OutputResources {
   links: FileDependencies;
   entryAssets: ReadonlySet<string>;
+  workerAssets?: ReadonlySet<string>;
 }
 
 export interface OutputPruner {
@@ -281,6 +282,13 @@ const literalSpecifier = (source: t.Node): string | undefined => {
   return undefined;
 };
 
+const portableFileName = /^[\w.~-]+$/;
+const decodePathCharacters = (value: string): string =>
+  value.replace(/%([\da-f]{2})/gi, (encoded, hex: string) => {
+    const character = String.fromCharCode(Number.parseInt(hex, 16));
+    return portableFileName.test(character) ? character : encoded;
+  });
+
 export const trackKeywordImports = (
   program: NodePath<t.Program>,
   markers: WeakSet<t.StringLiteral>,
@@ -344,7 +352,7 @@ const remainingImports = (chunk: GeneratedChunk): Set<string> | undefined => {
       const specifier = literalSpecifier(node.source);
       if (specifier === undefined) return t.traverseFast.stop;
       const path = specifier.split(/[?#]/, 1)[0]!;
-      imports.add(posix.basename(path));
+      imports.add(decodePathCharacters(posix.basename(path)));
       return undefined;
     });
     return dynamic ? undefined : imports;
@@ -479,7 +487,7 @@ interface FileNamePrefix {
   files?: string[];
 }
 
-const fileReferences = (files: Iterable<string>) => {
+export const fileReferences = (files: Iterable<string>) => {
   const root: FileNamePrefix = { children: new Map() };
   for (const file of files) {
     let prefix = root;
@@ -494,7 +502,8 @@ const fileReferences = (files: Iterable<string>) => {
     prefix.files ??= [];
     prefix.files.push(file);
   }
-  return function* (text: string) {
+  return function* (source: string) {
+    const text = source.includes('%') ? decodePathCharacters(source) : source;
     for (let start = 0; start < text.length; start++) {
       let prefix = root;
       for (let end = start; end < text.length; end++) {
@@ -534,7 +543,7 @@ const removeDiscardedChunks = (
       !chunk.isEntry &&
       !('isImplicitEntry' in chunk && chunk.isImplicitEntry) &&
       // Custom names with URL-escaped characters can be referenced by plugins.
-      /^[\w.~-]+$/.test(posix.basename(chunk.fileName)) &&
+      portableFileName.test(posix.basename(chunk.fileName)) &&
       chunk.preliminaryFileName !== chunk.fileName
     )
       prunable.add(chunk.fileName);
@@ -549,9 +558,9 @@ const removeDiscardedChunks = (
       continue;
     if (
       candidates.has(item.fileName) &&
-      item.names.length === 1 &&
-      item.originalFileNames.length === 1 &&
-      /^[\w.~-]+$/.test(posix.basename(item.fileName))
+      ((item.names.length === 1 && item.originalFileNames.length === 1) ||
+        resources?.workerAssets?.has(item.fileName)) &&
+      portableFileName.test(posix.basename(item.fileName))
     )
       prunable.add(item.fileName);
     else roots.add(item.fileName);

@@ -15,11 +15,28 @@ import { keywordCandidate } from './internal/transform.js';
 import { keywordVirtualId } from './internal/virtual-keywords.js';
 import { DevKeywordSession } from './internal/vite-keywords.js';
 import { viteOutputPruner } from './internal/vite-output.js';
+import {
+  captureViteWorkerOutput,
+  ViteWorkerOutputs,
+} from './internal/vite-worker-output.js';
 
 const adapter = createUnplugin<Options, false>(unpluginFactory).vite;
 const keywords = (options: Options): Plugin => {
   const registration = adapter(options);
   const inventories = new WeakMap<ResolvedConfig, DeclarationInventory>();
+  // Vite shares the application's resolved worker options with its workers.
+  const workerOutputs = new WeakMap<
+    ResolvedConfig['worker'],
+    ViteWorkerOutputs
+  >();
+  const workersFor = ({ worker }: ResolvedConfig): ViteWorkerOutputs => {
+    let current = workerOutputs.get(worker);
+    if (!current) {
+      current = new ViteWorkerOutputs();
+      workerOutputs.set(worker, current);
+    }
+    return current;
+  };
   const devSessions = new WeakMap<ResolvedConfig, DevKeywordSession>();
   const devSession = (config: ResolvedConfig) => {
     let session = devSessions.get(config);
@@ -35,6 +52,26 @@ const keywords = (options: Options): Plugin => {
     );
 
   registration.sharedDuringBuild = true;
+  const configHook = registration.config;
+  registration.config = {
+    ...(typeof configHook === 'object' && configHook),
+    async handler(config, env) {
+      const configure =
+        typeof configHook === 'function' ? configHook : configHook?.handler;
+      const result = await configure?.call(this, config, env);
+      if (env.command !== 'build') return result;
+      return {
+        ...result,
+        worker: {
+          ...result?.worker,
+          plugins: () => [
+            ...(result?.worker?.plugins?.() ?? []),
+            captureViteWorkerOutput(workersFor),
+          ],
+        },
+      };
+    },
+  };
   registration.configureVitest = ({ defineCacheKeyGenerator }) => {
     // Keyword transforms register bindings and collision checks in this session.
     defineCacheKeyGenerator?.(({ id, sourceCode }) => {
@@ -95,6 +132,7 @@ const keywords = (options: Options): Plugin => {
                 {
                   root: config.root,
                   base: environment.config.base,
+                  workers: workersFor(config),
                   ...(build.manifest && {
                     manifest:
                       build.manifest === true
