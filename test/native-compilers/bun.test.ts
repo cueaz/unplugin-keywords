@@ -202,6 +202,48 @@ test('reports the same Bun collision when unrelated sources load in reverse orde
   });
 });
 
+test.for([false, true])(
+  'Bun agrees before and after repeated builds across a fixed collision (isDev: %s)',
+  async (isDev) => {
+    const token = createHasher('fixture')('wire') + (isDev ? '' : '.wire');
+    const source =
+      "import * as K from '~keywords'; export const token = K.field;";
+    const invalid = `import * as PK from '~keywords/public';\nexport const result = { ...{ ${JSON.stringify(token)}: 1 }, [PK.wire]: 2 };`;
+    const build = await project(source);
+    const entry = new URL('../../dist/bun.js', import.meta.url).href;
+    const script = `
+    import keywords from ${JSON.stringify(entry)};
+    const { root, entrypoints, source, invalid, isDev } = JSON.parse(await Bun.stdin.text());
+    const plugin = keywords({ isDev, secret: 'fixture' });
+    async function build(plugin, source) {
+      await Bun.write(entrypoints[0], source);
+      try {
+        const result = await Bun.build({ root, entrypoints, plugins: [plugin] });
+        return await result.outputs[0].text();
+      } catch (error) {
+        return String(error.errors?.[0] ?? error).match(/\\[COLLISION\\][^\\n]*/)?.[0] ?? String(error);
+      }
+    }
+    const first = await build(plugin, source);
+    const warm = await build(plugin, invalid);
+    const cold = await build(keywords({ isDev, secret: 'fixture' }), invalid);
+    const recovered = await build(plugin, source);
+    console.log(JSON.stringify({ first, warm, cold, recovered }));
+  `;
+    const { first, warm, cold, recovered } = JSON.parse(
+      execFileSync('bun', ['--eval', script], {
+        encoding: 'utf8',
+        input: JSON.stringify({ ...build, source, invalid, isDev }),
+        timeout: 30_000,
+      }),
+    );
+    expect(first).toMatch(/export/);
+    expect(warm).toMatch(/\[COLLISION\].*one object/);
+    expect(cold).toBe(warm);
+    expect(recovered).toBe(first);
+  },
+);
+
 test('rejects an external keyword binding before publishing the bundle', async () => {
   const options = await project(
     "import * as K from '~keywords'; export const value = K.internalField;",

@@ -5,6 +5,7 @@
   "devDependencies": {
     "@rsbuild/core": "2.1.1",
     "@rspack/core": "2.1.1",
+    "playwright-core": "1.62.1",
     "webpack": "5.112.2"
   }
 }

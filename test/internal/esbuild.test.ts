@@ -13,6 +13,41 @@ import keywords from '../../src/esbuild.js';
 
 describe('esbuild keyword integration', () => {
   it.for([
+    { write: true },
+    { write: false, metafile: true },
+    { write: false, splitting: true },
+    { write: false, entryNames: '[name]-[hash]' },
+  ] as const)(
+    'rejects an output layout that cannot finalize local keywords ($0)',
+    async (layout, { onTestFinished }) => {
+      const root = await mkdtemp(join(tmpdir(), 'esbuild-output-layout-'));
+      onTestFinished(() => rm(root, { recursive: true, force: true }));
+      const entry = join(root, 'entry.js');
+      const outdir = join(root, 'dist');
+      await writeFile(entry, "export { field } from '~keywords';");
+      const buildOptions = {
+        absWorkingDir: root,
+        entryPoints: [entry],
+        outdir,
+        bundle: true,
+        format: 'esm' as const,
+        logLevel: 'silent' as const,
+        ...layout,
+      };
+      for (const isDev of [false, true])
+        await expect(
+          build({
+            ...buildOptions,
+            plugins: [keywords({ isDev, secret: 'fixture' })],
+          }),
+        ).rejects.toThrow(/\[INVALID_OPTIONS\].*esbuild local keywords/);
+      await expect(readFile(join(outdir, 'entry.js'))).rejects.toMatchObject({
+        code: 'ENOENT',
+      });
+    },
+  );
+
+  it.for([
     { format: 'esm', metafile: false },
     { format: 'cjs', metafile: false },
     { format: 'esm', metafile: true },
@@ -67,7 +102,7 @@ describe('esbuild keyword integration', () => {
     const outfile = join(root, 'out.js');
     await writeFile(
       entry,
-      "import * as K from '~keywords'; export const value = K.privateField;",
+      "import * as PK from '~keywords/public'; export const value = PK.privateField;",
     );
     const keywordPlugin = keywords({ isDev: false, secret: 'fixture' });
     const external = {
@@ -120,7 +155,7 @@ describe('esbuild keyword integration', () => {
     const entry = join(root, 'entry.js');
     await writeFile(
       entry,
-      "export { privateField as token } from '~keywords';",
+      "export { privateField as token } from '~keywords/public';",
     );
     await expect(
       build({

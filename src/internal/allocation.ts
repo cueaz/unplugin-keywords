@@ -49,10 +49,10 @@ const propertyCollision = (
       withKeyword.add(destination);
   const withFixed = new Set(fromFixed);
   for (const index of withFixed) {
-    const { line, column, spreadInto } = graph.objects[index]!;
+    const { file, line, column, spreadInto } = graph.objects[index]!;
     if (withKeyword.has(index))
       return {
-        file: graph.file,
+        file: file ?? graph.file,
         ...(line !== undefined && { line, column: column ?? 0 }),
       };
     for (const destination of spreadInto) withFixed.add(destination);
@@ -84,7 +84,8 @@ export class KeywordAllocation {
   readonly #local;
   readonly #public;
   readonly #baseTokens = new Set<string>();
-  readonly #emittedTokens: Set<string>;
+  readonly #debugTokens = new Set<string>();
+  readonly #skipped = new Set<string>();
   readonly #values = {
     local: new Map<string, string>(),
     public: new Map<string, string>(),
@@ -107,7 +108,6 @@ export class KeywordAllocation {
       (token) => token.length === publicTokenLength,
     );
     this.#public = derivePublicToken(secret);
-    this.#emittedTokens = isDev ? new Set() : this.#baseTokens;
   }
 
   setObjectChecks(id: string, graph?: ObjectPropertyGraph): void {
@@ -125,28 +125,29 @@ export class KeywordAllocation {
       for (const { namespace, key } of object.keywords)
         addIndex(keywords[namespace], key, index);
     }
-    const pending = new Set<PendingPropertyCheck>();
     for (const namespace of ['local', 'public'] as const) {
       for (const [key, objects] of keywords[namespace]) {
         const check = { id, namespace, key, graph, fixed, objects };
         const value = this.#values[namespace].get(key);
-        if (value === undefined) pending.add(check);
-        else verifyProperty(check, value);
+        if (value !== undefined) {
+          verifyProperty(check, value);
+          verifyProperty(check, this.#debug(namespace, key, value));
+        }
+        if (this.#complete) continue;
+        let siblings = this.#properties[namespace].get(key);
+        if (!siblings) {
+          siblings = new Set();
+          this.#properties[namespace].set(key, siblings);
+        }
+        siblings.add(check);
+        let module = this.#modules.get(id);
+        if (!module) {
+          module = new Set();
+          this.#modules.set(id, module);
+        }
+        module.add(check);
       }
     }
-    if (!pending.size) return;
-
-    for (const check of pending) {
-      const { namespace, key } = check;
-      const properties = this.#properties[namespace];
-      let siblings = properties.get(key);
-      if (!siblings) {
-        siblings = new Set();
-        properties.set(key, siblings);
-      }
-      siblings.add(check);
-    }
-    this.#modules.set(id, pending);
   }
 
   removeObjectChecks(file: string): void {
@@ -171,18 +172,20 @@ export class KeywordAllocation {
     if (!checks) return;
     let first: ReturnType<typeof propertyCollision>;
     for (const check of checks) {
-      const location = propertyCollision(check, value);
-      if (
-        location &&
-        (!first ||
-          location.file < first.file ||
-          (location.file === first.file &&
-            (location.line ?? 0) < (first.line ?? 0)) ||
-          (location.file === first.file &&
-            location.line === first.line &&
-            (location.column ?? 0) < (first.column ?? 0)))
-      )
-        first = location;
+      for (const token of [value, this.#debug(namespace, key, value)]) {
+        const location = propertyCollision(check, token);
+        if (
+          location &&
+          (!first ||
+            location.file < first.file ||
+            (location.file === first.file &&
+              (location.line ?? 0) < (first.line ?? 0)) ||
+            (location.file === first.file &&
+              location.line === first.line &&
+              (location.column ?? 0) < (first.column ?? 0)))
+        )
+          first = location;
+      }
     }
     if (first)
       throw new KeywordError(
@@ -190,13 +193,16 @@ export class KeywordAllocation {
         'A generated keyword and a fixed key produce the same property on one object.',
         { location: first },
       );
-    for (const check of checks) this.#removeCheck(check);
+  }
+
+  #debug(namespace: Namespace, key: string, base: string): string {
+    return namespace === 'raw'
+      ? base
+      : `${base}${DEBUG_SEPARATOR}${debugSuffix(key)}`;
   }
 
   #emitted(namespace: Namespace, key: string, base: string): string {
-    return this.isDev && namespace !== 'raw'
-      ? `${base}${DEBUG_SEPARATOR}${debugSuffix(key)}`
-      : base;
+    return this.isDev ? this.#debug(namespace, key, base) : base;
   }
 
   fixedValue(namespace: Exclude<Namespace, 'local'>, key: string): string {
@@ -208,13 +214,14 @@ export class KeywordAllocation {
   }
 
   #canAssign(key: string, base: string): boolean {
-    const emitted = this.#emitted('local', key, base);
-    if (this.#baseTokens.has(base) || this.#emittedTokens.has(emitted))
+    const debug = this.#debug('local', key, base);
+    if (this.#baseTokens.has(base) || this.#debugTokens.has(debug))
       return false;
     const checks = this.#properties.local.get(key);
     if (checks)
       for (const check of checks)
-        if (propertyCollision(check, emitted)) return false;
+        if (propertyCollision(check, base) || propertyCollision(check, debug))
+          return false;
     return true;
   }
 
@@ -222,25 +229,50 @@ export class KeywordAllocation {
     for (const key of [...keys.raw].sort()) this.value('raw', key);
     for (const key of [...keys.public].sort()) this.value('public', key);
     if (strategy === 'prefix') this.#assignPrefixes(keys.local);
-    else {
-      const skipped = new Set<string>();
-      for (const key of [...keys.local].sort()) {
-        let token: string | undefined;
-        for (const candidate of skipped) {
-          if (!this.#canAssign(key, candidate)) continue;
-          skipped.delete(candidate);
-          token = candidate;
-          break;
-        }
-        while (token === undefined) {
-          const candidate = this.#local();
-          if (this.#canAssign(key, candidate)) token = candidate;
-          else if (!this.#baseTokens.has(candidate)) skipped.add(candidate);
-        }
-        this.#save('local', key, token);
+    else for (const key of [...keys.local].sort()) this.addLocal(key);
+    this.#complete = true;
+    this.#modules.clear();
+    this.#properties.local.clear();
+    this.#properties.public.clear();
+    this.#skipped.clear();
+  }
+
+  addLocal(key: string): string {
+    const current = this.#values.local.get(key);
+    if (current !== undefined) return this.#emitted('local', key, current);
+    for (const candidate of this.#skipped) {
+      if (this.#baseTokens.has(candidate)) this.#skipped.delete(candidate);
+      else if (this.#canAssign(key, candidate)) {
+        this.#skipped.delete(candidate);
+        return this.#save('local', key, candidate);
       }
     }
-    this.#complete = true;
+    for (;;) {
+      const candidate = this.#local();
+      if (this.#canAssign(key, candidate))
+        return this.#save('local', key, candidate);
+      if (!this.#baseTokens.has(candidate)) this.#skipped.add(candidate);
+    }
+  }
+
+  retainLocals(previous: KeywordAllocation, keys: ReadonlySet<string>): void {
+    for (const [key, candidate] of previous.#values.local) {
+      if (
+        keys.has(key) &&
+        !this.#values.local.has(key) &&
+        this.#canAssign(key, candidate)
+      )
+        this.#save('local', key, candidate);
+    }
+  }
+
+  retainBindings(previous: KeywordAllocation, keys: KeywordSet): void {
+    for (const namespace of namespaces) {
+      for (const key of keys[namespace]) {
+        if (!this.#values[namespace].has(key))
+          this.#save(namespace, key, previous.#values[namespace].get(key)!);
+      }
+    }
   }
 
   #assignPrefixes(keys: Set<string>): void {
@@ -273,10 +305,7 @@ export class KeywordAllocation {
   value(namespace: Namespace, key: string): string {
     const values = this.#values[namespace];
     const cached = values.get(key);
-    if (cached !== undefined) {
-      this.#verifyObjects(namespace, key, cached);
-      return cached;
-    }
+    if (cached !== undefined) return this.#emitted(namespace, key, cached);
 
     if (this.#complete)
       throw new KeywordError(
@@ -293,19 +322,19 @@ export class KeywordAllocation {
   }
 
   #save(namespace: Namespace, key: string, base: string): string {
-    const emitted = this.#emitted(namespace, key, base);
-    if (this.#baseTokens.has(base) || this.#emittedTokens.has(emitted)) {
+    const debug = this.#debug(namespace, key, base);
+    if (this.#baseTokens.has(base) || this.#debugTokens.has(debug)) {
       throw new KeywordError(
         'COLLISION',
         'Two keyword bindings produce the same property. The build cannot preserve both values.',
       );
     }
 
+    this.#verifyObjects(namespace, key, base);
     this.#baseTokens.add(base);
-    this.#emittedTokens.add(emitted);
-    this.#values[namespace].set(key, emitted);
-    this.#verifyObjects(namespace, key, emitted);
-    return emitted;
+    this.#debugTokens.add(debug);
+    this.#values[namespace].set(key, base);
+    return this.#emitted(namespace, key, base);
   }
 
   *mapText(): Generator<string> {
@@ -316,7 +345,7 @@ export class KeywordAllocation {
       if (values.size) {
         let separator = '\n';
         for (const key of [...values.keys()].sort()) {
-          yield `${separator}    ${JSON.stringify(key)}: ${JSON.stringify(values.get(key))}`;
+          yield `${separator}    ${JSON.stringify(key)}: ${JSON.stringify(this.#emitted(namespace, key, values.get(key)!))}`;
           separator = ',\n';
         }
         yield '\n  ';

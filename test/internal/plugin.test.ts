@@ -88,7 +88,7 @@ describe('esbuild artifact boundaries', () => {
     const root = await project();
     await writeFile(
       join(root, 'entry.js'),
-      "export { privateArchitectureField as token } from '~keywords';",
+      "export { privateArchitectureField as token } from '~keywords/public';",
     );
     const matchingRequests: string[] = [];
     const result = await esbuildBuild({
@@ -679,7 +679,7 @@ describe('fixed keys in keyword objects', () => {
     }
   });
 
-  it('compares the actual emitted development key', async () => {
+  it('skips a local candidate occupied by either spelling', async () => {
     const root = await project();
     const input = join(root, 'entry.js');
     const plugin = () => rollupKeywords(root, { isDev: true, secret });
@@ -690,10 +690,13 @@ describe('fixed keys in keyword objects', () => {
     );
     const bundle = await rollup({ input, plugins: [plugin()] });
     try {
-      expect((await execute(bundle)).exports.result).toEqual({
-        [local]: 1,
-        [`${local}.field`]: 2,
-      });
+      const result = (await execute(bundle)).exports.result as Record<
+        string,
+        number
+      >;
+      expect(result[local]).toBe(1);
+      expect(result[`${local}.field`]).toBeUndefined();
+      expect(Object.values(result)).toEqual([1, 2]);
     } finally {
       await bundle.close();
     }
@@ -715,40 +718,64 @@ describe('fixed keys in keyword objects', () => {
     }
   });
 
-  it('recovers the same Vite SSR keyword after editing a colliding object', async () => {
-    const root = await project();
-    const input = join(root, 'entry.js');
-    const source = "import * as K from '~keywords';";
-    const token = `${local}.field`;
-    await writeFile(
-      input,
-      `${source} export const result = { "${token}": 1, [K.field]: 2 };`,
-    );
-    const server = await createServer({
-      root,
-      configFile: false,
-      logLevel: 'silent',
-      server: { middlewareMode: true, watch: null, ws: false },
-      optimizeDeps: { noDiscovery: true },
-      plugins: [viteKeywords({ isDev: true, secret })],
-    });
-    try {
-      await expect(server.ssrLoadModule('/entry.js')).rejects.toThrow(
-        collision,
-      );
+  it.each([false, true])(
+    'recovers from a fixed public collision in Vite SSR (isDev: %s)',
+    async (isDev) => {
+      const root = await project();
+      const input = join(root, 'entry.ts');
+      const source = "import * as PK from '~keywords/public';";
+      const token = `${publicToken}.field`;
       await writeFile(
         input,
-        `${source} export const result = { untouched: 1, [K.field]: 2 };`,
+        [
+          source,
+          '',
+          'interface Shape {',
+          '  value: string;',
+          '}',
+          '',
+          `export const result = { "${token}": 1, [PK.field]: 2 };`,
+        ].join('\n'),
       );
-      const { pluginContainer, moduleGraph } = server.environments.ssr;
-      await pluginContainer.watchChange(input, { event: 'update' });
-      moduleGraph.invalidateAll();
-      const updated = await server.ssrLoadModule('/entry.js');
-      expect(updated.result).toEqual({ untouched: 1, [token]: 2 });
-    } finally {
-      await server.close();
-    }
-  });
+      const plugin = () => viteKeywords({ isDev, secret });
+      const server = await createServer({
+        root,
+        configFile: false,
+        logLevel: 'silent',
+        server: { middlewareMode: true, watch: null, ws: false },
+        optimizeDeps: { noDiscovery: true },
+        plugins: [plugin()],
+      });
+      try {
+        await expect(server.ssrLoadModule('/entry.ts')).rejects.toThrow(
+          collision,
+        );
+        await expect(server.transformRequest('/entry.ts')).rejects.toThrow(
+          'entry.ts:7:23',
+        );
+        await expect(
+          viteBuild({
+            root,
+            configFile: false,
+            logLevel: 'silent',
+            plugins: [plugin()],
+            build: { write: false, rollupOptions: { input } },
+          }),
+        ).rejects.toThrow('entry.ts:7:23');
+        await writeFile(
+          input,
+          `${source} export const result = { untouched: 1, [PK.field]: 2 };`,
+        );
+        const { pluginContainer, moduleGraph } = server.environments.ssr;
+        await pluginContainer.watchChange(input, { event: 'update' });
+        moduleGraph.invalidateAll();
+        const updated = await server.ssrLoadModule('/entry.ts');
+        expect(updated.result).toEqual({ untouched: 1, [token]: 2 });
+      } finally {
+        await server.close();
+      }
+    },
+  );
 
   it('checks unchanged source after a cached Rollup build changes the seed', async () => {
     const root = await project();

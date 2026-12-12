@@ -21,6 +21,7 @@ export interface ObjectPropertyGraph {
     readonly fixed: readonly string[];
     readonly keywords: readonly ObjectKeyword[];
     readonly spreadInto: readonly number[];
+    readonly file?: string;
     readonly line?: number;
     readonly column?: number;
   }[];
