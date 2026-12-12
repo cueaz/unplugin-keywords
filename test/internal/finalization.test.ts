@@ -20,7 +20,11 @@ import { pathToFileURL } from 'node:url';
 import { rolldown, watch as watchRolldown } from 'rolldown';
 import { minifySync, transformSync } from 'rolldown/utils';
 import { rollup, watch as watchRollup } from 'rollup';
-import { build as buildVite } from 'vite';
+import {
+  build as buildVite,
+  type Manifest,
+  type Plugin as VitePlugin,
+} from 'vite';
 import { expect, test } from 'vitest';
 import { createCounter, createHasher } from '../../src/internal/hash.js';
 import rolldownKeywords from '../../src/rolldown.js';
@@ -302,13 +306,27 @@ for (const engine of ['rollup', 'rolldown'] as const) {
   });
 }
 
-test.for([
+test.for<{
+  minify: boolean;
+  manifest: boolean | string;
+  ssrManifest: boolean | string;
+  consumer?: 'asset' | 'later hook' | 'output hook';
+}>([
   { minify: true, manifest: false, ssrManifest: false },
   { minify: false, manifest: false, ssrManifest: false },
-  { minify: true, manifest: true, ssrManifest: true },
+  { minify: true, manifest: true, ssrManifest: false },
+  { minify: false, manifest: false, ssrManifest: true },
+  {
+    minify: true,
+    manifest: 'meta/client.json',
+    ssrManifest: 'meta/server.json',
+  },
+  { minify: false, manifest: true, ssrManifest: true, consumer: 'asset' },
+  { minify: true, manifest: true, ssrManifest: true, consumer: 'later hook' },
+  { minify: true, manifest: true, ssrManifest: true, consumer: 'output hook' },
 ])(
-  'Vite keeps the HTML entry and live preload dependencies ($minify, $manifest)',
-  async (options, test) => {
+  'Vite projects the surviving chunks into HTML and manifests ($minify, $manifest, $ssrManifest, $consumer)',
+  async ({ consumer, ...options }, test) => {
     const root = await realpath(
       await mkdtemp(join(tmpdir(), 'keyword-vite-split-')),
     );
@@ -330,13 +348,48 @@ test.for([
       writeFile(join(root, 'yes.css'), ':root { color: green; }'),
       writeFile(join(root, 'no.js'), 'export const selected = false;'),
     ]);
+    let referenced: string | undefined;
+    const record: VitePlugin = {
+      name: 'record-optional-chunk',
+      generateBundle: {
+        order: 'pre',
+        handler(_output, bundle) {
+          referenced = Object.keys(bundle).find((file) =>
+            /^assets\/no-.*\.js$/.test(file),
+          );
+        },
+      },
+    };
+    const reference: VitePlugin = {
+      name: 'publish-optional-chunk',
+      ...(consumer === 'later hook' && { enforce: 'post' }),
+      generateBundle() {
+        expect.assert(referenced);
+        this.emitFile({
+          type: 'asset',
+          fileName: 'independent.json',
+          source: JSON.stringify({ alternate: referenced }),
+        });
+      },
+    };
     const built = await buildVite({
       base: './',
       configFile: false,
       logLevel: 'silent',
       root,
-      plugins: [viteKeywords({ isDev: false, secret })],
-      build: { ...options, write: false, sourcemap: true },
+      plugins: [
+        viteKeywords({ isDev: false, secret }),
+        consumer && record,
+        consumer !== 'output hook' && consumer && reference,
+      ],
+      build: {
+        ...options,
+        write: false,
+        sourcemap: true,
+        ...(consumer === 'output hook' && {
+          rolldownOptions: { output: { plugins: [reference] } },
+        }),
+      },
     });
     const generated = Array.isArray(built) ? built[0] : built;
     expect.assert(generated && 'output' in generated);
@@ -359,31 +412,170 @@ test.for([
     );
     expect(entry.code).toContain('yes-');
     expect(entry.code).not.toContain('no-');
-    const dead = files.find((file) => /^assets\/no-.*\.js$/.test(file));
+    const alternateFiles = files.filter((file) =>
+      /^assets\/no-.*\.js(?:\.map)?$/.test(file),
+    );
+    expect(alternateFiles.sort()).toEqual(
+      consumer ? [referenced, `${referenced}.map`] : [],
+    );
+    const readManifest = (path: string): unknown => {
+      const item = generated.output.find((item) => item.fileName === path);
+      expect.assert(item?.type === 'asset');
+      return JSON.parse(item.source.toString());
+    };
     if (options.manifest) {
-      expect.assert(dead);
-      for (const manifest of [
-        '.vite/manifest.json',
-        '.vite/ssr-manifest.json',
-      ]) {
-        const item = generated.output.find(
-          (item) => item.fileName === manifest,
-        );
-        expect.assert(
-          item?.type === 'asset' && typeof item.source === 'string',
-        );
-        expect(item.source).toContain(dead);
+      const manifest = readManifest(
+        options.manifest === true ? '.vite/manifest.json' : options.manifest,
+      ) as Manifest;
+      expect(manifest['yes.js']).toMatchObject({
+        file: live,
+        css: [expect.stringMatching(/^assets\/yes-.*\.css$/)],
+      });
+      expect(manifest['index.html']?.file).toBe(entry.fileName);
+      expect(Object.hasOwn(manifest, 'no.js')).toBe(Boolean(consumer));
+      if (!consumer)
+        expect(manifest['index.html']?.dynamicImports).toEqual(['yes.js']);
+      for (const chunk of Object.values(manifest)) {
+        expect(files).toContain(chunk.file);
+        for (const dependency of [
+          ...(chunk.imports ?? []),
+          ...(chunk.dynamicImports ?? []),
+        ])
+          expect(Object.hasOwn(manifest, dependency)).toBe(true);
       }
-      expect(files).toContain(`${dead}.map`);
-    } else {
-      expect(files).not.toEqual(
-        expect.arrayContaining([
-          expect.stringMatching(/^assets\/no-.*\.js(?:\.map)?$/),
-        ]),
-      );
+    }
+    if (options.ssrManifest) {
+      const manifest = readManifest(
+        options.ssrManifest === true
+          ? '.vite/ssr-manifest.json'
+          : options.ssrManifest,
+      ) as Record<string, string[]>;
+      expect(
+        manifest['yes.js']?.map((file) => file.replace(/^\.\//, '')),
+      ).toContain(live);
+      expect(Object.hasOwn(manifest, 'no.js')).toBe(Boolean(consumer));
+      for (const file of Object.values(manifest).flat())
+        expect(files).toContain(file.replace(/^\.\//, ''));
     }
   },
 );
+
+test('Vite watch updates both manifests when the selected chunk changes', {
+  timeout: 15_000,
+}, async (test) => {
+  const root = await realpath(
+    await mkdtemp(join(tmpdir(), 'keyword-watch-manifest-')),
+  );
+  test.onTestFinished(() => rm(root, { recursive: true, force: true }));
+  const input = join(root, 'entry.js');
+  const value = JSON.stringify(createCounter(secret)('choice'));
+  const source = (operator: string) =>
+    `import * as K from '~keywords'; globalThis.choice = K.choice ${operator} ${value} ? import('./yes.js') : import('./no.js');`;
+  await Promise.all([
+    writeFile(
+      join(root, 'index.html'),
+      '<script type="module" src="/entry.js"></script>',
+    ),
+    writeFile(join(root, 'yes.js'), 'export const selected = true;'),
+    writeFile(join(root, 'no.js'), 'export const selected = false;'),
+    writeFile(input, source('===')),
+  ]);
+  const snapshots: {
+    files: string[];
+    manifest: string;
+    ssrManifest: string;
+  }[] = [];
+  const capture: VitePlugin = {
+    name: 'capture-manifest-output',
+    writeBundle(_output, bundle) {
+      const manifest = bundle['.vite/manifest.json'];
+      const ssrManifest = bundle['.vite/ssr-manifest.json'];
+      expect.assert(
+        manifest?.type === 'asset' && ssrManifest?.type === 'asset',
+      );
+      snapshots.push({
+        files: Object.keys(bundle).sort(),
+        manifest: manifest.source.toString(),
+        ssrManifest: ssrManifest.source.toString(),
+      });
+    },
+  };
+  // Vite 8 translates its Chokidar-compatible options to Rolldown polling.
+  const polling = {
+    buildDelay: 10,
+    chokidar: { usePolling: true, interval: 25 },
+  };
+  const build = (watch: boolean) =>
+    buildVite({
+      configFile: false,
+      root,
+      base: '/preview/',
+      logLevel: 'silent',
+      plugins: [viteKeywords({ isDev: false, secret }), capture],
+      build: {
+        write: true,
+        manifest: true,
+        ssrManifest: true,
+        minify: false,
+        sourcemap: true,
+        emptyOutDir: false,
+        outDir: join(root, 'dist'),
+        rolldownOptions: {
+          input,
+          output: {
+            dir: join(root, 'dist'),
+            format: 'es',
+            entryFileNames: '[name].mjs',
+            chunkFileNames: 'assets/[name]-[hash].mjs',
+          },
+        },
+        watch: watch ? polling : null,
+      },
+    });
+  const watcher = await build(true);
+  expect.assert('on' in watcher);
+  test.onTestFinished(() => watcher.close());
+  const errors: unknown[] = [];
+  await watcher.on('event', (event) => {
+    if (event.code === 'ERROR') errors.push(event.error);
+  });
+  const expectSelection = async (live: 'yes' | 'no', dead: 'yes' | 'no') => {
+    await expect
+      .poll(
+        () =>
+          errors.length ||
+          snapshots.some(({ files }) =>
+            files.some((file) => file.startsWith(`assets/${live}-`)),
+          ),
+        { timeout: 5_000 },
+      )
+      .toBeTruthy();
+    expect(errors).toEqual([]);
+    const snapshot = snapshots.at(-1);
+    expect.assert(snapshot);
+    expect(
+      snapshot.files.some((file) => file.startsWith(`assets/${dead}-`)),
+    ).toBe(false);
+    for (const manifest of [snapshot.manifest, snapshot.ssrManifest]) {
+      expect(manifest).toContain(`${live}.js`);
+      expect(manifest).not.toContain(`${dead}.js`);
+    }
+    return snapshot;
+  };
+  await expectSelection('yes', 'no');
+  await delay(125);
+  const next = join(root, 'entry.next');
+  await writeFile(next, source('!=='));
+  const time = new Date(Date.now() + 2_000);
+  await utimes(next, time, time);
+  await Promise.all([
+    rename(next, input),
+    writeFile(join(root, 'yes.js'), 'export const selected = "updated dead";'),
+  ]);
+  const watched = await expectSelection('no', 'yes');
+  await build(false);
+  expect(snapshots.at(-1)).toEqual(watched);
+});
 
 const chunkConsumers = [
   'second entry',

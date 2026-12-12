@@ -17,11 +17,14 @@ import {
 } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseSync, types as t } from '@babel/core';
-import type { OutputBundle as RolldownOutputBundle } from 'rolldown';
-import type { OutputBundle as RollupOutputBundle } from 'rollup';
 import type { UnpluginFactory } from 'unplugin';
 import { KeywordAllocation, keywordMapHeader } from './allocation.js';
-import { type ChunkImports, reconcileKeywordImports } from './chunk-pruning.js';
+import {
+  type ChunkImports,
+  type GeneratedBundle,
+  type OutputPruner,
+  reconcileKeywordImports,
+} from './chunk-pruning.js';
 import { PLUGIN_NAME, VIRTUAL_MODULE_ID } from './constants.js';
 import { DeclarationInventory } from './declaration-inventory.js';
 import { KeywordError } from './diagnostics.js';
@@ -208,6 +211,9 @@ interface KeywordProject {
   onError?: (error: unknown) => void;
   registration?: SetupPlugin;
   live?: ViteKeywords | undefined;
+  beforeManifest?: (
+    prune: OutputPruner,
+  ) => ((output: object, bundle: GeneratedBundle) => void) | undefined;
 }
 
 interface BunBuildOutput {
@@ -429,6 +435,13 @@ export const createKeywordPlugin = (
     const file = mapPath();
     if (file) await writeText(file, allocation(context).mapText(), mapHeader);
   };
+  const pruneOutput: OutputPruner = (output, bundle) => {
+    const discarded = discardedImports.get(output);
+    if (!discarded?.size) return;
+    discardedImports.delete(output);
+    reconcileKeywordImports(bundle, discarded);
+  };
+  const finalizeManifest = project?.beforeManifest?.(pruneOutput);
   let treeShaking = project?.treeshake !== false;
   const outputHooks = {
     options(input: { treeshake?: unknown }) {
@@ -498,12 +511,9 @@ export const createKeywordPlugin = (
         bundle: OutputBundle,
         isWrite: boolean,
       ) {
-        const discarded = discardedImports.get(options);
-        if (discarded?.size)
-          reconcileKeywordImports(
-            bundle as RollupOutputBundle | RolldownOutputBundle,
-            discarded,
-          );
+        const generated = bundle as GeneratedBundle;
+        pruneOutput(options, generated);
+        finalizeManifest?.(options, generated);
         verifyOutput(bundle);
         verifyMap(mapPath(), options, bundle);
         if (!isWrite) await writeMap(this);

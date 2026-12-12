@@ -13,7 +13,8 @@ import type {
 import type { OutputBundle, OutputChunk } from 'rollup';
 import { bundleParserOptions } from './transform.js';
 
-type GeneratedBundle = OutputBundle | RolldownBundle;
+export type GeneratedBundle = OutputBundle | RolldownBundle;
+export type OutputPruner = (output: object, bundle: GeneratedBundle) => void;
 type GeneratedChunk = OutputChunk | RolldownChunk;
 
 const chunksOf = (bundle: GeneratedBundle): GeneratedChunk[] =>
