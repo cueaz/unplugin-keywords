@@ -210,16 +210,12 @@ const cleanServerInventory = (
     }
     const live = [
       ...new Set(
-        owners.flatMap((output) =>
-          values.filter((value) => output.urls.has(value)),
+        values.filter((value) =>
+          owners.some((output) => output.urls.has(value)),
         ),
       ),
     ];
-    if (
-      live.length !== values.length ||
-      live.some((value, index) => value !== values[index])
-    )
-      changed = true;
+    if (live.length !== values.length) changed = true;
     files.push([key, live]);
   }
   return changed
