@@ -13,6 +13,7 @@ import {
   readFile,
   rm,
   stat,
+  symlink,
   writeFile,
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -116,10 +117,21 @@ test('builds the released Bazel module and checks its application bundles', asyn
   );
   expect(await readFile(manifestPath, 'utf8')).toBe(sourceManifest);
   expect(await readFile(npmTarball)).toEqual(await readFile(directTarball));
-  execFileSync(process.execPath, ['bazel/package.ts', rebuiltBazelArchive], {
-    cwd: repository,
-    stdio: 'inherit',
-  });
+  const checkout = join(root, 'linked-checkout');
+  await symlink(repository, checkout, 'junction');
+  try {
+    execFileSync(
+      process.execPath,
+      [
+        '--preserve-symlinks-main',
+        join(checkout, 'bazel/package.ts'),
+        rebuiltBazelArchive,
+      ],
+      { cwd: root, stdio: 'inherit' },
+    );
+  } finally {
+    await rm(checkout, { force: true });
+  }
   const archiveBytes = await readFile(bazelArchive);
   expect(archiveBytes.readUInt32LE(4)).toBe(0);
   const header = gunzipSync(archiveBytes).subarray(0, 512);
@@ -184,6 +196,15 @@ test('builds the released Bazel module and checks its application bundles', asyn
   expect(bazelFiles).not.toMatch(
     /json5\.LICENSE\.md|rules-ts-typescript-preview\.patch|telemetry_disabled\//,
   );
+  expect(
+    bazelFiles
+      .split('\n')
+      .filter((file) => file.startsWith('./bazel-runtime/')),
+  ).toEqual([
+    './bazel-runtime/config.mjs',
+    './bazel-runtime/extract.mjs',
+    './bazel-runtime/types.mjs',
+  ]);
   const hash = createHash('sha256').update(archiveBytes).digest();
   const sha256 = hash.toString('hex');
   const integrity = `sha256-${hash.toString('base64')}`;

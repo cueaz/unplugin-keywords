@@ -14,6 +14,7 @@ import {
   mkdtemp,
   readdir,
   readFile,
+  realpath,
   rename,
   rm,
   stat,
@@ -24,9 +25,9 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import { createGzip } from 'node:zlib';
-import { build } from 'esbuild';
+import { rolldown } from 'rolldown';
 
-const root = fileURLToPath(new URL('..', import.meta.url));
+const root = await realpath(fileURLToPath(new URL('..', import.meta.url)));
 const [output, npmOutput, ...rest] = process.argv.slice(2);
 if (!output || rest.length) {
   throw new Error('Usage: node bazel/package.ts BAZEL.tar.gz [NPM.tgz]');
@@ -113,22 +114,27 @@ try {
       join(stage, 'bazel/version.bzl'),
       `VERSION = ${JSON.stringify(version)}\nTYPESCRIPT_VERSION = ${JSON.stringify(typescriptVersion)}\n`,
     ),
-    build({
-      absWorkingDir: root,
-      entryPoints: [
-        'src/internal/bazel/config.ts',
-        'src/internal/bazel/extract.ts',
-        'src/internal/bazel/types.ts',
-      ],
-      bundle: true,
-      platform: 'node',
-      format: 'esm',
-      target: 'node22',
-      external: ['@babel/core'],
-      outdir: join(stage, 'bazel-runtime'),
-      outExtension: { '.js': '.mjs' },
-    }),
   ]);
+  for (const name of ['config', 'extract', 'types']) {
+    const bundle = await rolldown({
+      cwd: root,
+      input: `src/internal/bazel/${name}.ts`,
+      platform: 'node',
+      tsconfig: false,
+      transform: { target: 'node22' },
+      external: ['@babel/core'],
+    });
+    try {
+      // Each Bazel action declares its runtime entry point as a separate input.
+      await bundle.write({
+        file: join(stage, 'bazel-runtime', `${name}.mjs`),
+        format: 'es',
+        codeSplitting: false,
+      });
+    } finally {
+      await bundle.close();
+    }
+  }
   const entries = await readdir(stage, {
     recursive: true,
     withFileTypes: true,

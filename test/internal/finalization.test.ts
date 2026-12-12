@@ -17,8 +17,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
-import { transform } from 'esbuild';
 import { rolldown, watch as watchRolldown } from 'rolldown';
+import { minifySync, transformSync } from 'rolldown/utils';
 import { rollup, watch as watchRollup } from 'rollup';
 import { build as buildVite } from 'vite';
 import { expect, test } from 'vitest';
@@ -516,14 +516,12 @@ test('Rollup keeps an output when only an unrelated optimizer removes its native
         name: 'deployment-constant',
         renderChunk: {
           order: 'post',
-          async handler(code) {
-            return (
-              await transform(code, {
-                loader: 'js',
-                minifySyntax: true,
-                define: { 'globalThis.optionalFeature': 'false' },
-              })
-            ).code;
+          handler(code, { fileName }) {
+            const defined = transformSync(fileName, code, {
+              define: { 'globalThis.optionalFeature': 'false' },
+            });
+            expect(defined.errors).toEqual([]);
+            return minifySync(fileName, defined.code, { mangle: false }).code;
           },
         },
       },
