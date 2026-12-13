@@ -514,6 +514,28 @@ interface FileNamePrefix {
   match?: FileNamePrefix;
 }
 
+function* referenceText(source: string | Uint8Array): Generator<string> {
+  if (typeof source === 'string') {
+    yield source.includes('%') ? decodePathCharacters(source) : source;
+    return;
+  }
+  const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
+  const blockSize = 64 * 1024;
+  let tail = '';
+  for (let offset = 0; offset < source.length; offset += blockSize) {
+    const text =
+      tail +
+      decoder.decode(source.subarray(offset, offset + blockSize), {
+        stream: true,
+      });
+    // Keep a percent escape intact across decoded chunks.
+    const pending = text.at(-1) === '%' ? 1 : text.at(-2) === '%' ? 2 : 0;
+    tail = pending ? text.slice(-pending) : '';
+    yield decodePathCharacters(pending ? text.slice(0, -pending) : text);
+  }
+  yield decodePathCharacters(tail + decoder.decode());
+}
+
 export const fileReferences = (files: Iterable<string>) => {
   const root: FileNamePrefix = { children: new Map() };
   for (const file of files) {
@@ -551,23 +573,24 @@ export const fileReferences = (files: Iterable<string>) => {
     }
   }
 
-  return function* (source: string) {
-    const text = source.includes('%') ? decodePathCharacters(source) : source;
+  return function* (source: string | Uint8Array) {
     const seen = new Set<FileNamePrefix>();
     let prefix = root;
-    for (let index = 0; index < text.length; index++) {
-      const character = text[index]!;
-      let child = prefix.children.get(character);
-      while (prefix !== root && !child) {
-        prefix = prefix.fallback!;
-        child = prefix.children.get(character);
-      }
-      prefix = child ?? root;
-      let match = prefix.files ? prefix : prefix.match;
-      while (match && !seen.has(match)) {
-        seen.add(match);
-        yield* match.files!;
-        match = match.match;
+    for (const text of referenceText(source)) {
+      for (let index = 0; index < text.length; index++) {
+        const character = text[index]!;
+        let child = prefix.children.get(character);
+        while (prefix !== root && !child) {
+          prefix = prefix.fallback!;
+          child = prefix.children.get(character);
+        }
+        prefix = child ?? root;
+        let match = prefix.files ? prefix : prefix.match;
+        while (match && !seen.has(match)) {
+          seen.add(match);
+          yield* match.files!;
+          match = match.match;
+        }
       }
     }
   };
@@ -627,18 +650,13 @@ const removeDiscardedChunks = (
   const live = reachable(roots, (file) => {
     const item = bundle[file];
     if (!item) return links(file);
-    const text =
-      item.type === 'chunk'
-        ? item.code
-        : typeof item.source === 'string'
-          ? item.source
-          : Buffer.from(
-              item.source.buffer,
-              item.source.byteOffset,
-              item.source.byteLength,
-            ).toString();
+    const source = item.type === 'chunk' ? item.code : item.source;
     const worker = resources?.workerScripts?.has(file);
     if (item.type === 'chunk' || worker) {
+      const text =
+        typeof source === 'string'
+          ? source
+          : new TextDecoder('utf-8', { ignoreBOM: true }).decode(source);
       if (
         /\bimport\s*(?:\(|\/)/.test(text) ||
         (worker && text.includes('importScripts'))
@@ -650,7 +668,7 @@ const removeDiscardedChunks = (
         if (!imports) return [...links(file), ...prunable];
       }
     }
-    return [...links(file), ...references(text)];
+    return [...links(file), ...references(source)];
   });
   const liveMaps = new Set(
     chunks
@@ -665,11 +683,15 @@ const removeDiscardedChunks = (
     const map = chunk?.type === 'chunk' ? chunk.sourcemapFileName : undefined;
     if (!map || liveMaps.has(map) || live.has(map)) continue;
     const asset = bundle[map];
-    if (
-      asset?.type === 'asset' &&
-      chunk?.type === 'chunk' &&
-      asset.source === chunk.map?.toString()
-    ) {
+    if (asset?.type !== 'asset') continue;
+    const generated =
+      chunk?.type === 'chunk' ? chunk.map?.toString() : undefined;
+    if (generated === undefined) continue;
+    const matches =
+      typeof asset.source === 'string'
+        ? asset.source === generated
+        : Buffer.from(generated).equals(asset.source);
+    if (matches) {
       delete bundle[map];
       removed.add(map);
     }

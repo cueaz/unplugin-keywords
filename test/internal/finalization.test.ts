@@ -49,6 +49,74 @@ test('output reference matching preserves suffix matches and encoded names', () 
   expect([...references('x%2Fy.js and a'.repeat(1024))]).toEqual([]);
 });
 
+test('matches byte assets across UTF-8, URL escape, and filename boundaries', () => {
+  const files = ['x-y.js', 'π.js', 'long-name.js'];
+  const references = fileReferences(files);
+  const block = 64 * 1024;
+  const prefix = Buffer.from('x-y.js outside the view');
+  for (const [text, leftBytes, file] of [
+    ['x%2Dy.js', 2, files[0]],
+    ['x%2Dy.js', 3, files[0]],
+    ['π.js', 1, files[1]],
+    ['long-name.js', 6, files[2]],
+  ] as const) {
+    const bytes = Buffer.concat([
+      prefix,
+      Buffer.alloc(block - leftBytes, 0xff),
+      Buffer.from(text),
+    ]);
+    expect([...references(bytes.subarray(prefix.length))]).toEqual([file]);
+  }
+});
+
+test('Rollup removes the byte sourcemap of a pruned chunk', async ({
+  onTestFinished,
+}) => {
+  const root = await mkdtemp(join(tmpdir(), 'keyword-binary-sourcemaps-'));
+  onTestFinished(() => rm(root, { recursive: true, force: true }));
+  const input = join(root, 'entry.js');
+  const choice = JSON.stringify(createCounter(secret)('choice'));
+  await Promise.all([
+    writeFile(
+      input,
+      `import * as K from '~keywords'; export const selected = K.choice === ${choice} ? import('./yes.js') : import('./no.js');`,
+    ),
+    writeFile(join(root, 'yes.js'), 'export default true;'),
+    writeFile(join(root, 'no.js'), 'export default false;'),
+  ]);
+  const packedMaps: string[] = [];
+  const bundle = await rollup({
+    input,
+    plugins: [
+      rollupKeywords({ isDev: false, secret }),
+      {
+        name: 'binary-sourcemaps',
+        generateBundle(_, files) {
+          for (const item of Object.values(files)) {
+            if (item.type !== 'asset' || !item.fileName.endsWith('.map'))
+              continue;
+            expect.assert(typeof item.source === 'string');
+            item.source = new TextEncoder().encode(item.source);
+            packedMaps.push(item.fileName);
+          }
+        },
+      },
+    ],
+  });
+  onTestFinished(() => bundle.close());
+  const { output } = await bundle.generate({ format: 'es', sourcemap: true });
+  expect(packedMaps).toContainEqual(expect.stringMatching(/^no-.*\.js\.map$/));
+  expect(output.map(({ fileName }) => fileName)).not.toContainEqual(
+    expect.stringMatching(/^no-/),
+  );
+  expect(output).toContainEqual(
+    expect.objectContaining({
+      fileName: expect.stringMatching(/^yes-.*\.js\.map$/),
+      source: expect.any(Uint8Array),
+    }),
+  );
+});
+
 test('keeps Vite’s merged manifest consistent across split and inline outputs', async ({
   onTestFinished,
 }) => {
