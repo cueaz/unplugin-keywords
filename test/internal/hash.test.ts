@@ -6,7 +6,11 @@
 
 import blacklist from 'virtual:blacklist';
 import { describe, expect, it, vi } from 'vitest';
-import { createCounter, createHasher } from '../../src/internal/hash.js';
+import {
+  createCounter,
+  createHasher,
+  publicTokenFromDigest,
+} from '../../src/internal/hash.js';
 
 describe('internal/hash', () => {
   it('matches independent vectors for UTF-8 inputs and nine base62 digits', () => {
@@ -29,6 +33,31 @@ describe('internal/hash', () => {
     } finally {
       reservations.mockRestore();
     }
+  });
+
+  it.each([
+    ['prototype', '4a60a9a2230f9f164cd52234943', 'b4XjqtKvT'],
+    [
+      'arguments and prototype',
+      'bb81faa40bdf62652a93bdb63bae0be728859344',
+      'b4XjqtKvT',
+    ],
+    ['prototype with no upper digits', '2c38c7e1b7543', 'aaaaaaaaa'],
+  ])('skips %s in the public token alphabet', (_name, digest, expected) => {
+    // Independently encoded mixed-radix digits, with the first token at the low end.
+    const token = publicTokenFromDigest(digest);
+    expect(token).toBe(expected);
+    const fixture = class {
+      label = 2;
+
+      static [token]() {
+        return 1;
+      }
+    };
+    const method = Object.getOwnPropertyDescriptor(fixture, token)?.value;
+    expect(typeof method).toBe('function');
+    expect(method()).toBe(1);
+    expect(new fixture().label).toBe(2);
   });
 
   describe('blacklist coverage', () => {

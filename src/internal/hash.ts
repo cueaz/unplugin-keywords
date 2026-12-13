@@ -45,35 +45,31 @@ export const localTokenPrefixes = (digest: string): (() => string) => {
   };
 };
 
-const memoize = (valueFor: Hasher): Hasher => {
-  const cache = new Map<string, string>();
-  return (input) => {
-    const cached = cache.get(input);
-    if (cached !== undefined) return cached;
-    const value = valueFor(input);
-    cache.set(input, value);
-    return value;
-  };
+export const publicTokenFromDigest = (digest: string): string => {
+  let entropy = BigInt(`0x${digest}`);
+  let token: string;
+  do {
+    token = tokenInitialAlphabet[Number(entropy % ALPHA_LEN)]!;
+    entropy /= ALPHA_LEN;
+    for (let position = 1; position < publicTokenLength; position++) {
+      token += BASE62_CHARS[Number(entropy % BASE62_LEN)];
+      entropy /= BASE62_LEN;
+    }
+    // Classes forbid a static prototype, and functions inherit a throwing
+    // arguments accessor. These reservations are fixed for the wire format.
+  } while (token === 'prototype' || token === 'arguments');
+  return token;
 };
 
-export const derivePublicToken =
+export const createHasher =
   (secret: string): Hasher =>
   (input) => {
     const digest = createHmac('sha256', secret)
       .update('unplugin-keywords/public/v3\0')
       .update(input)
       .digest('hex');
-    let entropy = BigInt(`0x${digest}`);
-    let result = tokenInitialAlphabet[Number(entropy % ALPHA_LEN)]!;
-    entropy /= ALPHA_LEN;
-    for (let position = 1; position < publicTokenLength; position++) {
-      result += BASE62_CHARS[Number(entropy % BASE62_LEN)];
-      entropy /= BASE62_LEN;
-    }
-    return result;
+    return publicTokenFromDigest(digest);
   };
-export const createHasher = (secret: string): Hasher =>
-  memoize(derivePublicToken(secret));
 
 // Fisher-Yates based deterministic shuffle
 const shuffle = (str: string, secret: string, salt: string): string => {
@@ -140,4 +136,14 @@ export const createTokenSequence = (
 export const createCounter = (
   secret: string,
   occupied?: (token: string) => boolean,
-): Hasher => memoize(createTokenSequence(secret, occupied));
+): Hasher => {
+  const next = createTokenSequence(secret, occupied);
+  const values = new Map<string, string>();
+  return (input) => {
+    const previous = values.get(input);
+    if (previous !== undefined) return previous;
+    const token = next();
+    values.set(input, token);
+    return token;
+  };
+};

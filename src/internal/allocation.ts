@@ -8,8 +8,8 @@ import { DEBUG_SEPARATOR, publicTokenLength } from './constants.js';
 import { KeywordError } from './diagnostics.js';
 import {
   canUseLocalToken,
+  createHasher,
   createTokenSequence,
-  derivePublicToken,
   keywordDigest,
   localTokenPrefixes,
 } from './hash.js';
@@ -107,7 +107,7 @@ export class KeywordAllocation {
       secret,
       (token) => token.length === publicTokenLength,
     );
-    this.#public = derivePublicToken(secret);
+    this.#public = createHasher(secret);
   }
 
   setObjectChecks(id: string, graph?: ObjectPropertyGraph): void {
