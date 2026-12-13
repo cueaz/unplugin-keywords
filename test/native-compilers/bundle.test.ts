@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: MIT
  */
 
+import { readFileSync } from 'node:fs';
 import {
   mkdir,
   mkdtemp,
@@ -325,62 +326,68 @@ for (const { name, createCompiler } of [
         "import * as PK from '~keywords/public';",
         `export const result = { "${fixed}": 1, [PK.publicWireField]: 2 };`,
       ].join('\n');
-      const snapshot = async () => ({
-        code: await readFile(join(root, 'dist', 'bundle.cjs'), 'utf8'),
-        map: await readFile(pluginOptions(root).exportMap, 'utf8'),
+      const snapshot = () => ({
+        code: readFileSync(join(root, 'dist', 'bundle.cjs'), 'utf8'),
+        map: readFileSync(pluginOptions(root).exportMap, 'utf8'),
         child: child
-          ? await readFile(join(root, 'dist', 'child.cjs'), 'utf8')
+          ? readFileSync(join(root, 'dist', 'child.cjs'), 'utf8')
           : undefined,
       });
       const message = (stats: Stats) =>
         stats
           .toString({ all: false, errors: true })
           .match(/\[COLLISION\].*fixed key.*one object[^\n]*/)?.[0];
-      const reports: Stats[] = [];
-      let buildError: Error | undefined;
+      type WatchReport = { stats: Stats; outputs: ReturnType<typeof snapshot> };
+      const reports: WatchReport[] = [];
+      let buildError: unknown;
       const watcher = compiler.watch(
         { poll: 25, aggregateTimeout: 10 },
         (error, stats) => {
           if (error) buildError = error;
-          if (stats) reports.push(stats);
+          if (!stats) return;
+          try {
+            // Capture files before another watch build can start emitting.
+            reports.push({ stats, outputs: snapshot() });
+          } catch (error) {
+            buildError = error;
+          }
         },
       );
       expect.assert(watcher);
-      const next = async (
-        accept: (stats: Stats) => boolean | Promise<boolean>,
-      ) => {
+      const next = async (accept: (report: WatchReport) => boolean) => {
         for (let attempt = 0; attempt < 400; attempt++) {
           if (buildError) throw buildError;
           const report = reports.shift();
-          if (report && (await accept(report))) return report;
+          if (report && accept(report)) return report;
           await delay(25);
         }
         throw new Error('Watch did not compile the edited keyword inputs.');
       };
-      let warm: Awaited<ReturnType<typeof snapshot>>;
+      let warm: ReturnType<typeof snapshot>;
       let warmError: string | undefined;
       try {
-        await next((stats) => !stats.hasErrors());
+        await next(({ stats }) => !stats.hasErrors());
         await delay(120);
         await replaceEntry(root, changed);
-        await next(
-          async (stats) =>
-            !stats.hasErrors() && (await snapshot()).map.includes('"earlier"'),
-        );
-        warm = await snapshot();
+        warm = (
+          await next(
+            ({ stats, outputs }) =>
+              !stats.hasErrors() && outputs.map.includes('"earlier"'),
+          )
+        ).outputs;
         await delay(120);
         await replaceEntry(root, invalid);
-        const invalidReport = await next((stats) => stats.hasErrors());
-        warmError = message(invalidReport);
+        const invalidReport = await next(({ stats }) => stats.hasErrors());
+        warmError = message(invalidReport.stats);
         expect(
           warmError,
-          invalidReport.toString({ all: false, errors: true }),
+          invalidReport.stats.toString({ all: false, errors: true }),
         ).toBeDefined();
-        expect(await snapshot()).toEqual(warm);
+        expect(invalidReport.outputs).toEqual(warm);
         await delay(120);
         await replaceEntry(root, changed);
-        await next((stats) => !stats.hasErrors());
-        expect(await snapshot()).toEqual(warm);
+        const recovered = await next(({ stats }) => !stats.hasErrors());
+        expect(recovered.outputs).toEqual(warm);
       } finally {
         await new Promise<void>((resolve) => watcher.close(() => resolve()));
         await new Promise<void>((resolve) => compiler.close(() => resolve()));
@@ -396,7 +403,7 @@ for (const { name, createCompiler } of [
       expect(
         (await compile(createCompiler(root, { isDev, child }))).hasErrors(),
       ).toBeFalsy();
-      expect(await snapshot()).toEqual(warm);
+      expect(snapshot()).toEqual(warm);
     },
   );
 
