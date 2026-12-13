@@ -125,7 +125,7 @@ npx keywords
 ```
 
 > [!TIP]
-> During development, the plugin generates declarations for the files it processes. Run the CLI before standalone type checking or declaration emit on a clean checkout, or to include JavaScript and TypeScript files outside the bundle. Rerun the CLI to refresh the declarations it collected from outside the bundle. For runtime keyword uses in Vue, Astro, and MDX, run Vite with the framework compiler to generate declarations.
+> During development, the plugin generates declarations for the files it processes. Run the CLI before standalone type checking or declaration emit on a clean checkout, or to include files outside the bundle. The CLI also reads Vue 3, Astro 7, and MDX using the compilers installed in your project. Rerun it to refresh the declarations it collected from outside the bundle.
 
 When you depend on keywordified libraries, the CLI includes installed direct and transitive dependencies marked `"keywordified": true`. TypeScript must resolve keyword imports in their `.d.ts` files even when your app never imports a keyword module itself. With `NodeNext` or `Bundler`, the generated package resolves when it is reachable from the importing file. If resolution fails, for example through a library linked from outside the project, add these `paths` in the consuming app’s `tsconfig.json`.
 

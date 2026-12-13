@@ -987,6 +987,7 @@ interface AnalysisContext {
   readonly bindingRoute?: typeof keywordRoute;
   readonly groupRoute?: typeof keywordGroupRoute;
   readonly checkObjects?: boolean;
+  readonly onImport?: (node: t.ImportDeclaration) => void;
 }
 
 const compile = (
@@ -1012,6 +1013,9 @@ const compile = (
           context.checkObjects,
         );
         analysis = current;
+        if (context.onImport)
+          for (const path of current.imports)
+            if (path.parentPath.isProgram()) context.onImport(path.node);
         if (!transform || !current.relevant) return;
         runtime = runtimeKeywords(current);
         if (context.preserveBindings) {
@@ -1044,6 +1048,7 @@ const compile = (
       plugins: [() => plugin],
       parserOpts: {
         sourceType: /\.cjs$/.test(id) ? 'commonjs' : 'unambiguous',
+        allowReturnOutsideFunction: id.endsWith('.astro.tsx'),
         plugins: [
           decorators,
           'decoratorAutoAccessors',
@@ -1124,4 +1129,29 @@ export const extractSourceKeywords = async (
 ): Promise<KeywordSet> => {
   if (!published && !keywordCandidate.test(code)) return emptyKeywords();
   return compile(code, id, false, { published })?.keywords ?? emptyKeywords();
+};
+
+export const extractTemplateImports = (code: string, id: string) => {
+  const statements: string[] = [];
+  const bindings: Record<string, 'setup-const'> = Object.create(null);
+  const result = keywordCandidate.test(code)
+    ? compile(code, id, false, {
+        onImport(node) {
+          if (node.importKind === 'type') return;
+          const values = node.specifiers.filter(
+            (specifier) =>
+              !t.isImportSpecifier(specifier) ||
+              specifier.importKind !== 'type',
+          );
+          if (!values.length) return;
+          statements.push(code.slice(node.start!, node.end!));
+          for (const { local } of values) bindings[local.name] = 'setup-const';
+        },
+      })
+    : null;
+  return {
+    keywords: result?.keywords ?? emptyKeywords(),
+    statements,
+    bindings,
+  };
 };

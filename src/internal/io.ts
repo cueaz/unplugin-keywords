@@ -334,6 +334,39 @@ const linkUnavailable = (error: unknown): boolean =>
     (error as NodeJS.ErrnoException).code ?? '',
   );
 
+/** A reader may keep referring to this content after the package is updated. */
+export const writeTextVersion = async (
+  directory: string,
+  extension: '.d.ts' | '.jsonl',
+  text: Text,
+): Promise<string> => {
+  try {
+    await mkdir(directory, { recursive: true, mode: 0o755 });
+    const staging = await mkdtemp(join(directory, '.keywords-'));
+    try {
+      const temporary = join(staging, 'output');
+      await stageText(temporary, text, 0o644);
+      const name = `${await fileDigest(temporary)}${extension}`;
+      const file = join(directory, name);
+      if ((await outputState(file, temporary)) !== 'unchanged')
+        await rename(temporary, file);
+      return name;
+    } finally {
+      await rm(staging, { recursive: true, force: true });
+    }
+  } catch (cause) {
+    if (cause instanceof KeywordError) throw cause;
+    throw new KeywordError(
+      'IO_ERROR',
+      'Cannot prepare a declaration snapshot.',
+      {
+        cause,
+        location: { file: directory },
+      },
+    );
+  }
+};
+
 /** Prepare and validate every member before replacing any of the stable paths. */
 export const writeTextSet = async (
   directory: string,

@@ -17,8 +17,12 @@ import {
   mergeKeywords,
   namespaces,
 } from './model.js';
-import { declarationFile, sourceFile } from './source-id.js';
-import { declarationEntries, writeWorkspaceDeclarations } from './typegen.js';
+import { componentFile, declarationFile, sourceFile } from './source-id.js';
+import {
+  declarationEntries,
+  declarationSnapshots,
+  writeWorkspaceDeclarations,
+} from './typegen.js';
 
 interface IgnoreScope {
   directory: string;
@@ -72,11 +76,15 @@ async function* sourceFiles(
           if (entry.name === '.git' || entry.name === 'node_modules') continue;
           const file = path.join(dir, entry.name);
           if (entry.isDirectory()) {
-            if (!roots.has(file) && !ignored(ignores, file, true))
+            if (
+              !roots.has(file) &&
+              !generated.has(file) &&
+              !ignored(ignores, file, true)
+            )
               directories.push({ dir: file, inherited: ignores });
           } else if (
             entry.isFile() &&
-            sourceFile.test(entry.name) &&
+            (sourceFile.test(entry.name) || componentFile.test(entry.name)) &&
             !generated.has(file) &&
             !ignored(ignores, file, false)
           ) {
@@ -154,7 +162,9 @@ export const createRunner = (options?: Partial<RunnerOptions>) => {
   const project = path.resolve(root);
   const output = path.resolve(project, outDir);
   const generated = new Set(
-    Object.values(declarationEntries).map((file) => path.join(output, file)),
+    [...Object.values(declarationEntries), declarationSnapshots].map((file) =>
+      path.join(output, file),
+    ),
   );
   const collect = () => collectKeywordsFromRoot(project, silent, generated);
   const save = (keywords: KeywordSet) =>

@@ -200,13 +200,17 @@ export class ViteKeywords {
     return browser ? this.#browserGuard() + source : source;
   }
 
-  developmentId(specifier: string): string | undefined {
+  developmentId(specifier: string): Promise<string> {
     return encodeDevelopmentId(this.#realm(), this.generation, specifier);
   }
 
-  renderDevelopmentId(id: string, browser: boolean): string {
+  async renderDevelopmentId(id: string, browser: boolean): Promise<string> {
     this.ensureActive();
-    const { generation, binding } = decodeDevelopmentId(this.#realm(), id);
+    const { generation, binding } = await decodeDevelopmentId(
+      this.#realm(),
+      id,
+    );
+    this.ensureActive();
     if (generation === this.generation) return this.render(binding, browser);
     if (!browser) throw retryTransform();
     // Preserve the import's export names so ESM can link and run the reload.
