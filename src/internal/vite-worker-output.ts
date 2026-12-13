@@ -19,13 +19,39 @@ interface WorkerFile {
   hashed: boolean;
 }
 
-export class ViteWorkerOutputs {
-  readonly #builds = new Map<string, ReadonlyMap<string, WorkerFile>>();
+interface WorkerBuild {
+  files: ReadonlyMap<string, WorkerFile>;
+  watched: ReadonlySet<string>;
+}
 
-  capture(bundle: GeneratedBundle): void {
+const sourcePath = (id: string): string =>
+  id.split('?')[0]!.replaceAll('\\', '/');
+
+export class ViteWorkerOutputs {
+  readonly #builds = new Map<string, WorkerBuild>();
+
+  invalidate(file: string): void {
+    const source = sourcePath(file);
+    for (const [id, worker] of this.#builds)
+      if (worker.watched.has(source)) this.#builds.delete(id);
+  }
+
+  capture(
+    bundle: GeneratedBundle,
+    modules: Iterable<string>,
+    assetNames: unknown,
+  ): void {
     const items = Object.values<GeneratedBundle[string]>(bundle);
-    const entry = items.find((item) => item.type === 'chunk' && item.isEntry);
-    if (entry?.type !== 'chunk' || !entry.facadeModuleId) return;
+    const entries = items.flatMap((item) =>
+      item.type === 'chunk' && item.isEntry && item.facadeModuleId
+        ? [item.facadeModuleId]
+        : [],
+    );
+    if (!entries.length) return;
+    const watched = new Set(Array.from(modules, sourcePath));
+    for (const entry of entries) watched.add(sourcePath(entry));
+    const hashedAssets =
+      typeof assetNames === 'string' && /\[hash(?::\d+)?\]/.test(assetNames);
     const files = new Map<string, WorkerFile>();
     const importedAssets = new Set<string>();
     for (const item of items) {
@@ -69,10 +95,10 @@ export class ViteWorkerOutputs {
           digest: hash('sha256', item.source),
           links: new Set(),
           scripted: false,
-          hashed: true,
+          hashed: hashedAssets,
         });
     }
-    this.#builds.set(entry.facadeModuleId, files);
+    this.#builds.set(JSON.stringify(entries.sort()), { files, watched });
   }
 
   link(
@@ -81,8 +107,8 @@ export class ViteWorkerOutputs {
     resources: OutputResources,
   ): OutputResources {
     const generated = new Map<string, WorkerFile>();
-    for (const worker of this.#builds.values()) {
-      for (const [file, output] of worker) {
+    for (const { files } of this.#builds.values()) {
+      for (const [file, output] of files) {
         const asset = bundle[file];
         // Vite publishes the worker files as unnamed assets in the parent output.
         if (
@@ -134,8 +160,8 @@ export const captureViteWorkerOutput = (
     configResolved(config) {
       outputs = outputsFor(config);
     },
-    generateBundle(_options, bundle) {
-      outputs.capture(bundle);
+    generateBundle(options, bundle) {
+      outputs.capture(bundle, this.getModuleIds(), options.assetFileNames);
     },
   };
 };

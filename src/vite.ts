@@ -157,6 +157,8 @@ const keywords = (options: Options): Plugin => {
       ...options,
       ...(exportMap !== undefined && { exportMap }),
     });
+    plugin.perEnvironmentWatchChangeDuringDev = true;
+    plugin.perEnvironmentStartEndDuringDev = true;
     return outputPlugin ? [plugin, outputPlugin] : plugin;
   };
   return registration;

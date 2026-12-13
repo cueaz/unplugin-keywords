@@ -53,6 +53,47 @@ afterEach(async () => {
 });
 
 describe('plugin API', () => {
+  it.each(['vue', 'astro', 'mdx'])(
+    'transforms JavaScript emitted by a Vite component compiler (%s)',
+    async (extension) => {
+      const root = await project();
+      const id = join(root, `view.${extension}`);
+      await writeFile(id, '<template><div>Authored markup</div></template>');
+      const result = await viteBuild({
+        root,
+        configFile: false,
+        logLevel: 'silent',
+        plugins: [
+          viteKeywords({ isDev: false, secret: 'component-fixture' }),
+          {
+            name: 'fixture-component-compiler',
+            transform(_, file) {
+              if (file === id)
+                return {
+                  code: "import * as K from '~keywords'; export const result = K.compiledComponentField;",
+                  moduleType: 'js',
+                };
+              return undefined;
+            },
+          },
+        ],
+        build: {
+          write: false,
+          minify: false,
+          lib: { entry: id, formats: ['cjs'] },
+        },
+      });
+      const bundle = Array.isArray(result) ? result[0] : result;
+      expect.assert(bundle && 'output' in bundle);
+      const chunk = bundle.output[0];
+      expect.assert(chunk?.type === 'chunk');
+      expect(chunk.code).not.toMatch(/compiledComponentField|~keywords/);
+      const exports: Record<string, unknown> = {};
+      new Function('exports', chunk.code)(exports);
+      expect(exports.result).toMatch(/^[A-Za-z]$/);
+    },
+  );
+
   it('exports only the supported host adapters and the raw factory', () => {
     expect(Object.keys(adapters).sort()).toEqual([
       'bun',
@@ -357,6 +398,9 @@ describe('Vite keyword integration', () => {
     );
     await expect(resolve(['fixture-keywordified/server'])).rejects.toThrow(
       'Remove them from server externals.',
+    );
+    await expect(resolve(['~keywords/raw'])).rejects.toThrow(
+      'Remove keyword modules from the external list.',
     );
   });
 
@@ -681,13 +725,45 @@ describe('fixed keys in keyword objects', () => {
   it.each([
     ['direct', 'export default { FIXED: 1, [K.field]: 2 };'],
     [
+      'constant concatenation',
+      "const prefix = 'FIXED'; export default { [prefix + '']: 1, [K.field]: 2 };",
+    ],
+    [
       'computed alias',
       "const key = '' + 'FIXED'; const field = K.field; export default { [field]: 2, [key]: 1 };",
     ],
     ['method', 'export default { [K.field]() {}, get FIXED() { return 1; } };'],
     ['nested object', 'export default { inner: { FIXED: 1, [K.field]: 2 } };'],
     ['inline spread', 'export default { ...{ FIXED: 1 }, [K.field]: 2 };'],
+    [
+      'getter spread',
+      'export default { ...{ get FIXED() { return 1; } }, [K.field]: 2 };',
+    ],
+    [
+      'getter adjacent to a fixed key',
+      'export default { ...{ get FIXED() { return 1; }, [K.field]: 2 } };',
+    ],
     ['keyword in spread', 'export default { FIXED: 1, ...{ [K.field]: 2 } };'],
+    [
+      'Object.assign target and source',
+      'export default Object.assign({ FIXED: 1 }, { [K.field]: 2 });',
+    ],
+    [
+      'Object.assign with a single-use const target',
+      'const target = { FIXED: 1 }; export default Object.assign(target, { [K.field]: 2 });',
+    ],
+    [
+      'Object.assign sibling sources',
+      'export default Object["assign"]({}, { FIXED: 1 }, { [K.field]: 2 });',
+    ],
+    [
+      'a spread from Object.assign',
+      'export default { ...Object.assign({}, { FIXED: 1 }), [K.field]: 2 };',
+    ],
+    [
+      'an exported frozen spread',
+      'export const frozen = Object.freeze({ FIXED: 1 }); export default { ...frozen, [K.field]: 2 };',
+    ],
     [
       'sibling spreads',
       'export default { ...{ FIXED: 1 }, ...{ ...{ [K.field]: 2 } } };',
@@ -716,6 +792,28 @@ describe('fixed keys in keyword objects', () => {
           : result;
       expect(Object.keys(object)).toHaveLength(2);
       expect(object[local]).toBe(1);
+    } finally {
+      await bundle.close();
+    }
+  });
+
+  it('does not infer copies through a locally defined Object.assign', async () => {
+    const root = await project();
+    const input = join(root, 'index.js');
+    await writeFile(
+      input,
+      `
+      import * as K from '~keywords';
+      const Object = { assign(target) { return target; } };
+      export const result = Object.assign({ [K.field]: 2 }, { ${local}: 1 });
+    `,
+    );
+    const bundle = await rollup({
+      input,
+      plugins: [rollupKeywords(root, { isDev: false, secret })],
+    });
+    try {
+      expect((await execute(bundle)).exports.result).toEqual({ [local]: 2 });
     } finally {
       await bundle.close();
     }

@@ -44,6 +44,27 @@ describe('internal/transform', () => {
 
   describe('transformCode', () => {
     it.each([
+      ['import * as K from "~keywords";', 'K.foo.bar'],
+      ['import { foo } from "~keywords";', 'foo.bar'],
+    ])('rejects nested JSX members of a keyword string', (declaration, tag) => {
+      const code = `${declaration} export const element = <${tag} />;`;
+      expect(() => transformCode(code, 'entry.tsx')).toThrow(
+        '[UNSUPPORTED_SYNTAX]',
+      );
+      expect(() => transformDevelopmentCode(code, 'entry.tsx')).toThrow(
+        '[UNSUPPORTED_SYNTAX]',
+      );
+    });
+
+    it('recognizes JSX in a JavaScript source file', () => {
+      const result = transformCode(
+        "import * as K from '~keywords'; export const view = <div title={K.caption} />;",
+        'entry.js',
+      );
+      expect(result?.keywords.local).toEqual(new Set(['caption']));
+    });
+
+    it.each([
       'export @decorate class Example { [K.field] = 1; }',
       'export class Example { [K.field](@decorate value: string) { return value; } }',
     ])('accepts standard and legacy TypeScript decorators (%s)', (source) => {

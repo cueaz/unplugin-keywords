@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium } from 'playwright-core';
 import { build, createServer, preview } from 'vite';
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
 import { createCounter, createHasher } from '../../dist/api.js';
 import keywords from '../../dist/vite.js';
 
@@ -296,3 +296,63 @@ test('Vite keeps browser state through HMR and reconnects after a late keyword r
     release();
   }
 }, 40_000);
+
+test('Vite reports a failed remap once and recovers after a source edit', async ({
+  onTestFinished,
+}) => {
+  const root = await realpath(
+    await mkdtemp(join(tmpdir(), 'keywords-restart-')),
+  );
+  onTestFinished(() => rm(root, { force: true, recursive: true }));
+  const entry = "import * as K from '~keywords'; export const key = K.field;";
+  const secret = 'restart-fixture';
+  const token = `${createCounter(secret)('field')}.field`;
+  await writeFile(join(root, 'active.js'), entry);
+  const late = join(root, 'late.js');
+  await writeFile(
+    late,
+    `${entry}\nexport const conflict = { [${JSON.stringify(token)}]: 1, [K.field]: 2 };`,
+  );
+  const server = await createServer({
+    root,
+    configFile: false,
+    logLevel: 'silent',
+    optimizeDeps: { noDiscovery: true },
+    server: { host: '127.0.0.1', port: 0 },
+    plugins: [keywords({ secret, isDev: false })],
+  });
+  onTestFinished(() => server.close());
+  await server.listen();
+  const { key } = await server.ssrLoadModule('/active.js');
+  expect(key).toBe(token);
+  const failure = new Error('fixture restart failed');
+  const report = vi.spyOn(server.config.logger, 'error');
+  const restart = vi.spyOn(server, 'restart').mockRejectedValue(failure);
+  onTestFinished(() => {
+    restart.mockRestore();
+    report.mockRestore();
+  });
+
+  await expect(server.ssrLoadModule('/late.js')).rejects.toThrow(
+    'Keyword allocation changed.',
+  );
+  await expect.poll(() => report.mock.calls).toContainEqual([String(failure)]);
+  for (const query of ['first', 'second']) {
+    await expect(server.ssrLoadModule(`/late.js?${query}`)).rejects.toThrow(
+      '[COLLISION] Vite could not restart after a keyword allocation changed.',
+    );
+  }
+  expect(restart).toHaveBeenCalledTimes(1);
+
+  await writeFile(late, entry);
+  await expect
+    .poll(async () => {
+      try {
+        return (await server.ssrLoadModule('/late.js')).key;
+      } catch {
+        return undefined;
+      }
+    })
+    .toBe(key);
+  expect(restart).toHaveBeenCalledTimes(1);
+});

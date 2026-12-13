@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: MIT
  */
 import { realpath, stat } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { KeywordError } from './diagnostics.js';
 import { forEachInput, isMissing, readText } from './io.js';
 
@@ -29,9 +29,40 @@ const metadata = async (file: string): Promise<Record<string, unknown>> => {
   }
 };
 
+const workspaceRoot = async (directory: string): Promise<string> => {
+  let current = directory;
+  for (;;) {
+    const exists = async (name: string) =>
+      stat(join(current, name)).then(
+        () => true,
+        () => false,
+      );
+    if ((await exists('.git')) || (await exists('pnpm-workspace.yaml')))
+      return current;
+    const pkg = await metadata(join(current, 'package.json')).catch(
+      () => undefined,
+    );
+    if (Array.isArray(pkg?.workspaces) || record(pkg?.workspaces))
+      return current;
+    const parent = dirname(current);
+    if (parent === current) return directory;
+    current = parent;
+  }
+};
+
+const isInside = (directory: string, path: string): boolean => {
+  const difference = relative(directory, path);
+  return (
+    !isAbsolute(difference) &&
+    difference !== '..' &&
+    !difference.startsWith(`..${sep}`)
+  );
+};
+
 const dependencyRoot = async (
   name: string,
   start: string,
+  boundary: string,
   manifests: Map<string, Promise<string | undefined>>,
 ): Promise<string | null> => {
   if (
@@ -69,7 +100,7 @@ const dependencyRoot = async (
     const located = await pending;
     if (located) return located;
     const parent = dirname(dir);
-    if (parent === dir) return null;
+    if (dir === boundary || parent === dir) return null;
     dir = parent;
   }
 };
@@ -82,7 +113,26 @@ export interface KeywordifiedDependency {
 export const getKeywordifiedDependencies = async (
   root: string,
 ): Promise<KeywordifiedDependency[]> => {
-  const project = await realpath(resolve(root));
+  const project = await realpath(resolve(root)).catch((cause: unknown) => {
+    throw new KeywordError(
+      'DISCOVERY_ERROR',
+      'Cannot locate the project root.',
+      {
+        cause,
+        location: { file: resolve(root) },
+      },
+    );
+  });
+  const projectBoundary = await workspaceRoot(project);
+  const boundaries = new Map<string, Promise<string>>();
+  const boundaryFor = (directory: string): string | Promise<string> => {
+    if (isInside(projectBoundary, directory)) return projectBoundary;
+    const known = boundaries.get(directory);
+    if (known) return known;
+    const boundary = workspaceRoot(directory);
+    boundaries.set(directory, boundary);
+    return boundary;
+  };
   const namesByRoot = new Map([[project, new Set<string>()]]);
   const found = new Set<string>();
   const manifests = new Map<string, Promise<string | undefined>>();
@@ -133,7 +183,12 @@ export const getKeywordifiedDependencies = async (
         for (const name of dependencies) yield { dir, name };
     }
     await forEachInput(outgoing(), async ({ dir, name }) => {
-      const linked = await dependencyRoot(name, dir, manifests);
+      const linked = await dependencyRoot(
+        name,
+        dir,
+        await boundaryFor(dir),
+        manifests,
+      );
       if (!linked) return;
       const names = namesByRoot.get(linked);
       if (names) names.add(name);

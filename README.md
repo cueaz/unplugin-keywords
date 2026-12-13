@@ -159,9 +159,13 @@ When you depend on keywordified libraries, the CLI includes installed direct and
 **Choosing a Module:**
 Use `K` by default. The decision to reach for `PK` should be driven by a single question: _"Can both sides of this contract pass through the same bundler?"_ If yes, use `K`. If no (e.g., two separately deployed services communicating via RPC), use `PK`.
 
+Use `PK` for message keys shared between an application and a separately bundled Web Worker.
+
 When an object literal mixes keyword properties with fixed keys, write the fixed keys as usual. The plugin skips local values already used by fixed properties on that object, including keys copied through statically resolvable spreads. A fixed public token that collides reports an error. Keep keyword properties in a dedicated object when spreading keys supplied at runtime.
 
 The same checks apply to fields, methods, and accessors declared on a class. Static members and instance members are checked independently.
+
+The plugin also checks ordinary `Object.assign` calls that copy object literals into a fresh object, and object literals that spread frozen objects with known keys. Keep fixed keys explicit with `RK` when getter side effects or other runtime code can change which keys are copied.
 
 ## Library Integration
 

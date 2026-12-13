@@ -9,6 +9,13 @@ keyword_ts_project(
 )
 
 keyword_ts_project(
+    name = "legacy_paths",
+    srcs = ["legacy-paths.ts"],
+    extends = "//config:shared",
+    tsconfig = "keyword-alias.json",
+)
+
+keyword_ts_project(
     name = "inferred_isolated",
     srcs = ["inferred-isolated.ts"],
     declaration_map = True,

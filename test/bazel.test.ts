@@ -361,6 +361,8 @@ use_repo(typescript, "npm_typescript")
   expect(types).toMatch(/appField/);
   expect(types).toMatch(/coreWire/);
   expect(types).toContain('HTML');
+  expect(types).toContain('treeField');
+  expect(types).not.toContain('ignoredTreeAsset');
   expect(types).not.toMatch(/corePrivate/);
   const publicTypes = await readFile(join(generated, 'public.d.ts'), 'utf8');
   expect(publicTypes).toContain('uiWire');
@@ -488,6 +490,10 @@ use_repo(typescript, "npm_typescript")
   );
 
   const runtimeSource = join(root, 'packages/runtime/app.mts');
+  expectBuildFailure(
+    '//packages/bad:legacy_paths',
+    /already defines the managed alias ~keywords\/\*/,
+  );
   const runtimeCode = await readFile(runtimeSource, 'utf8');
   const [wireToken] = publicTokens;
   await writeFile(

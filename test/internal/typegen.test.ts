@@ -11,6 +11,7 @@ import {
   readFile,
   rename,
   rm,
+  writeFile,
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -21,10 +22,43 @@ import { emptyKeywords, KeywordInventory } from '../../src/internal/model.js';
 import {
   generateTypeDeclaration,
   writeDeclarations,
+  writeGraphDeclarations,
   writeWorkspaceDeclarations,
 } from '../../src/internal/typegen.js';
 
 describe('internal/typegen', () => {
+  it('keeps declarations collected from a BOM-prefixed workspace inventory', async ({
+    onTestFinished,
+  }) => {
+    const directory = await mkdtemp(join(tmpdir(), 'keyword-workspace-bom-'));
+    onTestFinished(() => rm(directory, { recursive: true, force: true }));
+    await writeFile(
+      join(directory, '.workspace.keywords.jsonl'),
+      '\uFEFF["local","workspaceField"]\r\n',
+    );
+    await writeGraphDeclarations(directory, emptyKeywords());
+    expect(await readFile(join(directory, 'index.d.ts'), 'utf8')).toContain(
+      'workspaceField',
+    );
+  });
+  it('recovers graph declarations without leaking partial entries from a malformed workspace snapshot', async ({
+    onTestFinished,
+  }) => {
+    const directory = await mkdtemp(
+      join(tmpdir(), 'keyword-workspace-snapshot-'),
+    );
+    onTestFinished(() => rm(directory, { recursive: true, force: true }));
+    const manifest = join(directory, '.workspace.keywords.jsonl');
+    const corrupt = '["local","stale"]\ninvalid\n';
+    await writeFile(manifest, corrupt);
+    const keys = emptyKeywords();
+    keys.local.add('active');
+    await writeGraphDeclarations(directory, keys);
+    const output = await readFile(join(directory, 'index.d.ts'), 'utf8');
+    expect(output).toContain('active');
+    expect(output).not.toContain('stale');
+    expect(await readFile(manifest, 'utf8')).toBe(corrupt);
+  });
   it('waits for a failed declaration publication before publishing the next snapshot', async ({
     onTestFinished,
   }) => {

@@ -26,12 +26,21 @@ const buildBlacklist = (): Set<string> => {
   };
   collectKeys((bcd.javascript as { builtins: Identifier }).builtins);
 
-  // 2. Global identifiers
-  for (const obj of Object.values(globals)) {
-    for (const name of Object.keys(obj)) {
-      blacklist.add(name);
-    }
-  }
+  // Host globals which can be present without an application dependency.
+  for (const environment of [
+    globals.builtin,
+    globals.browser,
+    globals.worker,
+    globals.sharedWorker,
+    globals.serviceworker,
+    globals.audioWorklet,
+    globals.paintWorklet,
+    globals.webextensions,
+    globals.node,
+    globals.bunBuiltin,
+    globals.denoBuiltin,
+  ])
+    for (const name of Object.keys(environment)) blacklist.add(name);
 
   // 3. Prototype pollution vectors
   for (const name of [

@@ -37,6 +37,7 @@ describe('internal/hash', () => {
 
   it.each([
     ['prototype', '4a60a9a2230f9f164cd52234943', 'b4XjqtKvT'],
+    ['undefined', '4a60a9a2230f9f0a037d75e6f20', 'b4XjqtKvT'],
     [
       'arguments and prototype',
       'bb81faa40bdf62652a93bdb63bae0be728859344',

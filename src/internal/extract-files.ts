@@ -6,16 +6,14 @@
 
 import { forEachInput, readText } from './io.js';
 import { KeywordInventory, type KeywordSet } from './model.js';
+import { declarationFile, sourceFile } from './source-id.js';
 import { extractSourceKeywords } from './transform.js';
 
-export const EXTENSIONS = /\.(?:[cm]?[jt]s|[jt]sx)$/;
-export const DECLARATION = /\.d\.[cm]?ts$/;
-
 export const readKeywordSource = async (file: string): Promise<KeywordSet> => {
-  if (!EXTENSIONS.test(file)) {
+  if (!sourceFile.test(file)) {
     throw new Error(`Unsupported keyword source: ${file}`);
   }
-  const published = DECLARATION.test(file);
+  const published = declarationFile.test(file);
   return extractSourceKeywords(
     await readText(file, { skipUnmarkedLargeSource: !published }),
     file,

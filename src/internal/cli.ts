@@ -7,13 +7,9 @@
 import { opendir } from 'node:fs/promises';
 import * as path from 'node:path';
 import ignore, { type Ignore } from 'ignore';
+import { KeywordError } from './diagnostics.js';
 import { getKeywordifiedPackages } from './discovery.js';
-import {
-  DECLARATION,
-  EXTENSIONS,
-  extractFiles,
-  readKeywordSource,
-} from './extract-files.js';
+import { extractFiles, readKeywordSource } from './extract-files.js';
 import { forEachInput, isMissing, readLines, readText } from './io.js';
 import {
   KeywordInventory,
@@ -21,6 +17,7 @@ import {
   mergeKeywords,
   namespaces,
 } from './model.js';
+import { declarationFile, sourceFile } from './source-id.js';
 import { declarationEntries, writeWorkspaceDeclarations } from './typegen.js';
 
 interface IgnoreScope {
@@ -79,7 +76,7 @@ async function* sourceFiles(
               directories.push({ dir: file, inherited: ignores });
           } else if (
             entry.isFile() &&
-            EXTENSIONS.test(entry.name) &&
+            sourceFile.test(entry.name) &&
             !generated.has(file) &&
             !ignored(ignores, file, false)
           ) {
@@ -178,21 +175,39 @@ export const writeTypesFromFiles = async (
   writeWorkspaceDeclarations(directory, await extractFiles(files));
 
 export const runCli = async (input: readonly string[]): Promise<void> => {
-  let args = [...input];
-  if (args.length === 1 && args[0]?.startsWith('@')) {
-    args = await Array.fromAsync(readLines(args[0].slice(1)));
-  }
-
-  const [command, ...files] = args;
-  if (args.length === 0 && input.length === 0) {
+  if (input.length === 0) {
     await createRunner().run();
-  } else if (command === '--check' && args.length > 1) {
-    await forEachInput(files, async (file) => {
-      if (!DECLARATION.test(file))
-        throw new Error(`Expected a declaration file: ${file}`);
+    return;
+  }
+  const usage = () =>
+    new KeywordError(
+      'INVALID_OPTIONS',
+      'Usage: keywords [--check DECLARATION ...]',
+    );
+  const [first] = input;
+  if (input.length === 1 && first === '@') throw usage();
+  const args =
+    input.length === 1 && first?.startsWith('@')
+      ? readLines(first.slice(1))
+      : (async function* () {
+          yield* input;
+        })();
+  try {
+    const { value: command } = await args.next();
+    if (command !== '--check') throw usage();
+    let hasInput = false;
+    await forEachInput(args, async (file) => {
+      hasInput = true;
+      if (!declarationFile.test(file))
+        throw new KeywordError(
+          'INVALID_OPTIONS',
+          'Expected a declaration file.',
+          { location: { file } },
+        );
       await readKeywordSource(file);
     });
-  } else {
-    throw new Error('Usage: keywords [--check DECLARATION ...]');
+    if (!hasInput) throw usage();
+  } finally {
+    await args.return(undefined);
   }
 };

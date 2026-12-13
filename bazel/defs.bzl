@@ -16,46 +16,63 @@ _KeywordPublicInfo = provider(
 )
 _KeywordDependenciesInfo = provider(
     doc = "Public keyword interfaces reachable through rule dependencies.",
-    fields = {"manifests": "A depset of public keyword manifests."},
+    fields = {
+        "manifests": "A depset of public keyword manifests.",
+        "declaration_trees": "A depset of declared directories with TypeScript declaration inputs.",
+    },
 )
 
 def _dependency_manifests(deps):
     return [dep[_KeywordDependenciesInfo].manifests for dep in deps if _KeywordDependenciesInfo in dep]
 
+def _dependency_trees(deps):
+    return [dep[_KeywordDependenciesInfo].declaration_trees for dep in deps if _KeywordDependenciesInfo in dep]
+
+def _declaration_path(file):
+    return file.path if file.basename.endswith((".d.ts", ".d.mts", ".d.cts")) else None
+
 def _keyword_dependencies_impl(target, ctx):
     if _KeywordPublicInfo in target:
-        return [_KeywordDependenciesInfo(manifests = depset([target[_KeywordPublicInfo].manifest]))]
+        return [_KeywordDependenciesInfo(manifests = depset([target[_KeywordPublicInfo].manifest]), declaration_trees = depset())]
 
     # Plain rules forward the nearest keyword summaries without running an action.
     dependencies = []
+    transitive_trees = []
+    direct_trees = []
     if ctx.rule:
         for name in ["deps", "srcs", "types"]:
             inputs = getattr(ctx.rule.attr, name, [])
             if type(inputs) == "list":
                 dependencies.extend(_dependency_manifests(inputs))
-    manifests = depset(
-        transitive = dependencies,
-    )
-    return [_KeywordDependenciesInfo(manifests = manifests)]
+                transitive_trees.extend(_dependency_trees(inputs))
+        if JsInfo in target:
+            for name in ["srcs", "types"]:
+                direct_trees.extend([file for file in getattr(ctx.rule.files, name, []) if file.is_directory])
+            direct_trees.extend([file for file in target[DefaultInfo].files.to_list() if file.is_directory and file.owner == target.label])
+    return [_KeywordDependenciesInfo(
+        manifests = depset(transitive = dependencies),
+        declaration_trees = depset(direct_trees, transitive = transitive_trees),
+    )]
 
 _keyword_dependencies = aspect(
     implementation = _keyword_dependencies_impl,
     attr_aspects = ["deps", "srcs", "types"],
 )
 
-def _run(ctx, executable, output, files, outputs, mnemonic, extra_inputs = depset(), values = [], config_inputs = depset(), tools = []):
+def _run(ctx, executable, output, files, outputs, mnemonic, extra_inputs = depset(), values = [], config_inputs = depset(), tools = [], declaration_trees = depset()):
     args = ctx.actions.args()
     args.use_param_file("@%s", use_always = True)
     args.set_param_file_format("multiline")
     args.add(output)
     args.add_all(files)
+    args.add_all(declaration_trees, map_each = _declaration_path)
     args.add_all(values, expand_directories = False)
     args.add_all(config_inputs)
     js_binary_lib.run_binary_action(
         ctx,
         executable = executable,
         arguments = [args],
-        inputs = depset(transitive = [files, extra_inputs, config_inputs]),
+        inputs = depset(transitive = [files, extra_inputs, config_inputs, declaration_trees]),
         outputs = outputs,
         tools = tools,
         env = {"JS_BINARY__NO_CD_BINDIR": "1"},
@@ -70,7 +87,7 @@ def _context_impl(ctx):
         for f in ctx.files.srcs
         if f.extension in ("ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs")
     ]
-    _run(ctx, ctx.attr._extract[DefaultInfo].files_to_run, source_manifest, depset(srcs), [source_manifest], "KeywordSource")
+    _run(ctx, ctx.attr._extract[DefaultInfo].files_to_run, source_manifest, depset(srcs), [source_manifest], "KeywordSource", declaration_trees = depset(transitive = _dependency_trees(ctx.attr.deps)))
 
     directory = ctx.label.name
     types = [
@@ -129,23 +146,21 @@ _context = rule(
 
 def _library_impl(ctx):
     library = ctx.attr.library
-    declared_types = [
-        f
-        for f in library[JsInfo].types.to_list()
-        if f.basename.endswith(".d.ts") or f.basename.endswith(".d.mts") or f.basename.endswith(".d.cts")
-    ]
+    types = library[JsInfo].types.to_list()
+    declared_types = [file for file in types if _declaration_path(file) != None]
+    declaration_trees = depset([file for file in types if file.is_directory], transitive = _dependency_trees(ctx.attr.deps))
     providers = [
         library[DefaultInfo],
         library[JsInfo],
         library[TsConfigInfo],
         library[InstrumentedFilesInfo],
     ]
-    if not declared_types:
+    if not declared_types and not declaration_trees:
         return providers + [library[OutputGroupInfo]]
 
     manifest = ctx.actions.declare_file(ctx.label.name + ".public.keywords.jsonl")
     inputs = depset(declared_types, transitive = _dependency_manifests(ctx.attr.deps))
-    _run(ctx, ctx.attr._extract[DefaultInfo].files_to_run, manifest, inputs, [manifest], "KeywordPublic")
+    _run(ctx, ctx.attr._extract[DefaultInfo].files_to_run, manifest, inputs, [manifest], "KeywordPublic", declaration_trees = declaration_trees)
 
     # Validate emitted declarations even when the producer is built on its own.
     groups = {key: getattr(library[OutputGroupInfo], key) for key in dir(library[OutputGroupInfo])}

@@ -5,6 +5,7 @@
  */
 
 import { types as t, transformSync } from '@babel/core';
+import MagicString from 'magic-string';
 import type { KeywordAllocation } from './allocation.js';
 import { type ChunkImports, trackKeywordImports } from './chunk-pruning.js';
 import { KeywordError } from './diagnostics.js';
@@ -70,16 +71,13 @@ export class LateKeywords {
     const markers = this.#markers.get(allocation);
     const literals = new WeakSet<t.StringLiteral>();
     const edits: { start: number; end: number; value: string }[] = [];
-    const result = transformSync(code, {
+    transformSync(code, {
       babelrc: false,
       configFile: false,
       filename: file,
-      sourceFileName: file,
       sourceType: 'unambiguous',
       parserOpts: bundleParserOptions,
-      code: sourcemap,
-      sourceMaps: sourcemap,
-      generatorOpts: { retainLines: true },
+      code: false,
       plugins: [
         () => ({
           visitor: {
@@ -144,22 +142,31 @@ export class LateKeywords {
       ],
     });
     if (!edits.length) return null;
-    if (sourcemap && result?.code != null && result.map) {
-      // Composed maps may retain the synthetic input module. Keep its
-      // mappings, but do not publish the provisional expressions as source.
-      if (result.map.sourcesContent)
-        result.map.sourcesContent = result.map.sourcesContent.map((source) => {
-          const marker = source?.match(pendingKeyword)?.[0];
-          return marker && markers?.has(marker) ? null : source;
-        });
-      return { code: result.code, map: JSON.stringify(result.map) };
-    }
+    const mapped = sourcemap ? new MagicString(code) : undefined;
     let offset = 0;
     const parts: string[] = [];
-    for (const edit of edits.sort((a, b) => a.start - b.start)) {
-      parts.push(code.slice(offset, edit.start), edit.value);
+    for (const edit of edits.sort(
+      (a, b) => a.start - b.start || b.end - a.end,
+    )) {
+      if (edit.start < offset) {
+        // Removing an import can cover a keyword edit inside its expression.
+        if (edit.end <= offset) continue;
+        throw new KeywordError(
+          'INVALID_MODULE',
+          'Keyword edits overlap in the generated output.',
+        );
+      }
+      if (mapped) mapped.update(edit.start, edit.end, edit.value);
+      else parts.push(code.slice(offset, edit.start), edit.value);
       offset = edit.end;
     }
+    if (mapped)
+      return {
+        code: mapped.toString(),
+        map: mapped
+          .generateMap({ file, source: file, hires: 'boundary' })
+          .toString(),
+      };
     parts.push(code.slice(offset));
     return { code: parts.join(''), map: null };
   }

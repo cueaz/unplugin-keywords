@@ -38,6 +38,11 @@ import {
   collectObjectPropertyChecks,
   isExpressionWrapper,
 } from './object-properties.js';
+import {
+  declarationFile,
+  jsxSourceFile,
+  typedSourceFile,
+} from './source-id.js';
 
 export type { KeywordSet } from './model.js';
 
@@ -224,6 +229,13 @@ const analyze = (
     key: string,
     kind: Occurrence['kind'],
   ): void => {
+    if (kind === 'jsx' && path.parentPath?.isJSXMemberExpression())
+      fail(
+        path,
+        file,
+        'UNSUPPORTED_SYNTAX',
+        'A keyword string cannot be the object of a nested JSX member.',
+      );
     inventory.add(imported.namespace, key);
     if (!imported.typeOnly && !imported.ambient && !seen.has(path.node)) {
       seen.add(path.node);
@@ -1009,8 +1021,8 @@ const compile = (
       },
     },
   };
-  const typescript = /\.[cm]?tsx?$/.test(id);
-  const declaration = /\.d\.[cm]?ts$/.test(id);
+  const typescript = typedSourceFile.test(id);
+  const declaration = declarationFile.test(id);
   const language: ['typescript', { dts: boolean }] = [
     'typescript',
     { dts: declaration },
@@ -1030,7 +1042,7 @@ const compile = (
           decorators,
           'decoratorAutoAccessors',
           ...(typescript ? [language] : []),
-          ...(/\.[jt]sx$/.test(id) ? ['jsx' as const] : []),
+          ...(jsxSourceFile.test(id) || !typescript ? ['jsx' as const] : []),
         ],
         errorRecovery: false,
       },

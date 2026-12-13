@@ -579,6 +579,7 @@ export const fileReferences = (files: Iterable<string>) => {
     for (const text of referenceText(source)) {
       for (let index = 0; index < text.length; index++) {
         const character = text[index]!;
+        const previous = prefix;
         let child = prefix.children.get(character);
         while (prefix !== root && !child) {
           prefix = prefix.fallback!;
@@ -591,6 +592,9 @@ export const fileReferences = (files: Iterable<string>) => {
           yield* match.files!;
           match = match.match;
         }
+        // Once a repeated character returns to the same state it cannot
+        // discover any additional filenames until the character changes.
+        if (prefix === previous) while (text[index + 1] === character) index++;
       }
     }
   };

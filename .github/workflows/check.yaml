@@ -9,7 +9,7 @@ on:
       ref:
         type: string
   push:
-    branches: [main]
+    branches: [main, 'next/**']
   pull_request:
     branches: [main]
 

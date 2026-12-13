@@ -4,7 +4,8 @@
  * SPDX-License-Identifier: MIT
  */
 
-import { readLines } from './io.js';
+import { KeywordError } from './diagnostics.js';
+import { maxLineCharacters, readLines } from './io.js';
 import { type KeywordInventory, type KeywordSet, namespaces } from './model.js';
 
 export const manifestSuffix = '.keywords.jsonl';
@@ -13,20 +14,40 @@ export async function mergeManifest(
   file: string,
   inventory: KeywordInventory,
 ): Promise<void> {
+  let lineNumber = 0;
   for await (const line of readLines(file)) {
-    const entry: unknown = JSON.parse(line);
-    if (
-      !Array.isArray(entry) ||
-      entry.length !== 2 ||
-      (entry[0] !== 'local' && entry[0] !== 'public' && entry[0] !== 'raw')
-    )
-      throw new Error(`Invalid keyword manifest: ${file}`);
-    inventory.add(entry[0], entry[1]);
+    lineNumber++;
+    try {
+      const entry: unknown = JSON.parse(line);
+      if (
+        !Array.isArray(entry) ||
+        entry.length !== 2 ||
+        (entry[0] !== 'local' && entry[0] !== 'public' && entry[0] !== 'raw')
+      )
+        throw new Error('Expected a namespace and keyword pair.');
+      inventory.add(entry[0], entry[1]);
+    } catch (cause) {
+      throw new KeywordError(
+        'INVALID_MANIFEST',
+        'Invalid keyword manifest entry.',
+        {
+          cause,
+          location: { file, line: lineNumber },
+        },
+      );
+    }
   }
 }
 
 export function* manifestText(keys: KeywordSet): Generator<string> {
   for (const namespace of namespaces)
-    for (const keyword of [...keys[namespace]].sort())
-      yield `${JSON.stringify([namespace, keyword])}\n`;
+    for (const keyword of [...keys[namespace]].sort()) {
+      const entry = JSON.stringify([namespace, keyword]);
+      if (entry.length > maxLineCharacters)
+        throw new KeywordError(
+          'INPUT_LIMIT',
+          'A keyword manifest entry exceeds the text buffer budget.',
+        );
+      yield `${entry}\n`;
+    }
 }

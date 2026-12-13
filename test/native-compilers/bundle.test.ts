@@ -65,7 +65,7 @@ const replaceEntry = async (root: string, source: string) => {
   await rename(staged, join(root, 'entry.mjs'));
 };
 
-const bundlerOptions = (root: string) => ({
+const bundlerOptions = (root: string, emitOnErrors?: boolean) => ({
   context: root,
   mode: 'production' as const,
   entry: join(root, 'entry.mjs'),
@@ -76,6 +76,7 @@ const bundlerOptions = (root: string) => ({
   },
   devtool: false as const,
   optimization: {
+    ...(emitOnErrors !== undefined && { emitOnErrors }),
     minimize: false,
     concatenateModules: false,
     moduleIds: 'named' as const,
@@ -100,7 +101,11 @@ interface FixtureOptions {
   cacheDirectory?: string;
   isDev?: boolean;
   child?: boolean;
+  lateKeywordAsset?: boolean;
+  emitOnErrors?: boolean;
 }
+
+const unresolvedAsset = `export default ${JSON.stringify(`unplugin-keywords:pending:${'a'.repeat(64)}`)};`;
 
 const verifyBundle = async (root: string) => {
   const bundle = join(root, 'dist', 'bundle.cjs');
@@ -201,7 +206,7 @@ for (const { name, createCompiler } of [
     name: 'webpack',
     createCompiler: (root: string, options: FixtureOptions = {}) =>
       webpack({
-        ...bundlerOptions(root),
+        ...bundlerOptions(root, options.emitOnErrors),
         cache: options.cacheDirectory
           ? { type: 'filesystem', cacheDirectory: options.cacheDirectory }
           : false,
@@ -214,6 +219,33 @@ for (const { name, createCompiler } of [
             ? keywords.webpack(pluginOptions(root))
             : webpackKeywords(pluginOptions(root, options)),
           ...(options.child ? [{ apply: attachWebpackChild }] : []),
+          ...(options.lateKeywordAsset
+            ? [
+                {
+                  apply(compiler: webpack.Compiler) {
+                    compiler.hooks.compilation.tap(
+                      'late-fixture',
+                      (compilation) => {
+                        compilation.hooks.processAssets.tap(
+                          {
+                            name: 'late-fixture',
+                            stage:
+                              webpack.Compilation
+                                .PROCESS_ASSETS_STAGE_OPTIMIZE_INLINE,
+                          },
+                          () => {
+                            compilation.emitAsset(
+                              'chunk.js?fixture',
+                              new webpack.sources.RawSource(unresolvedAsset),
+                            );
+                          },
+                        );
+                      },
+                    );
+                  },
+                },
+              ]
+            : []),
         ],
       }),
   },
@@ -221,7 +253,7 @@ for (const { name, createCompiler } of [
     name: 'Rspack',
     createCompiler: (root: string, options: FixtureOptions = {}) =>
       rspack({
-        ...bundlerOptions(root),
+        ...bundlerOptions(root, options.emitOnErrors),
         cache: options.cacheDirectory
           ? {
               type: 'persistent',
@@ -240,10 +272,67 @@ for (const { name, createCompiler } of [
             ? keywords.rspack(pluginOptions(root))
             : rspackKeywords(pluginOptions(root, options)),
           ...(options.child ? [{ apply: attachRspackChild }] : []),
+          ...(options.lateKeywordAsset
+            ? [
+                {
+                  apply(compiler: RspackCompiler) {
+                    compiler.hooks.compilation.tap(
+                      'late-fixture',
+                      (compilation) => {
+                        compilation.hooks.processAssets.tap(
+                          {
+                            name: 'late-fixture',
+                            stage:
+                              rspack.Compilation
+                                .PROCESS_ASSETS_STAGE_OPTIMIZE_INLINE,
+                          },
+                          () => {
+                            compilation.emitAsset(
+                              'chunk.js?fixture',
+                              new rspack.sources.RawSource(unresolvedAsset),
+                            );
+                          },
+                        );
+                      },
+                    );
+                  },
+                },
+              ]
+            : []),
         ],
       }),
   },
 ]) {
+  test(`${name} refuses a late query-suffixed asset containing a pending keyword`, async (context) => {
+    const root = await project(context);
+    const compiler = createCompiler(root, {
+      lateKeywordAsset: true,
+      emitOnErrors: true,
+    });
+    expect.assert(compiler);
+    const stats = await compile(compiler);
+    expect(stats.toString({ all: false, errors: true })).toMatch(
+      /unresolved keyword reference/,
+    );
+    await verifyNoOutput(root);
+  });
+
+  test(`${name} honors emitOnErrors for an unrelated build error without publishing a private map`, async (context) => {
+    const root = await project(context);
+    await writeFile(
+      join(root, 'entry.mjs'),
+      "import './missing.mjs'; export const status = 'known';",
+    );
+    const compiler = createCompiler(root, { emitOnErrors: true });
+    expect.assert(compiler);
+    expect((await compile(compiler)).hasErrors()).toBe(true);
+    expect(await readFile(join(root, 'dist', 'bundle.cjs'), 'utf8')).toContain(
+      'missing.mjs',
+    );
+    await expect(readFile(pluginOptions(root).exportMap)).rejects.toMatchObject(
+      { code: 'ENOENT' },
+    );
+  });
   test(`${name} finalizes a keyword used by both parent and child compilations`, async (context) => {
     const root = await project(context);
     await writeFile(

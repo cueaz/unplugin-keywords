@@ -60,20 +60,34 @@ const constantExpression = (path: NodePath): NodePath => {
 
 interface ObjectShape {
   node: t.ObjectExpression | t.ClassBody;
-  hasGetter: boolean;
+  hasEffectfulGetter: boolean;
   fixed: Set<string>;
   keywords: Set<ObjectKeyword>;
   spreads: Set<ObjectShape>;
   spreadInto: Set<ObjectShape>;
 }
 
+const effectfulGetter = (member: t.ObjectMember | t.SpreadElement): boolean => {
+  if (!t.isObjectMethod(member, { kind: 'get' })) return false;
+  const [statement] = member.body.body;
+  if (!statement) return false;
+  if (member.body.body.length !== 1 || !t.isReturnStatement(statement))
+    return true;
+  const { argument } = statement;
+  return (
+    argument != null &&
+    !t.isStringLiteral(argument) &&
+    !t.isNumericLiteral(argument) &&
+    !t.isBooleanLiteral(argument) &&
+    !t.isBigIntLiteral(argument) &&
+    !t.isNullLiteral(argument)
+  );
+};
+
 const propertyShape = (node: ObjectShape['node']): ObjectShape => ({
   node,
-  hasGetter:
-    t.isObjectExpression(node) &&
-    node.properties.some(
-      (member) => t.isObjectMethod(member) && member.kind === 'get',
-    ),
+  hasEffectfulGetter:
+    t.isObjectExpression(node) && node.properties.some(effectfulGetter),
   fixed: new Set(),
   keywords: new Set(),
   spreads: new Set(),
@@ -89,6 +103,32 @@ export const collectObjectPropertyChecks = (
 ): ObjectPropertyGraph | undefined => {
   if (!keywordKeys.size) return undefined;
 
+  const objectMethod = (
+    call: NodePath<t.CallExpression>,
+    name: string,
+  ): boolean => {
+    const callee = call.get('callee');
+    return (
+      callee.isMemberExpression() &&
+      t.isIdentifier(callee.node.object, { name: 'Object' }) &&
+      !callee.scope.getBinding('Object') &&
+      (callee.node.computed
+        ? staticString(callee.node.property) === name
+        : t.isIdentifier(callee.node.property, { name }))
+    );
+  };
+  const frozenLiteral = (path: NodePath) => {
+    if (!path.isCallExpression() || !objectMethod(path, 'freeze')) return;
+    const [argument, ...rest] = path.get('arguments');
+    if (!argument || rest.length) return;
+    const literal = unwrap(argument);
+    return literal.isObjectExpression() ? literal : undefined;
+  };
+
+  const assignmentTargets = new WeakMap<
+    t.CallExpression,
+    NodePath<t.ObjectExpression>
+  >();
   const spreadBindings = new Map<t.Identifier, boolean>();
   const canOnlySpread = (
     root: NonNullable<ReturnType<typeof constBinding>>,
@@ -127,17 +167,21 @@ export const collectObjectPropertyChecks = (
     const visited = new Set<t.Identifier>();
     for (;;) {
       if (source.isObjectExpression()) return source;
+      if (source.isCallExpression())
+        return assignmentTargets.get(source.node) ?? frozenLiteral(source);
       const binding = constBinding(source);
       if (
         !binding?.path.isVariableDeclarator() ||
-        visited.has(binding.identifier) ||
-        !canOnlySpread(binding)
+        visited.has(binding.identifier)
       )
         break;
       visited.add(binding.identifier);
       const value = binding.path.get('init');
       if (!value.node) break;
       source = unwrap(value);
+      const frozen = frozenLiteral(source);
+      if (frozen) return frozen;
+      if (!canOnlySpread(binding)) break;
     }
     return undefined;
   };
@@ -151,23 +195,83 @@ export const collectObjectPropertyChecks = (
   };
 
   const candidates = new Set<ObjectShape>();
+  const linkCopy = (source: ObjectShape, destination: ObjectShape): void => {
+    destination.spreads.add(source);
+    source.spreadInto.add(destination);
+  };
+  const fixedName = (key: NodePath, computed: boolean): string | undefined => {
+    if (!computed && key.isIdentifier()) return key.node.name;
+    if (!key.isBinaryExpression({ operator: '+' }))
+      return staticString(key.node);
+    const left = staticString(constantExpression(key.get('left')).node);
+    const right = staticString(constantExpression(key.get('right')).node);
+    return left === undefined || right === undefined ? undefined : left + right;
+  };
   const propertyKey = (
     shape: ObjectShape,
     keyPath: NodePath,
     computed: boolean,
   ) => {
-    const key = computed ? constantExpression(keyPath).node : keyPath.node;
-    const keyword = keywordKeys.get(key);
+    const key = computed ? constantExpression(keyPath) : keyPath;
+    const keyword = keywordKeys.get(key.node);
     if (keyword) {
       shape.keywords.add(keyword);
       candidates.add(shape);
       return;
     }
-    const name =
-      !computed && t.isIdentifier(key) ? key.name : staticString(key);
+    const name = fixedName(key, computed);
     // Emitted local and public strings start with an ASCII letter.
     if (name !== undefined && /^[A-Za-z]/.test(name)) shape.fixed.add(name);
   };
+  const staticAssignProperties = (
+    object: NodePath<t.ObjectExpression>,
+    target: boolean,
+  ): boolean =>
+    object.get('properties').every((member) => {
+      if (member.isSpreadElement()) return false;
+      if (member.isObjectMethod() && member.node.kind !== 'method') {
+        if (target || effectfulGetter(member.node)) return false;
+      }
+      const computed = member.node.computed ?? false;
+      const key = member.get('key');
+      const expression = computed ? constantExpression(key) : key;
+      if (keywordKeys.has(expression.node)) return true;
+      const name = fixedName(expression, computed);
+      return name !== undefined && name !== '__proto__';
+    });
+
+  for (const object of objects) {
+    // A fresh literal target and literal sources cannot escape to intervening
+    // code. A const with a single use at the call has the same ownership.
+    let target = wrappedReference(object);
+    if (target.key === 'init' && target.parentPath?.isVariableDeclarator()) {
+      if (target.parentPath.parentPath?.parentPath?.isExportNamedDeclaration())
+        continue;
+      const binding = constBinding(target.parentPath.get('id'));
+      if (binding?.referencePaths.length !== 1) continue;
+      target = wrappedReference(binding.referencePaths[0]!);
+    }
+    const call = target.parentPath;
+    if (
+      !call?.isCallExpression() ||
+      target.listKey !== 'arguments' ||
+      target.key !== 0
+    )
+      continue;
+    if (!objectMethod(call, 'assign') || !staticAssignProperties(object, true))
+      continue;
+    const sources = call.get('arguments').slice(1).map(unwrap);
+    if (
+      !sources.every(
+        (source): source is NodePath<t.ObjectExpression> =>
+          source.isObjectExpression() && staticAssignProperties(source, false),
+      )
+    )
+      continue;
+    assignmentTargets.set(call.node, object);
+    for (const source of sources)
+      linkCopy(shapeOf(source.node), shapeOf(object.node));
+  }
   for (const object of objects) {
     const shape = shapeOf(object.node);
     for (const property of object.get('properties')) {
@@ -176,9 +280,8 @@ export const collectObjectPropertyChecks = (
         if (!source) continue;
         const copied = shapeOf(source.node);
         // Copying a getter can mutate the source before later keys are copied.
-        if (copied.hasGetter) continue;
-        shape.spreads.add(copied);
-        copied.spreadInto.add(shape);
+        if (copied.hasEffectfulGetter) continue;
+        linkCopy(copied, shape);
         continue;
       }
       propertyKey(shape, property.get('key'), property.node.computed ?? false);

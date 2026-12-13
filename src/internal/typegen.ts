@@ -5,6 +5,7 @@
  */
 
 import { join, resolve } from 'node:path';
+import { KeywordError } from './diagnostics.js';
 import { encodeIdentifier, toSafeVarName } from './encode.js';
 import { isMissing, writeTextSet } from './io.js';
 import { manifestText, mergeManifest } from './keyword-manifest.js';
@@ -105,11 +106,15 @@ export const writeGraphDeclarations = (
   keywords: KeywordSet,
 ): Promise<void> =>
   serializeWrites(directory, async () => {
-    const inventory = new KeywordInventory();
+    let inventory = new KeywordInventory();
     try {
       await mergeManifest(join(directory, workspaceManifest), inventory);
     } catch (error) {
-      if (!isMissing(error)) throw error;
+      if (error instanceof KeywordError && error.code === 'INVALID_MANIFEST') {
+        // The workspace snapshot is optional. Do not preserve any partial
+        // entries from a malformed snapshot.
+        inventory = new KeywordInventory();
+      } else if (!isMissing(error)) throw error;
     }
     inventory.merge(keywords);
     await writeTextSet(directory, declarationFiles(inventory.keywords));
