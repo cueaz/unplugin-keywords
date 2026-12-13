@@ -4,14 +4,22 @@
  * SPDX-License-Identifier: MIT
  */
 
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { expect, test } from 'vitest';
+import { writeTypesFromFiles } from '../../dist/api.js';
 
 const api = new URL('../../dist/api.js', import.meta.url).href;
+const resolve = createRequire(import.meta.url).resolve;
+const compiler = join(
+  dirname(resolve('typescript/package.json')),
+  'bin',
+  'tsc',
+);
 
 const startPublisher = (source: string, directory: string, first: boolean) => {
   const child = spawn(
@@ -68,7 +76,7 @@ test.for(['normal completion', 'terminated publisher'])(
   async (scenario, { onTestFinished }) => {
     const root = await mkdtemp(join(tmpdir(), 'keywords-publish-process-'));
     onTestFinished(() => rm(root, { recursive: true, force: true }));
-    const directory = join(root, 'types');
+    const directory = join(root, 'node_modules', '~keywords');
     const source = async (key: string) => {
       const file = join(root, `${key}.js`);
       await writeFile(
@@ -82,11 +90,42 @@ test.for(['normal completion', 'terminated publisher'])(
       );
       return file;
     };
+    await writeTypesFromFiles([await source('committed')], directory);
+    const manifest = join(directory, 'package.json');
+    const readExports = async () =>
+      (
+        JSON.parse(await readFile(manifest, 'utf8')) as {
+          exports: Record<string, { types: string }>;
+        }
+      ).exports;
+    const originalExports = await readExports();
+    const entry = join(root, 'consumer.mts');
+    await writeFile(
+      entry,
+      `
+      import { committed as local } from '~keywords';
+      import { committed as publicKey } from '~keywords/public';
+      import { committed as raw } from '~keywords/raw';
+      export const values = [local, publicKey, raw];
+    `,
+    );
     const first = startPublisher(await source('first'), directory, true);
     onTestFinished(() => {
       if (first.child.exitCode === null) first.child.kill();
     });
     expect(await first.message).toBe('index published');
+    expect(await readFile(join(directory, 'index.d.ts'), 'utf8')).toContain(
+      'first',
+    );
+    expect(await readExports()).toEqual(originalExports);
+    execFileSync(
+      process.execPath,
+      [compiler, '--module', 'NodeNext', '--noEmit', entry],
+      {
+        cwd: root,
+        stdio: 'pipe',
+      },
+    );
     const second = startPublisher(await source('second'), directory, false);
     onTestFinished(() => {
       if (second.child.exitCode === null) second.child.kill();
@@ -101,6 +140,16 @@ test.for(['normal completion', 'terminated publisher'])(
       expect((await first.exited)[0]).toBe(0);
     }
     expect((await second.exited)[0]).toBe(0);
+    const newExports = await readExports();
+    expect(newExports).not.toEqual(originalExports);
+    for (const [specifier, { types }] of Object.entries(originalExports)) {
+      expect(await readFile(join(directory, types), 'utf8')).toContain(
+        'committed',
+      );
+      expect(
+        await readFile(join(directory, newExports[specifier]!.types), 'utf8'),
+      ).toContain('second');
+    }
     for (const file of [
       'index.d.ts',
       'public.d.ts',
@@ -114,3 +163,61 @@ test.for(['normal completion', 'terminated publisher'])(
     }
   },
 );
+
+test('TypeScript watch resolves the published snapshot after the package changes', {
+  timeout: 20_000,
+}, async ({ onTestFinished }) => {
+  const root = await mkdtemp(join(tmpdir(), 'keywords-publish-watch-'));
+  const directory = join(root, 'node_modules', '~keywords');
+  const source = join(root, 'source.js');
+  const consumer = join(root, 'consumer.mts');
+  let watcher: ReturnType<typeof spawn> | undefined;
+  let exited: ReturnType<typeof once> | undefined;
+  onTestFinished(async () => {
+    watcher?.kill();
+    await exited;
+    await rm(root, { recursive: true, force: true });
+  });
+  await writeFile(
+    source,
+    "import * as K from '~keywords'; export default K.before;",
+  );
+  await writeTypesFromFiles([source], directory);
+  await writeFile(
+    consumer,
+    "import { after } from '~keywords'; export const key = after;",
+  );
+  watcher = spawn(
+    process.execPath,
+    [
+      compiler,
+      '--module',
+      'NodeNext',
+      '--noEmit',
+      '--watch',
+      '--preserveWatchOutput',
+      consumer,
+    ],
+    {
+      cwd: root,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    },
+  );
+  exited = once(watcher, 'exit');
+  let output = '';
+  watcher.stdout?.on('data', (chunk: Buffer) => {
+    output += chunk.toString();
+  });
+  watcher.stderr?.on('data', (chunk: Buffer) => {
+    output += chunk.toString();
+  });
+  await expect.poll(() => output, { timeout: 8_000 }).toMatch(/TS2305.*after/);
+  await writeFile(
+    source,
+    "import * as K from '~keywords'; export default K.after;",
+  );
+  await writeTypesFromFiles([source], directory);
+  await expect
+    .poll(() => output, { timeout: 8_000 })
+    .toContain('Found 0 errors');
+});

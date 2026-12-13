@@ -664,7 +664,9 @@ describe('Vite keyword integration', () => {
       expect(values[4]).toMatch(/field$/);
       expect(serverModule.longValue).toBe(longKey);
       const large = await server.transformRequest('/large.js');
-      expect(large?.code).toMatch(/\/@id\/__x00__m\/v[a-f0-9]{40}/);
+      expect(large?.code).toMatch(
+        /\/@id\/__x00__m\/s[a-f0-9-]{36}\/[a-f0-9]{64}/,
+      );
       expect((await server.ssrLoadModule('/large.js')).value).toBe(
         incompressibleKey,
       );

@@ -1,0 +1,202 @@
+/**
+ * @license
+ * Copyright 2026-present cueaz
+ * SPDX-License-Identifier: MIT
+ */
+
+import { execFileSync } from 'node:child_process';
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { transform as transformAstro } from '@astrojs/compiler-rs';
+import { compileScript, parse as parseVue } from '@vue/compiler-sfc';
+import { build, transformWithOxc } from 'vite';
+import { expect, test } from 'vitest';
+import viteKeywords from '../../src/vite.js';
+
+test('the standalone CLI generates types from the installed component compilers', async ({
+  onTestFinished,
+}) => {
+  const root = await realpath(
+    await mkdtemp(join(tmpdir(), 'keywords-standalone-components-')),
+  );
+  onTestFinished(() => rm(root, { recursive: true, force: true }));
+  for (const name of [
+    '@vue/compiler-sfc',
+    '@astrojs/compiler-rs',
+    '@mdx-js/mdx',
+  ]) {
+    const target = join(root, 'node_modules', name);
+    await mkdir(dirname(target), { recursive: true });
+    const source = fileURLToPath(
+      new URL(`./node_modules/${name}`, import.meta.url),
+    );
+    await symlink(await realpath(source), target, 'junction');
+  }
+  await Promise.all([
+    writeFile(
+      join(root, 'props.ts'),
+      'export interface Props { label: string }',
+    ),
+    writeFile(
+      join(root, 'component.vue'),
+      `
+      <script setup lang="ts">
+      import * as K from '~keywords';
+      import type { Props } from '@/props';
+      defineProps<Props>();
+      const value: typeof K.vueOnlyType = K.vueValue;
+      </script>
+      <template>
+        <span>{{ K.vueTemplate }}</span>
+        <span v-for="K in []">{{ K.shadowed }}</span>
+      </template>
+      <style>div~kbd:hover { display: block; }</style>
+    `,
+    ),
+    writeFile(
+      join(root, 'page.astro'),
+      `---
+const unicode = '한글🔑';
+import * as PK from '~keywords/public';
+type Model = typeof PK.astroOnlyType;
+if (!unicode) return Astro.redirect('/');
+---
+<p>테스트 {PK.astroTemplate}</p>
+<script>import * as RK from '~keywords/raw'; console.log(RK.astroBrowser);</script>
+    `,
+    ),
+    writeFile(
+      join(root, 'document.mdx'),
+      `import * as K from '~keywords'
+
+<p>{K.mdxExpression}</p>
+
+\`\`\`js
+K.exampleOnly
+\`\`\`
+    `,
+    ),
+  ]);
+  execFileSync(
+    process.execPath,
+    [fileURLToPath(new URL('../../bin/cli.js', import.meta.url))],
+    { cwd: root, stdio: 'pipe' },
+  );
+  const directory = join(root, 'node_modules', '~keywords');
+  const local = await readFile(join(directory, 'index.d.ts'), 'utf8');
+  expect(local).toContain('vueOnlyType');
+  expect(local).toContain('vueValue');
+  expect(local).toContain('vueTemplate');
+  expect(local).not.toContain('shadowed');
+  expect(local).toContain('mdxExpression');
+  expect(local).not.toContain('exampleOnly');
+  const publicTypes = await readFile(join(directory, 'public.d.ts'), 'utf8');
+  expect(publicTypes).toContain('astroOnlyType');
+  expect(publicTypes).toContain('astroTemplate');
+  expect(await readFile(join(directory, 'raw.d.ts'), 'utf8')).toContain(
+    'astroBrowser',
+  );
+  const api = new URL('../../dist/api.js', import.meta.url);
+  execFileSync(
+    process.execPath,
+    [
+      '--input-type=module',
+      '--eval',
+      `import { writeTypesFromFiles } from ${JSON.stringify(api.href)};
+      await writeTypesFromFiles(['component.vue'], 'relative-types');`,
+    ],
+    { cwd: root, stdio: 'pipe' },
+  );
+  expect(
+    await readFile(join(root, 'relative-types', 'index.d.ts'), 'utf8'),
+  ).toContain('vueTemplate');
+  await writeFile(
+    join(root, 'inline.astro'),
+    '<script is:inline>import * as K from "~keywords";</script>',
+  );
+  expect(() =>
+    execFileSync(
+      process.execPath,
+      [fileURLToPath(new URL('../../bin/cli.js', import.meta.url))],
+      { cwd: root, stdio: 'pipe' },
+    ),
+  ).toThrow(/Astro keyword imports require a bundled script/);
+  expect(await readFile(join(directory, 'index.d.ts'), 'utf8')).toBe(local);
+
+  const inline = join(root, 'inline.astro');
+  const options = {
+    root,
+    configFile: false as const,
+    logLevel: 'silent' as const,
+    plugins: [
+      viteKeywords({ isDev: false, secret: 'standalone-component-fixture' }),
+      {
+        name: 'astro-compiler',
+        transform(source: string, id: string) {
+          if (id !== inline) return;
+          return {
+            code: transformAstro(source, { filename: id }).code,
+            moduleType: 'js' as const,
+          };
+        },
+      },
+    ],
+    build: {
+      write: false,
+      lib: { entry: inline, formats: ['es' as const] },
+    },
+  };
+  await expect(build(options)).rejects.toThrow(
+    /Astro keyword imports require a bundled script/,
+  );
+
+  const vue = join(root, 'application.vue');
+  await writeFile(
+    vue,
+    `<script setup lang="ts">
+    import * as K from '~keywords';
+    type SourceOnly = typeof K.viteOnlyType;
+    console.log(K.viteValue);
+    </script><template><p>{{ K.viteTemplate }}</p></template>`,
+  );
+  await build({
+    ...options,
+    plugins: [
+      options.plugins[0],
+      {
+        name: 'vue-compiler',
+        async transform(source, id) {
+          if (id !== vue) return;
+          const { descriptor } = parseVue(source, { filename: id });
+          const { content } = compileScript(descriptor, {
+            id: 'test',
+            inlineTemplate: true,
+            genDefaultAs: 'component',
+          });
+          const { code } = await transformWithOxc(content, id, { lang: 'ts' });
+          expect(code).not.toContain('viteOnlyType');
+          return { code, moduleType: 'js' };
+        },
+      },
+    ],
+    build: {
+      write: false,
+      lib: { entry: vue, formats: ['es'] },
+      rolldownOptions: { external: ['vue'] },
+    },
+  });
+  const fromVite = await readFile(join(directory, 'index.d.ts'), 'utf8');
+  expect(fromVite).toContain('viteOnlyType');
+  expect(fromVite).toContain('viteValue');
+  expect(fromVite).toContain('viteTemplate');
+});

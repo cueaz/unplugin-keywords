@@ -10,7 +10,7 @@ import { type KeywordBinding, parseKeywordBinding } from './modules.js';
 
 export const keywordVirtualId = /^\0m\/v[a-f0-9]{40}$/;
 export const viteDevelopmentId =
-  /^\0m\/d([a-f0-9-]{36})\/([A-Za-z0-9_-]+)\.([a-f0-9]{32})$/;
+  /^\0m\/([ds])([a-f0-9-]{36})\/([A-Za-z0-9_-]+)\.([a-f0-9]{32})$/;
 
 export class VirtualKeywords {
   readonly #ids = new Map<string, string>();

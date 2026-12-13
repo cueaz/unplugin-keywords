@@ -16,6 +16,7 @@ import {
   projectKeywordImports,
   reconcileKeywordImports,
 } from './chunk-pruning.js';
+import { extractComponentKeywords } from './component-keywords.js';
 import { PLUGIN_NAME, VIRTUAL_MODULE_ID } from './constants.js';
 import { DeclarationInventory } from './declaration-inventory.js';
 import { KeywordError } from './diagnostics.js';
@@ -57,6 +58,7 @@ import {
 import { type SetupPlugin, supportsFramework } from './registration.js';
 import { provideRspackChildVirtualModules } from './rspack-child.js';
 import {
+  componentFile,
   componentSourceId,
   declarationSourceId,
   jsxSourceFile,
@@ -627,7 +629,7 @@ export const createKeywordPlugin = (
             : nativeModule,
         },
       },
-      handler(id) {
+      async handler(id) {
         try {
           live?.ensureActive();
           if (nativeBindingRoute && keywordVirtualId.test(id)) {
@@ -644,11 +646,7 @@ export const createKeywordPlugin = (
               'Keyword imports require a static source binding.',
             );
           }
-          if (live)
-            return (
-              live.developmentId(id) ??
-              virtualKeywords.resolve(`${id}?${live.generation}`, route)
-            );
+          if (live) return await live.developmentId(id);
           // Server-side transforms can outlive this process in the runner cache.
           // Browser modules use short URLs, even with large namespace imports.
           if (
@@ -668,18 +666,20 @@ export const createKeywordPlugin = (
     load: {
       filter: {
         id: {
-          include:
-            framework === 'vite'
-              ? [keywordVirtualId, viteDevModule, viteDevelopmentId]
+          include: live
+            ? viteDevelopmentId
+            : framework === 'vite'
+              ? [keywordVirtualId, viteDevModule]
               : keywordVirtualId,
         },
       },
-      handler(id) {
+      async handler(id) {
         try {
-          const browser =
-            (this as Scope).environment?.config?.consumer === 'client';
-          if (live && viteDevelopmentId.test(id))
-            return live.renderDevelopmentId(id, browser);
+          if (live)
+            return await live.renderDevelopmentId(
+              id,
+              (this as Scope).environment?.config?.consumer === 'client',
+            );
           const route =
             serve && viteDevModule.test(id)
               ? parseKeywordBinding(id.slice(1), true)
@@ -690,7 +690,6 @@ export const createKeywordPlugin = (
               'Cannot load an unresolved keyword binding.',
             );
           }
-          if (live) return live.render(route, browser);
           if (nativeBuild) {
             const compilation = buildScope(this);
             if (!compilation) throw externalKeyword();
@@ -765,16 +764,18 @@ export const createKeywordPlugin = (
             allocation(this).setObjectChecks(id, objectChecks);
           const inventory = inventoryForBuild();
           let keys = result?.keywords;
+          const component = componentFile.test(file) && !file.endsWith('.mdx');
           if (
-            inventory &&
             framework === 'vite' &&
             id === file &&
-            typedSourceFile.test(file) &&
-            isAbsolute(file)
+            isAbsolute(file) &&
+            ((inventory && (component || typedSourceFile.test(file))) ||
+              (file.endsWith('.astro') && keywordCandidate.test(code)))
           ) {
-            // Vite's post hook sees JavaScript even for .ts. Type-only uses may
-            // have been erased, so read just the file Vite asked to transform.
-            const source = await readText(file).catch((error: unknown) => {
+            // The framework may erase type-only uses in the file it compiled.
+            const source = await readText(file, {
+              skipUnmarkedLargeSource: true,
+            }).catch((error: unknown) => {
               if (isMissing(error)) return undefined;
               throw error;
             });
@@ -783,8 +784,11 @@ export const createKeywordPlugin = (
               source !== code &&
               keywordCandidate.test(source)
             ) {
-              const original = await extractSourceKeywords(source, file);
-              keys = keys ? mergeKeywords([keys, original]) : original;
+              const original = component
+                ? await extractComponentKeywords(file, source, 'compiled')
+                : await extractSourceKeywords(source, file);
+              if (inventory)
+                keys = keys ? mergeKeywords([keys, original]) : original;
             }
           }
           inventory?.update(inventoryId(id), keys);

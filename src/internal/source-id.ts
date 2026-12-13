@@ -9,6 +9,7 @@ const declarationExtension = String.raw`\.d\.[cm]?ts`;
 const componentExtension = String.raw`\.(?:vue|astro|mdx)`;
 
 export const sourceFile = new RegExp(`${sourceExtension}$`);
+export const componentFile = new RegExp(`${componentExtension}$`);
 export const declarationFile = new RegExp(`${declarationExtension}$`);
 export const typedSourceFile = /\.(?:[cm]?ts|tsx)$/;
 export const jsxSourceFile = /\.[jt]sx$/;

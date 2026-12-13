@@ -4,11 +4,20 @@
  * SPDX-License-Identifier: MIT
  */
 
-import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import {
+  createHash,
+  createHmac,
+  randomBytes,
+  timingSafeEqual,
+} from 'node:crypto';
+import { rmSync } from 'node:fs';
+import { mkdtemp, readFile } from 'node:fs/promises';
 import { maxHeaderSize } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { deflateRawSync, inflateRawSync } from 'node:zlib';
 import { KeywordError } from './diagnostics.js';
-import { readBufferBudget } from './io.js';
+import { isMissing, readBufferBudget, writeText } from './io.js';
 import { type KeywordBinding, parseKeywordBinding } from './modules.js';
 import { viteDevelopmentId } from './virtual-keywords.js';
 
@@ -23,27 +32,62 @@ const signature = (realm: string, id: string): Buffer => {
     .subarray(0, 16);
 };
 
-export const encodeDevelopmentId = (
+let routeDirectory: Promise<string> | undefined;
+const storedRoutes = (): Promise<string> => {
+  routeDirectory ??= mkdtemp(join(tmpdir(), 'keywords-vite-')).then(
+    (directory) => {
+      process.once('exit', () =>
+        rmSync(directory, { force: true, recursive: true }),
+      );
+      return directory;
+    },
+    (error: unknown) => {
+      routeDirectory = undefined;
+      throw error;
+    },
+  );
+  return routeDirectory;
+};
+
+const signedAddress = (realm: string, address: string): string =>
+  `${address}.${signature(realm, address).toString('hex')}`;
+
+export const encodeDevelopmentId = async (
   realm: string,
   generation: string,
   specifier: string,
-): string | undefined => {
-  if (Buffer.byteLength(specifier) > readBufferBudget) return undefined;
-  const data = deflateRawSync(specifier).toString('base64url');
-  const address = `\0m/d${generation}/${data}`;
-  const id = `${address}.${signature(realm, address).toString('hex')}`;
-  // Leave room for the request line, base URL, and ordinary browser headers.
-  if (id.length <= maxHeaderSize / 2) return id;
-  return undefined;
+): Promise<string> => {
+  if (Buffer.byteLength(specifier) <= readBufferBudget) {
+    const data = deflateRawSync(specifier).toString('base64url');
+    const address = signedAddress(realm, `\0m/d${generation}/${data}`);
+    // Leave room for the request line, base URL, and ordinary browser headers.
+    if (address.length <= maxHeaderSize / 2) return address;
+  }
+
+  // The process outlives individual Vite servers. Store one descriptor for
+  // identical bindings across generations so an older URL can still link.
+  const digest = createHash('sha256').update(specifier).digest('hex');
+  const file = join(await storedRoutes(), digest);
+  const existing = await readFile(file, 'utf8').catch((error: unknown) => {
+    if (isMissing(error)) return undefined;
+    throw error;
+  });
+  if (existing === undefined) await writeText(file, specifier);
+  else if (existing !== specifier)
+    throw new KeywordError(
+      'COLLISION',
+      'Two development keyword bindings share an address.',
+    );
+  return signedAddress(realm, `\0m/s${generation}/${digest}`);
 };
 
-export const decodeDevelopmentId = (
+export const decodeDevelopmentId = async (
   realm: string,
   id: string,
-): { generation: string; binding: KeywordBinding } => {
+): Promise<{ generation: string; binding: KeywordBinding }> => {
   const match = viteDevelopmentId.exec(id);
   if (match) {
-    const [, generation, data, tag] = match;
+    const [, kind, generation, data, tag] = match;
     const end = id.lastIndexOf('.');
     if (
       timingSafeEqual(
@@ -51,10 +95,15 @@ export const decodeDevelopmentId = (
         Buffer.from(tag!, 'hex'),
       )
     ) {
-      const specifier = inflateRawSync(Buffer.from(data!, 'base64url'), {
-        maxOutputLength: readBufferBudget,
-      }).toString();
-      const binding = parseKeywordBinding(specifier, true);
+      const specifier =
+        kind === 'd'
+          ? inflateRawSync(Buffer.from(data!, 'base64url'), {
+              maxOutputLength: readBufferBudget,
+            }).toString()
+          : /^[a-f0-9]{64}$/.test(data!) && routeDirectory
+            ? await readFile(join(await routeDirectory, data!), 'utf8')
+            : undefined;
+      const binding = specifier && parseKeywordBinding(specifier, true);
       if (binding) return { generation: generation!, binding };
     }
   }

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: MIT
  */
 
+import { createHash } from 'node:crypto';
 import { mkdtemp, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -186,6 +187,14 @@ test('Vite keeps browser state through HMR and reconnects after a late keyword r
     ),
   ]);
 
+  const largeKey = Array.from({ length: 512 }, (_, index) =>
+    createHash('sha256').update(String(index)).digest('hex'),
+  ).join('');
+  await writeFile(
+    join(root, 'large.js'),
+    `import * as RK from '~keywords/raw'; export const value = RK[${JSON.stringify(largeKey)}];`,
+  );
+
   const transformed = new Set<string>();
   const server = await createServer({
     root,
@@ -229,6 +238,11 @@ test('Vite keeps browser state through HMR and reconnects after a late keyword r
     /"(\/@id\/__x00__m\/d[^"\s]+)"/,
   )?.[1];
   expect(initialBinding).toBeDefined();
+  const largeEntry = await server.transformRequest('/large.js');
+  const largeBinding = largeEntry?.code.match(
+    /"(\/@id\/__x00__m\/s[^"\s]+)"/,
+  )?.[1];
+  expect(largeBinding).toBeDefined();
   expect(transformed.has(join(root, 'late.js'))).toBe(false);
   expect(transformed.has(join(root, 'inactive.js'))).toBe(false);
   expect(transformed.has(join(root, 'contract.js'))).toBe(false);
@@ -265,6 +279,11 @@ test('Vite keeps browser state through HMR and reconnects after a late keyword r
     expect(await expired.text()).toMatch(
       /location\?\.reload\?\.\(\)[\s\S]*as "field"/,
     );
+    const expiredLarge = await fetch(new URL(largeBinding!, origin));
+    expect(expiredLarge.status).toBe(200);
+    const expiredSource = await expiredLarge.text();
+    expect(expiredSource).toContain('location?.reload?.()');
+    expect(expiredSource).toContain(`as "${largeKey}"`);
     expect(await staleBody.getAttribute('data-boot')).toBe('1');
     await stale.getByRole('button', { name: 'Load' }).click();
     await expect.poll(() => staleBody.getAttribute('data-boot')).toBe('2');

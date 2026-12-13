@@ -4,12 +4,18 @@
  * SPDX-License-Identifier: MIT
  */
 
+import { extractComponentKeywords } from './component-keywords.js';
 import { forEachInput, readText } from './io.js';
 import { KeywordInventory, type KeywordSet } from './model.js';
-import { declarationFile, sourceFile } from './source-id.js';
+import { componentFile, declarationFile, sourceFile } from './source-id.js';
 import { extractSourceKeywords } from './transform.js';
 
 export const readKeywordSource = async (file: string): Promise<KeywordSet> => {
+  if (componentFile.test(file))
+    return extractComponentKeywords(
+      file,
+      await readText(file, { skipUnmarkedLargeSource: true }),
+    );
   if (!sourceFile.test(file)) {
     throw new Error(`Unsupported keyword source: ${file}`);
   }
