@@ -10,6 +10,13 @@ export const namespaces = ['local', 'public', 'raw'] as const;
 export type Namespace = (typeof namespaces)[number];
 export type KeywordSet = Record<Namespace, Set<string>>;
 
+export interface KeywordImportBinding {
+  source: string;
+  local: string;
+  imported: string | null;
+  typeOnly: boolean;
+}
+
 export interface ObjectKeyword {
   readonly namespace: Exclude<Namespace, 'raw'>;
   readonly key: string;

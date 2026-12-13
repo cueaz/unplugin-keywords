@@ -34,6 +34,7 @@ test('the standalone CLI generates types from the installed component compilers'
     '@vue/compiler-sfc',
     '@astrojs/compiler-rs',
     '@mdx-js/mdx',
+    'svelte',
   ]) {
     const target = join(root, 'node_modules', name);
     await mkdir(dirname(target), { recursive: true });
@@ -86,6 +87,28 @@ K.exampleOnly
 \`\`\`
     `,
     ),
+    writeFile(
+      join(root, 'component.svelte'),
+      `<script module lang="ts">
+        import * as PK from '~keywords/public';
+        export type Wire = typeof PK.svelteModuleType;
+      </script>
+      <script lang="ts">
+        import * as K from '~keywords';
+        type Local = typeof K.svelteInstanceType;
+        type Shared = typeof PK.svelteInheritedType;
+      </script>
+      <span data-key={PK.svelteMarkupPublic}>{K.svelteMarkupLocal}</span>`,
+    ),
+    writeFile(
+      join(root, 'external.vue'),
+      `<script setup>import * as K from '~keywords';</script>
+       <template src="./external.html"></template>`,
+    ),
+    writeFile(
+      join(root, 'external.html'),
+      '<p>{{ K.vueExternalTemplate }}</p>',
+    ),
   ]);
   execFileSync(
     process.execPath,
@@ -97,12 +120,18 @@ K.exampleOnly
   expect(local).toContain('vueOnlyType');
   expect(local).toContain('vueValue');
   expect(local).toContain('vueTemplate');
+  expect(local).toContain('vueExternalTemplate');
   expect(local).not.toContain('shadowed');
   expect(local).toContain('mdxExpression');
+  expect(local).toContain('svelteInstanceType');
+  expect(local).toContain('svelteMarkupLocal');
   expect(local).not.toContain('exampleOnly');
   const publicTypes = await readFile(join(directory, 'public.d.ts'), 'utf8');
   expect(publicTypes).toContain('astroOnlyType');
   expect(publicTypes).toContain('astroTemplate');
+  expect(publicTypes).toContain('svelteModuleType');
+  expect(publicTypes).toContain('svelteMarkupPublic');
+  expect(publicTypes).toContain('svelteInheritedType');
   expect(await readFile(join(directory, 'raw.d.ts'), 'utf8')).toContain(
     'astroBrowser',
   );

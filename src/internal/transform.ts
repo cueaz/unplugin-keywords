@@ -4,9 +4,9 @@
  * SPDX-License-Identifier: MIT
  */
 
+import type { NodePath } from '@babel/core';
 import {
   type InputOptions,
-  type NodePath,
   type PluginObject,
   types as t,
   transformSync,
@@ -19,6 +19,7 @@ import {
 } from './diagnostics.js';
 import {
   emptyKeywords,
+  type KeywordImportBinding,
   KeywordInventory,
   type KeywordSet,
   type Namespace,
@@ -43,6 +44,7 @@ import {
   jsxSourceFile,
   typedSourceFile,
 } from './source-id.js';
+import { prepareVueBindings } from './vue-keyword-bindings.js';
 
 export type { KeywordSet } from './model.js';
 
@@ -988,6 +990,14 @@ interface AnalysisContext {
   readonly groupRoute?: typeof keywordGroupRoute;
   readonly checkObjects?: boolean;
   readonly onImport?: (node: t.ImportDeclaration) => void;
+  readonly prepare?: PrepareBindings;
+}
+
+type PrepareBindings = (program: NodePath<t.Program>) => void;
+
+interface VueTemplateBindings {
+  readonly bindings: ReadonlyMap<string, KeywordImportBinding>;
+  readonly separateModule: boolean;
 }
 
 const compile = (
@@ -1006,6 +1016,7 @@ const compile = (
   const plugin: PluginObject = {
     visitor: {
       Program(program) {
+        context.prepare?.(program);
         const current = analyze(
           program,
           id,
@@ -1094,12 +1105,19 @@ export const transformWithBindings = (
   id: string,
   bindingRoute?: typeof keywordRoute,
   groupRoute: typeof keywordGroupRoute = keywordGroupRoute,
+  template?: VueTemplateBindings,
 ): BindingTransformResult | null =>
-  keywordCandidate.test(code)
+  template || keywordCandidate.test(code)
     ? compile(code, id, true, {
         checkObjects: true,
         groupRoute,
         ...(bindingRoute && { bindingRoute }),
+        ...(template && {
+          prepare: prepareVueBindings(
+            template.bindings,
+            template.separateModule,
+          ),
+        }),
       })
     : null;
 export const transformCode = (
@@ -1115,9 +1133,19 @@ export const transformCode = (
 export const transformDevelopmentCode = (
   code: string,
   id: string,
+  template?: VueTemplateBindings,
 ): BindingTransformResult | null =>
-  keywordCandidate.test(code)
-    ? compile(code, id, true, { preserveBindings: true, checkObjects: true })
+  template || keywordCandidate.test(code)
+    ? compile(code, id, true, {
+        preserveBindings: true,
+        checkObjects: true,
+        ...(template && {
+          prepare: prepareVueBindings(
+            template.bindings,
+            template.separateModule,
+          ),
+        }),
+      })
     : null;
 export const extractKeywords = (code: string, id: string): KeywordSet | null =>
   compile(code, id, false)?.keywords ?? null;
@@ -1131,27 +1159,75 @@ export const extractSourceKeywords = async (
   return compile(code, id, false, { published })?.keywords ?? emptyKeywords();
 };
 
-export const extractTemplateImports = (code: string, id: string) => {
+export const extractTemplateImports = (
+  code: string,
+  id: string,
+  inherited: readonly KeywordImportBinding[] = [],
+): {
+  keywords: KeywordSet;
+  statements: string[];
+  bindings: Map<string, KeywordImportBinding>;
+  declarations: KeywordImportBinding[];
+} => {
   const statements: string[] = [];
-  const bindings: Record<string, 'setup-const'> = Object.create(null);
-  const result = keywordCandidate.test(code)
-    ? compile(code, id, false, {
-        onImport(node) {
-          if (node.importKind === 'type') return;
-          const values = node.specifiers.filter(
-            (specifier) =>
-              !t.isImportSpecifier(specifier) ||
-              specifier.importKind !== 'type',
-          );
-          if (!values.length) return;
-          statements.push(code.slice(node.start!, node.end!));
-          for (const { local } of values) bindings[local.name] = 'setup-const';
-        },
-      })
-    : null;
+  const bindings = new Map<string, KeywordImportBinding>();
+  const declarations: KeywordImportBinding[] = [];
+  const inheritedNodes = new Set<t.ImportDeclaration>();
+  const prepare = (program: NodePath<t.Program>): void => {
+    for (const binding of inherited) {
+      if (program.scope.hasOwnBinding(binding.local)) continue;
+      const local = t.identifier(binding.local);
+      const specifier =
+        binding.imported === null
+          ? t.importNamespaceSpecifier(local)
+          : t.importSpecifier(local, t.stringLiteral(binding.imported));
+      const imported = t.importDeclaration(
+        [specifier],
+        t.stringLiteral(binding.source),
+      );
+      if (binding.typeOnly) imported.importKind = 'type';
+      inheritedNodes.add(imported);
+      program.unshiftContainer('body', imported);
+    }
+    if (inheritedNodes.size) program.scope.crawl();
+  };
+  const result =
+    inherited.length || keywordCandidate.test(code)
+      ? compile(code, id, false, {
+          ...(inherited.length && { prepare }),
+          onImport(node) {
+            if (inheritedNodes.has(node)) return;
+            let hasValues = false;
+            for (const specifier of node.specifiers) {
+              const binding: KeywordImportBinding = {
+                source: node.source.value,
+                local: specifier.local.name,
+                imported: t.isImportNamespaceSpecifier(specifier)
+                  ? null
+                  : t.isImportDefaultSpecifier(specifier)
+                    ? 'default'
+                    : t.isIdentifier(specifier.imported)
+                      ? specifier.imported.name
+                      : specifier.imported.value,
+                typeOnly:
+                  node.importKind === 'type' ||
+                  (t.isImportSpecifier(specifier) &&
+                    specifier.importKind === 'type'),
+              };
+              declarations.push(binding);
+              if (!binding.typeOnly) {
+                hasValues = true;
+                bindings.set(binding.local, binding);
+              }
+            }
+            if (hasValues) statements.push(code.slice(node.start!, node.end!));
+          },
+        })
+      : null;
   return {
     keywords: result?.keywords ?? emptyKeywords(),
     statements,
     bindings,
+    declarations,
   };
 };

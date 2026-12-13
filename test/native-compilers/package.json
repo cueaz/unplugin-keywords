@@ -4,11 +4,22 @@
   "type": "module",
   "devDependencies": {
     "@astrojs/compiler-rs": "0.3.2",
+    "@astrojs/node": "11.2.0",
     "@mdx-js/mdx": "3.1.1",
+    "@mdx-js/rollup": "3.1.1",
     "@rsbuild/core": "2.1.1",
     "@rspack/core": "2.1.1",
+    "@sveltejs/vite-plugin-svelte": "7.3.3",
+    "@vitejs/plugin-react": "6.3.1",
+    "@vitejs/plugin-vue": "6.1.1",
     "@vue/compiler-sfc": "3.5.47",
+    "astro": "7.5.1",
     "playwright-core": "1.62.1",
+    "react": "19.2.8",
+    "react-dom": "19.2.8",
+    "svelte": "5.56.7",
+    "vite": "8.4.2",
+    "vue": "3.5.47",
     "webpack": "5.112.2"
   }
 }

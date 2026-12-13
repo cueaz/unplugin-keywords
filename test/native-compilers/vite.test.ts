@@ -5,7 +5,14 @@
  */
 
 import { createHash } from 'node:crypto';
-import { mkdtemp, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import {
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium } from 'playwright-core';
@@ -113,6 +120,10 @@ test('Vite production starts the selected worker without shipping the other work
   const files = await readdir(join(root, 'dist', 'assets'));
   expect(files).toContainEqual(expect.stringMatching(/^live-worker-.+\.js$/));
   expect(files).not.toContainEqual(expect.stringMatching(/^dead-/));
+  for (const manifest of ['manifest.json', 'ssr-manifest.json'])
+    expect(
+      await readFile(join(root, 'dist', '.vite', manifest), 'utf8'),
+    ).not.toMatch(/dead[-.]/);
   const server = await preview({
     root,
     logLevel: 'silent',

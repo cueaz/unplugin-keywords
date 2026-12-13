@@ -5,9 +5,10 @@
  */
 
 import { createRequire } from 'node:module';
-import { extname, resolve as resolvePath } from 'node:path';
+import { dirname, extname, resolve as resolvePath } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { KeywordError, sourceError } from './diagnostics.js';
+import { readText } from './io.js';
 import {
   emptyKeywords,
   type KeywordSet,
@@ -98,11 +99,7 @@ interface VueCompiler {
   }): { code: string; errors: (string | Error)[] };
 }
 
-const vueSources = async (
-  file: string,
-  source: string,
-  mode: Extraction,
-): Promise<KeywordSet[]> => {
+const vueComponent = async (file: string, source: string) => {
   const compiler = await loadCompiler<VueCompiler>(
     file,
     'Vue',
@@ -113,32 +110,62 @@ const vueSources = async (
   const { descriptor, errors } = compiler.parse(source, { filename: file });
   if (errors.length) throw new Error(errors.map(String).join('\n'));
 
-  const scripts = [descriptor.script, descriptor.scriptSetup].filter(
-    (script) => script !== null,
-  );
+  return { compiler, descriptor };
+};
+
+const vueImports = (file: string, { script, scriptSetup }: VueDescriptor) => {
+  const outer = script
+    ? extractTemplateImports(script.content, `${file}.${script.lang ?? 'js'}`)
+    : undefined;
+  const setup = scriptSetup
+    ? extractTemplateImports(
+        scriptSetup.content,
+        `${file}.${scriptSetup.lang ?? 'js'}`,
+        outer?.declarations,
+      )
+    : undefined;
+  return [outer, setup].filter((part) => part !== undefined);
+};
+
+export const inspectVueComponent = async (file: string, source: string) => {
+  const { descriptor } = await vueComponent(file, source);
+  const imports = vueImports(file, descriptor);
+  return {
+    keys: mergeKeywords(imports.map(({ keywords }) => keywords)),
+    bindings: new Map(
+      descriptor.scriptSetup
+        ? imports.flatMap((item) => [...item.bindings])
+        : [],
+    ),
+  };
+};
+
+const vueSources = async (
+  file: string,
+  source: string,
+  mode: Extraction,
+): Promise<KeywordSet[]> => {
+  const { compiler, descriptor } = await vueComponent(file, source);
+  const imports = vueImports(file, descriptor);
+  const keys = imports.map(({ keywords }) => keywords);
   const { template, scriptSetup } = descriptor;
-  if (mode === 'compiled' || !scriptSetup || !template || template.src)
-    return Promise.all(
-      scripts.map(({ content, lang }) =>
-        extractSourceKeywords(content, `${file}.${lang ?? 'js'}`),
-      ),
-    );
+  if (mode === 'compiled' || !scriptSetup || !template) return keys;
 
   // Compile only the template. Resolving unrelated Vue script macros would
   // require their type dependencies and can depend on a separate tsconfig.
-  const imports = scripts.map(({ content, lang }) =>
-    extractTemplateImports(content, `${file}.${lang ?? 'js'}`),
-  );
-  const keys = imports.map(({ keywords }) => keywords);
   const statements = new Set(imports.flatMap((item) => item.statements));
   if (!statements.size) return keys;
-  const bindingMetadata = Object.assign(
-    Object.create(null) as Record<string, 'setup-const'>,
-    ...imports.map((item) => item.bindings),
+  const bindingMetadata = Object.fromEntries(
+    imports.flatMap((item) =>
+      [...item.bindings.keys()].map((name) => [name, 'setup-const' as const]),
+    ),
   );
+  const filename = template.src
+    ? resolvePath(dirname(file), template.src)
+    : file;
   const compiled = compiler.compileTemplate({
-    source: template.content,
-    filename: file,
+    source: template.src ? await readText(filename) : template.content,
+    filename,
     id: 'keywords',
     transformAssetUrls: false,
     ...(template.lang &&
@@ -286,9 +313,62 @@ interface MdxCompiler {
   ): Promise<{ toString(): string }>;
 }
 
+interface SvelteCompiler {
+  parse(
+    source: string,
+    options: { modern: true },
+  ): Record<
+    'module' | 'instance',
+    {
+      content: { start: number; end: number };
+    } | null
+  >;
+  compile(
+    source: string,
+    options: { filename: string; generate: 'client' },
+  ): { js: { code: string } };
+}
+
+const svelteSources = async (
+  file: string,
+  source: string,
+  mode: Extraction,
+): Promise<KeywordSet[]> => {
+  const compilerModule = await loadCompiler<
+    SvelteCompiler & { default?: SvelteCompiler }
+  >(file, 'Svelte', (require) => resolveCompiler(require, 'svelte/compiler'));
+  const compiler = compilerModule.default ?? compilerModule;
+  const { module, instance } = compiler.parse(source, { modern: true });
+  const scriptCode = ({ content }: NonNullable<typeof instance>) =>
+    source.slice(content.start, content.end);
+  const outer = module
+    ? extractTemplateImports(scriptCode(module), `${file}.ts`)
+    : undefined;
+  const inner = instance
+    ? extractTemplateImports(
+        scriptCode(instance),
+        `${file}.ts`,
+        outer?.declarations,
+      )
+    : undefined;
+  const keys: KeywordSet[] = [];
+  if (outer) keys.push(outer.keywords);
+  if (inner) keys.push(inner.keywords);
+  if (mode === 'source')
+    keys.push(
+      await extractSourceKeywords(
+        compiler.compile(source, { filename: file, generate: 'client' }).js
+          .code,
+        `${file}.js`,
+      ),
+    );
+  return keys;
+};
+
 const extractors = {
   '.vue': vueSources,
   '.astro': astroSources,
+  '.svelte': svelteSources,
   '.mdx': async (
     file: string,
     source: string,
