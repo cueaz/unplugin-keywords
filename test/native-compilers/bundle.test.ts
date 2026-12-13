@@ -4,14 +4,13 @@
  * SPDX-License-Identifier: MIT
  */
 
-import { readFileSync } from 'node:fs';
+import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import {
   mkdir,
   mkdtemp,
   readdir,
   readFile,
   realpath,
-  rename,
   rm,
   symlink,
   writeFile,
@@ -19,7 +18,6 @@ import {
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
 import { createRsbuild } from '@rsbuild/core';
 import { type Compiler as RspackCompiler, rspack } from '@rspack/core';
 import { expect, type TestContext, test } from 'vitest';
@@ -59,10 +57,11 @@ const project = async (context: TestContext) => {
   return linked;
 };
 
-const replaceEntry = async (root: string, source: string) => {
-  const staged = join(root, 'entry.next');
-  await writeFile(staged, source);
-  await rename(staged, join(root, 'entry.mjs'));
+const replaceEntry = (root: string, source: string) => {
+  // Keep staging outside the watched source directory and on the same filesystem.
+  const staged = join(root, '..', 'entry.next');
+  writeFileSync(staged, source);
+  renameSync(staged, join(root, 'entry.mjs'));
 };
 
 const bundlerOptions = (root: string, emitOnErrors?: boolean) => ({
@@ -422,60 +421,69 @@ for (const { name, createCompiler } of [
           ? readFileSync(join(root, 'dist', 'child.cjs'), 'utf8')
           : undefined,
       });
-      const message = (stats: Stats) =>
-        stats
-          .toString({ all: false, errors: true })
-          .match(/\[COLLISION\].*fixed key.*one object[^\n]*/)?.[0];
-      type WatchReport = { stats: Stats; outputs: ReturnType<typeof snapshot> };
+      const errors = (stats: Stats) =>
+        stats.toString({ all: false, errors: true });
+      const collision = (errors: string) =>
+        errors.match(/\[COLLISION\].*fixed key.*one object[^\n]*/)?.[0];
+      type WatchReport = {
+        errors: string;
+        hasErrors: boolean;
+        outputs: ReturnType<typeof snapshot>;
+      };
       const reports: WatchReport[] = [];
+      const edits = [changed, invalid, changed];
       let buildError: unknown;
       const watcher = compiler.watch(
         { poll: 25, aggregateTimeout: 10 },
         (error, stats) => {
           if (error) buildError = error;
-          if (!stats) return;
+          if (!stats || reports.length > edits.length) return;
           try {
-            // Capture files before another watch build can start emitting.
-            reports.push({ stats, outputs: snapshot() });
+            const outputs = snapshot();
+            const hasErrors = stats.hasErrors();
+            // An initial scan can also queue a build without the pending edit.
+            if (
+              !hasErrors &&
+              ((reports.length === 1 && !outputs.map.includes('"earlier"')) ||
+                reports.length === 2)
+            ) {
+              expect(outputs).toEqual(reports.at(-1)?.outputs);
+              return;
+            }
+            const next = edits[reports.length];
+            // Rspack keeps detailed statistics only for the current compilation.
+            reports.push({ errors: errors(stats), hasErrors, outputs });
+            // Finish each edit before the next parent and child compilation starts.
+            if (next !== undefined) replaceEntry(root, next);
           } catch (error) {
             buildError = error;
           }
         },
       );
       expect.assert(watcher);
-      const next = async (accept: (report: WatchReport) => boolean) => {
-        for (let attempt = 0; attempt < 400; attempt++) {
-          if (buildError) throw buildError;
-          const report = reports.shift();
-          if (report && accept(report)) return report;
-          await delay(25);
-        }
-        throw new Error('Watch did not compile the edited keyword inputs.');
-      };
       let warm: ReturnType<typeof snapshot>;
       let warmError: string | undefined;
       try {
-        await next(({ stats }) => !stats.hasErrors());
-        await delay(120);
-        await replaceEntry(root, changed);
-        warm = (
-          await next(
-            ({ stats, outputs }) =>
-              !stats.hasErrors() && outputs.map.includes('"earlier"'),
+        await expect
+          .poll(
+            () => {
+              if (buildError) throw buildError;
+              return reports.length;
+            },
+            { timeout: 10_000 },
           )
-        ).outputs;
-        await delay(120);
-        await replaceEntry(root, invalid);
-        const invalidReport = await next(({ stats }) => stats.hasErrors());
-        warmError = message(invalidReport.stats);
-        expect(
-          warmError,
-          invalidReport.stats.toString({ all: false, errors: true }),
-        ).toBeDefined();
+          .toBe(edits.length + 1);
+        const [initial, updated, invalidReport, recovered] = reports;
+        expect.assert(initial && updated && invalidReport && recovered);
+        for (const report of [initial, updated, recovered]) {
+          expect(report.hasErrors, report.errors).toBe(false);
+        }
+        warm = updated.outputs;
+        expect(warm.map).toContain('"earlier"');
+        expect(warm.map).not.toContain('"publicWireField"');
+        warmError = collision(invalidReport.errors);
+        expect(warmError, invalidReport.errors).toBeDefined();
         expect(invalidReport.outputs).toEqual(warm);
-        await delay(120);
-        await replaceEntry(root, changed);
-        const recovered = await next(({ stats }) => !stats.hasErrors());
         expect(recovered.outputs).toEqual(warm);
       } finally {
         await new Promise<void>((resolve) => watcher.close(() => resolve()));
@@ -483,10 +491,14 @@ for (const { name, createCompiler } of [
       }
       await writeFile(entry, invalid);
       expect(
-        message(await compile(createCompiler(root, { isDev, child }))),
+        collision(
+          errors(await compile(createCompiler(root, { isDev, child }))),
+        ),
       ).toBe(warmError);
       expect(
-        message(await compile(createCompiler(root, { isDev: !isDev, child }))),
+        collision(
+          errors(await compile(createCompiler(root, { isDev: !isDev, child }))),
+        ),
       ).toBe(warmError);
       await writeFile(entry, changed);
       expect(
@@ -611,28 +623,26 @@ test.for([false, true])(
         .toString({ all: false, errors: true })
         .match(/\[COLLISION\].*one object[^\n]*/)?.[0];
     const bundle = join(root, 'dist', 'bundle.cjs');
-    const reports: Stats[] = [];
+    let latest:
+      | { hasErrors: boolean; collision: string | undefined }
+      | undefined;
     const watch = await rsbuildFixture(root, { isDev });
     watch.onAfterBuild(({ stats }) => {
-      if (stats) reports.push(stats);
+      if (stats)
+        latest = { hasErrors: stats.hasErrors(), collision: diagnostic(stats) };
     });
     const watcher = await watch.build({ watch: true });
     let warmError: string | undefined;
     try {
-      await expect.poll(() => reports.at(-1)?.hasErrors()).toBe(false);
+      await expect.poll(() => latest?.hasErrors).toBe(false);
       const first = await readFile(bundle);
-      await replaceEntry(root, invalid);
-      await expect
-        .poll(() => {
-          const latest = reports.at(-1);
-          return latest && diagnostic(latest);
-        })
-        .toBeDefined();
-      warmError = diagnostic(reports.at(-1)!);
+      replaceEntry(root, invalid);
+      await expect.poll(() => latest?.collision).toBeDefined();
+      warmError = latest?.collision;
       expect(warmError).toBeDefined();
       expect(await readFile(bundle)).toEqual(first);
-      await replaceEntry(root, source);
-      await expect.poll(() => reports.at(-1)?.hasErrors()).toBe(false);
+      replaceEntry(root, source);
+      await expect.poll(() => latest?.hasErrors).toBe(false);
       expect(await readFile(bundle)).toEqual(first);
     } finally {
       await watcher.close();
