@@ -223,9 +223,12 @@ test('Vite keeps browser state through HMR and reconnects after a late keyword r
   const token = (await body.getAttribute('data-token'))!;
   await expect.poll(() => staleBody.getAttribute('data-token')).toBe(token);
   expect(token).toMatch(/\.field$/);
-  expect(await (await fetch(new URL('entry.js', origin))).text()).toContain(
-    'K.field',
-  );
+  const initialEntry = await (await fetch(new URL('entry.js', origin))).text();
+  expect(initialEntry).toContain('K.field');
+  const initialBinding = initialEntry.match(
+    /"(\/@id\/__x00__m\/d[^"\s]+)"/,
+  )?.[1];
+  expect(initialBinding).toBeDefined();
   expect(transformed.has(join(root, 'late.js'))).toBe(false);
   expect(transformed.has(join(root, 'inactive.js'))).toBe(false);
   expect(transformed.has(join(root, 'contract.js'))).toBe(false);
@@ -257,6 +260,11 @@ test('Vite keeps browser state through HMR and reconnects after a late keyword r
     await expect.poll(() => body.getAttribute('data-boot')).toBe('2');
     expect(await body.getAttribute('data-token')).not.toBe(token);
     expect(await body.getAttribute('data-counter')).toBe('2');
+    const expired = await fetch(new URL(initialBinding!, origin));
+    expect(expired.status).toBe(200);
+    expect(await expired.text()).toMatch(
+      /location\?\.reload\?\.\(\)[\s\S]*as "field"/,
+    );
     expect(await staleBody.getAttribute('data-boot')).toBe('1');
     await stale.getByRole('button', { name: 'Load' }).click();
     await expect.poll(() => staleBody.getAttribute('data-boot')).toBe('2');

@@ -443,6 +443,12 @@ for (const engine of ['rollup', 'rolldown'] as const) {
             input,
             plugins: [rolldownKeywords({ isDev: false, secret })],
           });
+    const bytes = (files: readonly { type: string; code?: string }[]) =>
+      files.reduce(
+        (size, file) => size + Buffer.byteLength(file.code ?? ''),
+        0,
+      );
+    let keywordSize = 0;
     try {
       const { output } = await bundle.write({
         dir,
@@ -450,6 +456,7 @@ for (const engine of ['rollup', 'rolldown'] as const) {
         entryFileNames: '[name].mjs',
         chunkFileNames: '[name]-[hash].mjs',
       });
+      keywordSize = bytes(output);
       const entry = (await import(
         pathToFileURL(join(dir, 'entry.mjs')).href
       )) as { choice: Promise<{ selected: boolean }> };
@@ -497,13 +504,63 @@ for (const engine of ['rollup', 'rolldown'] as const) {
       );
       const early = await rollup({ input });
       try {
-        expect((await early.generate({ format: 'es' })).output).toHaveLength(2);
+        const literal = await early.generate({
+          format: 'es',
+          entryFileNames: '[name].mjs',
+          chunkFileNames: '[name]-[hash].mjs',
+        });
+        expect(literal.output).toHaveLength(2);
+        expect(keywordSize).toBeLessThanOrEqual(bytes(literal.output));
       } finally {
         await early.close();
       }
     }
   });
 }
+
+test('Rollup folds keyword comparisons while preserving references, effects and initializers', async ({
+  onTestFinished,
+}) => {
+  const root = await realpath(
+    await mkdtemp(join(tmpdir(), 'keyword-specialize-')),
+  );
+  onTestFinished(() => rm(root, { recursive: true, force: true }));
+  const input = join(root, 'entry.js');
+  const token = JSON.stringify(createCounter(secret)('condition'));
+  await writeFile(
+    input,
+    `
+    import * as K from '~keywords';
+    let effects = 0;
+    let tdz = false;
+    const flag = globalThis.keywordTestFlag;
+    try { tdz = later === ${token} ? false : flag; } catch (error) { tdz = error instanceof ReferenceError; }
+    const later = K.condition;
+    const receiver = { read() { return this === undefined; } };
+    const accessor = { get value() { effects++; return 1; } };
+    export const call = (later !== ${token} ? flag : receiver.read)();
+    export const anonymous = later === ${token} ? function () {} : flag;
+    export const sideEffect = (void accessor.value, later === ${token}) ? 2 : 3;
+    export { tdz, effects };
+  `,
+  );
+  const bundle = await rollup({
+    input,
+    plugins: [rollupKeywords({ isDev: false, secret })],
+  });
+  try {
+    const file = join(root, 'entry.mjs');
+    await bundle.write({ file, format: 'es', sourcemap: true });
+    const result = await import(pathToFileURL(file).href);
+    expect(result.call).toBe(true);
+    expect(result.anonymous.name).toBe('');
+    expect(result.sideEffect).toBe(2);
+    expect(result.effects).toBe(1);
+    expect(result.tdz).toBe(true);
+  } finally {
+    await bundle.close();
+  }
+});
 
 test.for<{
   minify: boolean;

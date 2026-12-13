@@ -9,6 +9,7 @@ export const diagnosticDefinitions = Object.freeze({
   INVALID_KEYWORD: 'input',
   INVALID_MODULE: 'source',
   INVALID_MANIFEST: 'input',
+  INVALID_ENCODING: 'input',
   UNSUPPORTED_SYNTAX: 'source',
   KEYWORD_WRITE: 'source',
   PARSE_ERROR: 'source',

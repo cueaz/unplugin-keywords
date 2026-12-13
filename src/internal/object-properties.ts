@@ -40,6 +40,82 @@ const constBinding = (path: NodePath) => {
     : undefined;
 };
 
+type ConstBinding = NonNullable<ReturnType<typeof constBinding>>;
+
+const statementOrder = (
+  left: NodePath,
+  right: NodePath,
+): number | undefined => {
+  if (left.getFunctionParent() !== right.getFunctionParent()) return undefined;
+  const first = left.getStatementParent();
+  const second = right.getStatementParent();
+  const parent = first.parentPath;
+  if (
+    !(parent?.isProgram() || parent?.isBlockStatement()) ||
+    parent !== second.parentPath ||
+    typeof first.key !== 'number' ||
+    typeof second.key !== 'number'
+  )
+    return undefined;
+  return first.key - second.key;
+};
+
+const spreadDestination = (
+  path: NodePath,
+): NodePath<t.ObjectExpression> | undefined => {
+  const spread = path.parentPath;
+  const object = spread?.parentPath;
+  if (
+    path.key === 'argument' &&
+    spread?.isSpreadElement() &&
+    object?.isObjectExpression()
+  )
+    return object;
+  return undefined;
+};
+
+const startsStatement = (path: NodePath): boolean => {
+  const expression = wrappedReference(path);
+  const parent = expression.parentPath;
+  const statement = expression.getStatementParent();
+  if (parent?.isExportDefaultDeclaration() || parent?.isExpressionStatement())
+    return parent === statement;
+  if (
+    expression.key !== 'init' ||
+    !parent?.isVariableDeclarator() ||
+    parent.key !== 0
+  )
+    return false;
+  const declaration = parent.parentPath;
+  return (
+    declaration?.isVariableDeclaration() === true &&
+    (declaration === statement ||
+      (declaration.parentPath === statement &&
+        statement.isExportNamedDeclaration()))
+  );
+};
+
+// A leading spread reads an exported literal before any user code can
+// access the binding between its initializer and the copy.
+const adjacentLeadingSpread = (
+  binding: ConstBinding,
+  use: NodePath,
+): boolean => {
+  if (statementOrder(binding.path, use) !== -1) return false;
+  const declaration = binding.path.parentPath;
+  if (
+    !declaration?.isVariableDeclaration() ||
+    binding.path.key !== declaration.node.declarations.length - 1
+  )
+    return false;
+  const destination = spreadDestination(use);
+  return (
+    destination !== undefined &&
+    use.parentPath?.key === 0 &&
+    startsStatement(destination)
+  );
+};
+
 const constantExpression = (path: NodePath): NodePath => {
   let expression = unwrap(path);
   const visited = new Set<t.Identifier>();
@@ -100,6 +176,7 @@ export const collectObjectPropertyChecks = (
   keywordKeys: ReadonlyMap<t.Node, ObjectKeyword>,
   staticString: (node: t.Node) => string | undefined,
   file: string,
+  hasDirectEval: boolean,
 ): ObjectPropertyGraph | undefined => {
   if (!keywordKeys.size) return undefined;
 
@@ -125,14 +202,10 @@ export const collectObjectPropertyChecks = (
     return literal.isObjectExpression() ? literal : undefined;
   };
 
-  const assignmentTargets = new WeakMap<
-    t.CallExpression,
-    NodePath<t.ObjectExpression>
-  >();
+  const assignments = new WeakMap<t.CallExpression, ObjectShape>();
+  const spreadSnapshots = new WeakMap<t.Node, ObjectShape>();
   const spreadBindings = new Map<t.Identifier, boolean>();
-  const canOnlySpread = (
-    root: NonNullable<ReturnType<typeof constBinding>>,
-  ): boolean => {
+  const canOnlySpread = (root: ConstBinding): boolean => {
     const visited = new Set([root]);
     for (const binding of visited) {
       const known = spreadBindings.get(binding.identifier);
@@ -143,8 +216,7 @@ export const collectObjectPropertyChecks = (
         !binding.referencePaths.every((reference) => {
           const path = wrappedReference(reference);
           const parent = path.parentPath;
-          if (path.key === 'argument' && parent?.isSpreadElement())
-            return parent.parentPath?.isObjectExpression() === true;
+          if (spreadDestination(path)) return true;
           if (path.key !== 'init' || !parent?.isVariableDeclarator())
             return false;
           const alias = constBinding(parent.get('id'));
@@ -160,15 +232,24 @@ export const collectObjectPropertyChecks = (
     for (const binding of visited) spreadBindings.set(binding.identifier, true);
     return true;
   };
-  const spreadObject = (
-    argument: NodePath,
-  ): NodePath<t.ObjectExpression> | undefined => {
+  const exported = (binding: ConstBinding): boolean =>
+    binding.path.parentPath?.parentPath?.isExportNamedDeclaration() === true ||
+    binding.referencePaths.some(
+      (reference) =>
+        reference.isExportNamedDeclaration() ||
+        reference.parentPath?.isExportSpecifier(),
+    );
+  const spreadObject = (argument: NodePath): ObjectShape | undefined => {
     let source = unwrap(argument);
     const visited = new Set<t.Identifier>();
     for (;;) {
-      if (source.isObjectExpression()) return source;
-      if (source.isCallExpression())
-        return assignmentTargets.get(source.node) ?? frozenLiteral(source);
+      if (source.isObjectExpression()) return shapeOf(source.node);
+      if (source.isCallExpression()) {
+        const assigned = assignments.get(source.node);
+        if (assigned) return assigned;
+        const frozen = frozenLiteral(source);
+        return frozen ? shapeOf(frozen.node) : undefined;
+      }
       const binding = constBinding(source);
       if (
         !binding?.path.isVariableDeclarator() ||
@@ -178,10 +259,20 @@ export const collectObjectPropertyChecks = (
       visited.add(binding.identifier);
       const value = binding.path.get('init');
       if (!value.node) break;
-      source = unwrap(value);
-      const frozen = frozenLiteral(source);
-      if (frozen) return frozen;
-      if (!canOnlySpread(binding)) break;
+      const initial = unwrap(value);
+      const frozen = frozenLiteral(initial);
+      if (frozen) return shapeOf(frozen.node);
+      if (hasDirectEval) break;
+      const use = wrappedReference(source);
+      const snapshot = spreadSnapshots.get(use.node);
+      if (snapshot) return snapshot;
+      if (canOnlySpread(binding)) {
+        source = initial;
+        continue;
+      }
+      if (initial.isObjectExpression() && adjacentLeadingSpread(binding, use))
+        return shapeOf(initial.node);
+      break;
     }
     return undefined;
   };
@@ -240,26 +331,18 @@ export const collectObjectPropertyChecks = (
       return name !== undefined && name !== '__proto__';
     });
 
-  for (const object of objects) {
-    // A fresh literal target and literal sources cannot escape to intervening
-    // code. A const with a single use at the call has the same ownership.
-    let target = wrappedReference(object);
-    if (target.key === 'init' && target.parentPath?.isVariableDeclarator()) {
-      if (target.parentPath.parentPath?.parentPath?.isExportNamedDeclaration())
-        continue;
-      const binding = constBinding(target.parentPath.get('id'));
-      if (binding?.referencePaths.length !== 1) continue;
-      target = wrappedReference(binding.referencePaths[0]!);
-    }
+  const copyAssignment = (
+    target: NodePath,
+    previous: ObjectShape,
+  ): ObjectShape | undefined => {
     const call = target.parentPath;
     if (
       !call?.isCallExpression() ||
       target.listKey !== 'arguments' ||
       target.key !== 0
     )
-      continue;
-    if (!objectMethod(call, 'assign') || !staticAssignProperties(object, true))
-      continue;
+      return;
+    if (!objectMethod(call, 'assign')) return;
     const sources = call.get('arguments').slice(1).map(unwrap);
     if (
       !sources.every(
@@ -267,18 +350,59 @@ export const collectObjectPropertyChecks = (
           source.isObjectExpression() && staticAssignProperties(source, false),
       )
     )
+      return;
+    const shape = propertyShape(previous.node);
+    assignments.set(call.node, shape);
+    linkCopy(previous, shape);
+    for (const source of sources) linkCopy(shapeOf(source.node), shape);
+    return shape;
+  };
+
+  for (const object of objects) {
+    const target = wrappedReference(object);
+    if (target.key !== 'init' || !target.parentPath?.isVariableDeclarator()) {
+      if (
+        target.key === 0 &&
+        target.listKey === 'arguments' &&
+        staticAssignProperties(object, true)
+      )
+        copyAssignment(target, shapeOf(object.node));
       continue;
-    assignmentTargets.set(call.node, object);
-    for (const source of sources)
-      linkCopy(shapeOf(source.node), shapeOf(object.node));
+    }
+    if (hasDirectEval) continue;
+    const binding = constBinding(target.parentPath.get('id'));
+    if (!binding || exported(binding)) continue;
+    // Walk the owned prefix of the binding's uses. Each copy reads the
+    // shape at that statement, including any earlier writes we could prove.
+    const uses = binding.referencePaths.map((reference) => ({
+      reference: wrappedReference(reference),
+      order: statementOrder(reference, binding.path),
+    }));
+    if (uses.some(({ order }) => order === undefined)) continue;
+    uses.sort((left, right) => left.order! - right.order!);
+    let shape = shapeOf(object.node);
+    let canAssign: boolean | undefined;
+    for (const [index, { reference, order }] of uses.entries()) {
+      if (!order || order < 0 || uses[index + 1]?.order === order) break;
+      if (spreadDestination(reference) && !shape.hasEffectfulGetter) {
+        spreadSnapshots.set(reference.node, shape);
+        continue;
+      }
+      const call = reference.parentPath;
+      if (!call?.isCallExpression() || !startsStatement(call)) break;
+      canAssign ??= staticAssignProperties(object, true);
+      if (!canAssign) break;
+      const copy = copyAssignment(reference, shape);
+      if (!copy) break;
+      shape = copy;
+    }
   }
   for (const object of objects) {
     const shape = shapeOf(object.node);
     for (const property of object.get('properties')) {
       if (property.isSpreadElement()) {
-        const source = spreadObject(property.get('argument'));
-        if (!source) continue;
-        const copied = shapeOf(source.node);
+        const copied = spreadObject(property.get('argument'));
+        if (!copied) continue;
         // Copying a getter can mutate the source before later keys are copied.
         if (copied.hasEffectfulGetter) continue;
         linkCopy(copied, shape);

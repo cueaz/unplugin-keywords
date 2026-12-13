@@ -7,9 +7,12 @@
 import { types as t, transformSync } from '@babel/core';
 import MagicString from 'magic-string';
 import type { KeywordAllocation } from './allocation.js';
-import { type ChunkImports, trackKeywordImports } from './chunk-pruning.js';
 import { KeywordError } from './diagnostics.js';
 import { keywordDigest } from './hash.js';
+import {
+  type ChunkImports,
+  rewriteKeywordBranches,
+} from './keyword-branches.js';
 import { bundleParserOptions } from './transform.js';
 
 const prefix = 'unplugin-keywords:pending:';
@@ -65,6 +68,7 @@ export class LateKeywords {
       chunk: ChunkImports;
       chunks: Readonly<Record<string, unknown>>;
       discarded: Map<string, Set<string>>;
+      specialize: boolean;
     },
   ): { code: string; map: string | null } | null {
     if (!pendingKeyword.test(code)) return null;
@@ -83,13 +87,18 @@ export class LateKeywords {
           visitor: {
             Program: {
               exit(path) {
-                if (!pruning?.chunk.dynamicImports.length) return;
-                const imports = trackKeywordImports(
+                if (
+                  !pruning ||
+                  (!pruning.specialize && !pruning.chunk.dynamicImports.length)
+                )
+                  return;
+                const imports = rewriteKeywordBranches(
                   path,
                   literals,
                   pruning.chunk,
                   pruning.chunks,
-                  (start, end) => edits.push({ start, end, value: '(void 0)' }),
+                  pruning.specialize ? code : undefined,
+                  (start, end, value) => edits.push({ start, end, value }),
                 );
                 if (imports.size)
                   pruning.discarded.set(pruning.chunk.fileName, imports);
@@ -145,8 +154,12 @@ export class LateKeywords {
     const mapped = sourcemap ? new MagicString(code) : undefined;
     let offset = 0;
     const parts: string[] = [];
+    const insertion = ({ start, end }: (typeof edits)[number]) => start === end;
     for (const edit of edits.sort(
-      (a, b) => a.start - b.start || b.end - a.end,
+      (left, right) =>
+        left.start - right.start ||
+        Number(insertion(right)) - Number(insertion(left)) ||
+        right.end - left.end,
     )) {
       if (edit.start < offset) {
         // Removing an import can cover a keyword edit inside its expression.
@@ -156,8 +169,10 @@ export class LateKeywords {
           'Keyword edits overlap in the generated output.',
         );
       }
-      if (mapped) mapped.update(edit.start, edit.end, edit.value);
-      else parts.push(code.slice(offset, edit.start), edit.value);
+      if (mapped) {
+        if (insertion(edit)) mapped.appendLeft(edit.start, edit.value);
+        else mapped.update(edit.start, edit.end, edit.value);
+      } else parts.push(code.slice(offset, edit.start), edit.value);
       offset = edit.end;
     }
     if (mapped)

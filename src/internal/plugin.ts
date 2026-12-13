@@ -11,7 +11,6 @@ import type { UnpluginFactory } from 'unplugin';
 import { KeywordAllocation } from './allocation.js';
 import { setupBunKeywords } from './bun-keywords.js';
 import {
-  type ChunkImports,
   type GeneratedBundle,
   type OutputPruner,
   projectKeywordImports,
@@ -22,6 +21,7 @@ import { DeclarationInventory } from './declaration-inventory.js';
 import { KeywordError } from './diagnostics.js';
 import { getKeywordifiedDependencies } from './discovery.js';
 import { isMissing, readText, writeText } from './io.js';
+import type { ChunkImports } from './keyword-branches.js';
 import { LateKeywords } from './late-keywords.js';
 import {
   emptyKeywords,
@@ -70,7 +70,11 @@ import {
   transformDevelopmentCode,
   transformWithBindings,
 } from './transform.js';
-import { keywordVirtualId, VirtualKeywords } from './virtual-keywords.js';
+import {
+  keywordVirtualId,
+  VirtualKeywords,
+  viteDevelopmentId,
+} from './virtual-keywords.js';
 import type { ViteKeywords } from './vite-keywords.js';
 
 export type { Options } from './options.js';
@@ -396,7 +400,12 @@ export const createKeywordPlugin = (
           allocation(this),
           Boolean(options.sourcemap),
           discarded && output?.chunks
-            ? { chunk, chunks: output.chunks, discarded }
+            ? {
+                chunk,
+                chunks: output.chunks,
+                discarded,
+                specialize: framework === 'rollup',
+              }
             : undefined,
         );
       },
@@ -636,7 +645,10 @@ export const createKeywordPlugin = (
             );
           }
           if (live)
-            return virtualKeywords.resolve(`${id}?${live.generation}`, route);
+            return (
+              live.developmentId(id) ??
+              virtualKeywords.resolve(`${id}?${live.generation}`, route)
+            );
           // Server-side transforms can outlive this process in the runner cache.
           // Browser modules use short URLs, even with large namespace imports.
           if (
@@ -658,12 +670,16 @@ export const createKeywordPlugin = (
         id: {
           include:
             framework === 'vite'
-              ? [keywordVirtualId, viteDevModule]
+              ? [keywordVirtualId, viteDevModule, viteDevelopmentId]
               : keywordVirtualId,
         },
       },
       handler(id) {
         try {
+          const browser =
+            (this as Scope).environment?.config?.consumer === 'client';
+          if (live && viteDevelopmentId.test(id))
+            return live.renderDevelopmentId(id, browser);
           const route =
             serve && viteDevModule.test(id)
               ? parseKeywordBinding(id.slice(1), true)
@@ -674,11 +690,7 @@ export const createKeywordPlugin = (
               'Cannot load an unresolved keyword binding.',
             );
           }
-          if (live)
-            return live.render(
-              route,
-              (this as Scope).environment?.config?.consumer === 'client',
-            );
+          if (live) return live.render(route, browser);
           if (nativeBuild) {
             const compilation = buildScope(this);
             if (!compilation) throw externalKeyword();
