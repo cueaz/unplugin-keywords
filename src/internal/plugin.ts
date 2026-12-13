@@ -16,7 +16,10 @@ import {
   projectKeywordImports,
   reconcileKeywordImports,
 } from './chunk-pruning.js';
-import { extractComponentKeywords } from './component-keywords.js';
+import {
+  extractComponentKeywords,
+  inspectVueComponent,
+} from './component-keywords.js';
 import { PLUGIN_NAME, VIRTUAL_MODULE_ID } from './constants.js';
 import { DeclarationInventory } from './declaration-inventory.js';
 import { KeywordError } from './diagnostics.js';
@@ -65,6 +68,7 @@ import {
   nonScriptComponentRequest,
   runtimeSourceId,
   typedSourceFile,
+  vueTemplateRequest,
 } from './source-id.js';
 import {
   extractSourceKeywords,
@@ -74,6 +78,8 @@ import {
 } from './transform.js';
 import {
   keywordVirtualId,
+  sourceKeywordModule,
+  unresolvedKeywordModule,
   VirtualKeywords,
   viteDevelopmentId,
 } from './virtual-keywords.js';
@@ -631,6 +637,10 @@ export const createKeywordPlugin = (
       },
       async handler(id) {
         try {
+          // Vite's dependency scan can resolve the source import before
+          // transforms run. Only transformed bindings may actually load.
+          if (framework === 'vite' && sourceKeywordModule.test(id))
+            return unresolvedKeywordModule;
           live?.ensureActive();
           if (nativeBindingRoute && keywordVirtualId.test(id)) {
             if (virtualKeywords.get(id)) return id;
@@ -667,14 +677,19 @@ export const createKeywordPlugin = (
       filter: {
         id: {
           include: live
-            ? viteDevelopmentId
+            ? [viteDevelopmentId, unresolvedKeywordModule]
             : framework === 'vite'
-              ? [keywordVirtualId, viteDevModule]
+              ? [keywordVirtualId, viteDevModule, unresolvedKeywordModule]
               : keywordVirtualId,
         },
       },
       async handler(id) {
         try {
+          if (id === unresolvedKeywordModule)
+            throw new KeywordError(
+              'INVALID_MODULE',
+              'Keyword imports require a static source binding.',
+            );
           if (live)
             return await live.renderDevelopmentId(
               id,
@@ -717,7 +732,11 @@ export const createKeywordPlugin = (
         id:
           framework === 'vite'
             ? {
-                include: [runtimeSourceId, componentSourceId],
+                include: [
+                  runtimeSourceId,
+                  componentSourceId,
+                  vueTemplateRequest,
+                ],
                 exclude: [declarationSourceId, nonScriptComponentRequest],
               }
             : { include: runtimeSourceId, exclude: declarationSourceId },
@@ -729,20 +748,65 @@ export const createKeywordPlugin = (
             const build = (this as Scope).getNativeBuildContext?.()?.build;
             if (build) bunConfigurations.get(build)?.();
           }
+          const inventory = inventoryForBuild();
+          const component = componentFile.test(file) && !file.endsWith('.mdx');
+          const vueTemplate = vueTemplateRequest.test(id);
+          const template = vueTemplate
+            ? ((this as Scope).getModuleInfo?.(id) as
+                | { meta?: { keywordVueOwner?: string } }
+                | undefined)
+            : undefined;
+          const owner = template?.meta?.keywordVueOwner;
+          const vue =
+            framework === 'vite' &&
+            (owner !== undefined || file.endsWith('.vue'));
+          const authoredFile = owner ?? file;
+          if (owner) this.addWatchFile(owner);
+          const original =
+            framework === 'vite' &&
+            isAbsolute(authoredFile) &&
+            (vue ||
+              (id === file &&
+                ((inventory && (component || typedSourceFile.test(file))) ||
+                  (file.endsWith('.astro') && keywordCandidate.test(code)))))
+              ? await readText(authoredFile, {
+                  skipUnmarkedLargeSource: true,
+                }).catch((error: unknown) => {
+                  if (isMissing(error)) return undefined;
+                  throw error;
+                })
+              : undefined;
+          const source =
+            original !== undefined &&
+            original !== code &&
+            keywordCandidate.test(original)
+              ? original
+              : undefined;
+          const vueSource =
+            vue && source !== undefined
+              ? await inspectVueComponent(authoredFile, source)
+              : undefined;
+          const templateBindings = vueSource?.bindings.size
+            ? { bindings: vueSource.bindings, separateModule: vueTemplate }
+            : undefined;
           const development = serve || isDev;
           const result = development
-            ? transformDevelopmentCode(code, file)
+            ? transformDevelopmentCode(code, file, templateBindings)
             : transformWithBindings(
                 code,
                 file,
                 nativeBindingRoute,
                 nativeGroupRoute,
+                templateBindings,
               );
           let objectChecks = result?.objectChecks;
           if (
             objectChecks &&
             framework === 'vite' &&
-            (typedSourceFile.test(file) || jsxSourceFile.test(file))
+            (typedSourceFile.test(file) ||
+              jsxSourceFile.test(file) ||
+              component ||
+              vueTemplate)
           )
             objectChecks = originalObjectChecks(objectChecks, this as Scope);
           if (live)
@@ -762,34 +826,16 @@ export const createKeywordPlugin = (
             }
           } else if (!outputEngine || serve)
             allocation(this).setObjectChecks(id, objectChecks);
-          const inventory = inventoryForBuild();
           let keys = result?.keywords;
-          const component = componentFile.test(file) && !file.endsWith('.mdx');
-          if (
-            framework === 'vite' &&
-            id === file &&
-            isAbsolute(file) &&
-            ((inventory && (component || typedSourceFile.test(file))) ||
-              (file.endsWith('.astro') && keywordCandidate.test(code)))
-          ) {
+          if (id === file && source !== undefined) {
             // The framework may erase type-only uses in the file it compiled.
-            const source = await readText(file, {
-              skipUnmarkedLargeSource: true,
-            }).catch((error: unknown) => {
-              if (isMissing(error)) return undefined;
-              throw error;
-            });
-            if (
-              source !== undefined &&
-              source !== code &&
-              keywordCandidate.test(source)
-            ) {
-              const original = component
+            const authored =
+              vueSource?.keys ??
+              (component
                 ? await extractComponentKeywords(file, source, 'compiled')
-                : await extractSourceKeywords(source, file);
-              if (inventory)
-                keys = keys ? mergeKeywords([keys, original]) : original;
-            }
+                : await extractSourceKeywords(source, file));
+            if (inventory)
+              keys = keys ? mergeKeywords([keys, authored]) : authored;
           }
           inventory?.update(inventoryId(id), keys);
           if (serve) inventory?.schedule(onError);

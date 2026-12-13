@@ -101,18 +101,13 @@ export class ViteWorkerOutputs {
     this.#builds.set(JSON.stringify(entries.sort()), { files, watched });
   }
 
-  link(
-    bundle: GeneratedBundle,
-    initialFiles: ReadonlySet<string>,
-    resources: OutputResources,
-  ): OutputResources {
+  link(bundle: GeneratedBundle, resources: OutputResources): OutputResources {
     const generated = new Map<string, WorkerFile>();
     for (const { files } of this.#builds.values()) {
       for (const [file, output] of files) {
         const asset = bundle[file];
         // Vite publishes the worker files as unnamed assets in the parent output.
         if (
-          !initialFiles.has(file) &&
           asset?.type === 'asset' &&
           !asset.names.length &&
           !asset.originalFileNames.length &&

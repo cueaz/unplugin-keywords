@@ -94,6 +94,8 @@ const clientInventory = (source: unknown): Manifest | undefined => {
           break;
         case 'isEntry':
         case 'isDynamicEntry':
+        case 'isWorker':
+        case 'isWorkerEntry':
           if (typeof value !== 'boolean') return undefined;
           break;
         case 'imports':
@@ -234,10 +236,7 @@ export const viteOutputPruner = (
   pruner: OutputPruner,
   options: ViteOutput,
 ) => {
-  const resources = new WeakMap<
-    object,
-    { graph: OutputResources; files: Set<string> }
-  >();
+  const resources = new WeakMap<object, OutputResources>();
   const pendingOutputs = new WeakMap<object, OutputFiles>();
   const publishedOutputs = new Map<object, OutputFiles>();
   const plugin: Plugin = {
@@ -254,10 +253,7 @@ export const viteOutputPruner = (
       handler(output, bundle) {
         // Vite builds its combined stylesheet from dynamicImports in generateBundle.
         if (pruner.project(output, bundle))
-          resources.set(output, {
-            graph: captureResources(bundle),
-            files: new Set(Object.keys(bundle)),
-          });
+          resources.set(output, captureResources(bundle));
       },
     },
     writeBundle(output) {
@@ -294,11 +290,7 @@ export const viteOutputPruner = (
         output,
         bundle,
         previous &&
-          options.workers.link(
-            bundle,
-            previous.files,
-            captureResources(bundle, previous.graph),
-          ),
+          options.workers.link(bundle, captureResources(bundle, previous)),
         derived,
       );
       if (!options.manifest && !options.ssrManifest) return;

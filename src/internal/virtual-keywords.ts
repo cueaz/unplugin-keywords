@@ -9,6 +9,8 @@ import { keywordDigest } from './hash.js';
 import { type KeywordBinding, parseKeywordBinding } from './modules.js';
 
 export const keywordVirtualId = /^\0m\/v[a-f0-9]{40}$/;
+export const sourceKeywordModule = /^~keywords(?:\/(?:public|raw))?$/;
+export const unresolvedKeywordModule = '\0m/unresolved';
 export const viteDevelopmentId =
   /^\0m\/([ds])([a-f0-9-]{36})\/([A-Za-z0-9_-]+)\.([a-f0-9]{32})$/;
 

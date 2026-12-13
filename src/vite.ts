@@ -11,9 +11,12 @@ import { VIRTUAL_MODULE_ID } from './internal/constants.js';
 import { DeclarationInventory } from './internal/declaration-inventory.js';
 import type { Options } from './internal/options.js';
 import { createKeywordPlugin, unpluginFactory } from './internal/plugin.js';
+import { vueTemplateRequest } from './internal/source-id.js';
 import { keywordCandidate } from './internal/transform.js';
 import {
   keywordVirtualId,
+  sourceKeywordModule,
+  unresolvedKeywordModule,
   viteDevelopmentId,
 } from './internal/virtual-keywords.js';
 import { DevKeywordSession } from './internal/vite-keywords.js';
@@ -99,6 +102,28 @@ const keywords = (options: Options): Plugin => {
   };
   registration.applyToEnvironment = (environment) => {
     const config = environment.getTopLevelConfig();
+    const sourceModules: Plugin = {
+      name: `${registration.name}:source-modules`,
+      resolveId: {
+        order: 'pre',
+        filter: { id: [sourceKeywordModule, vueTemplateRequest] },
+        async handler(id, importer, options) {
+          // The dependency scanner sees the authored import. Runtime
+          // transforms must turn it into a binding before it can load.
+          if (sourceKeywordModule.test(id)) return unresolvedKeywordModule;
+          if (!importer?.endsWith('.vue') || !/[?&]src=/.test(id)) return;
+          const resolved = await this.resolve(id, importer, {
+            ...options,
+            skipSelf: true,
+          });
+          if (!resolved || resolved.external) return resolved;
+          return {
+            ...resolved,
+            meta: { ...resolved.meta, keywordVueOwner: importer },
+          };
+        },
+      },
+    };
     const inventory = () => {
       let current = inventories.get(config);
       if (!current) {
@@ -166,7 +191,9 @@ const keywords = (options: Options): Plugin => {
     });
     plugin.perEnvironmentWatchChangeDuringDev = true;
     plugin.perEnvironmentStartEndDuringDev = true;
-    return outputPlugin ? [plugin, outputPlugin] : plugin;
+    return outputPlugin
+      ? [sourceModules, plugin, outputPlugin]
+      : [sourceModules, plugin];
   };
   return registration;
 };

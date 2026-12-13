@@ -6,7 +6,7 @@
 
 const sourceExtension = String.raw`\.(?:[cm]?[jt]s|[jt]sx)`;
 const declarationExtension = String.raw`\.d\.[cm]?ts`;
-const componentExtension = String.raw`\.(?:vue|astro|mdx)`;
+const componentExtension = String.raw`\.(?:vue|astro|mdx|svelte)`;
 
 export const sourceFile = new RegExp(`${sourceExtension}$`);
 export const componentFile = new RegExp(`${componentExtension}$`);
@@ -28,3 +28,4 @@ export const componentSourceId = new RegExp(
 export const nonScriptComponentRequest = new RegExp(
   String.raw`${componentExtension}\?(?:[^#]*&)?(?:type=(?:style|custom)(?=&|$)|(?:raw|url)(?=[=&]|$))`,
 );
+export const vueTemplateRequest = /\?vue(?:&[^#]*)?&type=template(?:&|$)/;
