@@ -41,24 +41,33 @@ describe('internal/typegen', () => {
       'workspaceField',
     );
   });
-  it('recovers graph declarations without leaking partial entries from a malformed workspace snapshot', async ({
-    onTestFinished,
-  }) => {
-    const directory = await mkdtemp(
-      join(tmpdir(), 'keyword-workspace-snapshot-'),
-    );
-    onTestFinished(() => rm(directory, { recursive: true, force: true }));
-    const manifest = join(directory, '.workspace.keywords.jsonl');
-    const corrupt = '["local","stale"]\ninvalid\n';
-    await writeFile(manifest, corrupt);
-    const keys = emptyKeywords();
-    keys.local.add('active');
-    await writeGraphDeclarations(directory, keys);
-    const output = await readFile(join(directory, 'index.d.ts'), 'utf8');
-    expect(output).toContain('active');
-    expect(output).not.toContain('stale');
-    expect(await readFile(manifest, 'utf8')).toBe(corrupt);
-  });
+  it.for([
+    ['invalid JSON', Buffer.from('["local","stale"]\ninvalid\n')],
+    [
+      'invalid UTF-8',
+      Buffer.concat([
+        Buffer.from(`["local","stale"]\n${' '.repeat(64 * 1024)}`),
+        Buffer.from([0xc3]),
+      ]),
+    ],
+  ] as const)(
+    'recovers graph declarations from a snapshot with %s',
+    async ([, corrupt], { onTestFinished }) => {
+      const directory = await mkdtemp(
+        join(tmpdir(), 'keyword-workspace-snapshot-'),
+      );
+      onTestFinished(() => rm(directory, { recursive: true, force: true }));
+      const manifest = join(directory, '.workspace.keywords.jsonl');
+      await writeFile(manifest, corrupt);
+      const keys = emptyKeywords();
+      keys.local.add('active');
+      await writeGraphDeclarations(directory, keys);
+      const output = await readFile(join(directory, 'index.d.ts'), 'utf8');
+      expect(output).toContain('active');
+      expect(output).not.toContain('stale');
+      expect(await readFile(manifest)).toEqual(corrupt);
+    },
+  );
   it('waits for a failed declaration publication before publishing the next snapshot', async ({
     onTestFinished,
   }) => {
@@ -66,7 +75,8 @@ describe('internal/typegen', () => {
     const releaseWrite = Promise.withResolvers<void>();
     const output = new Map<string, string>();
     const refusal = new Error('Cannot write the first snapshot');
-    const directory = 'generated';
+    const directory = await mkdtemp(join(tmpdir(), 'keyword-publish-order-'));
+    onTestFinished(() => rm(directory, { recursive: true, force: true }));
     const local = join(directory, 'index.d.ts');
     const publicTypes = join(directory, 'public.d.ts');
     const writer = vi
@@ -99,7 +109,7 @@ describe('internal/typegen', () => {
     await new Promise((resolve) => setImmediate(resolve));
     releaseWrite.resolve();
 
-    expect(await failed).toBe(refusal);
+    expect(await failed).toMatchObject({ cause: refusal });
     await next;
     expect(output.get(local)).toContain('current');
     expect(output.get(publicTypes)).toContain('current');

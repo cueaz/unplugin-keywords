@@ -12,7 +12,10 @@ import { DeclarationInventory } from './internal/declaration-inventory.js';
 import type { Options } from './internal/options.js';
 import { createKeywordPlugin, unpluginFactory } from './internal/plugin.js';
 import { keywordCandidate } from './internal/transform.js';
-import { keywordVirtualId } from './internal/virtual-keywords.js';
+import {
+  keywordVirtualId,
+  viteDevelopmentId,
+} from './internal/virtual-keywords.js';
 import { DevKeywordSession } from './internal/vite-keywords.js';
 import { viteOutputPruner } from './internal/vite-output.js';
 import {
@@ -75,7 +78,11 @@ const keywords = (options: Options): Plugin => {
   registration.configureVitest = ({ defineCacheKeyGenerator }) => {
     // Keyword transforms register bindings and collision checks in this session.
     defineCacheKeyGenerator?.(({ id, sourceCode }) => {
-      if (keywordVirtualId.test(id) || keywordCandidate.test(sourceCode))
+      if (
+        keywordVirtualId.test(id) ||
+        viteDevelopmentId.test(id) ||
+        keywordCandidate.test(sourceCode)
+      )
         return false;
       return undefined;
     });

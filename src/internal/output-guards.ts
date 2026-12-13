@@ -22,12 +22,14 @@ import { isMissing, verifyGeneratedFile } from './io.js';
 import { verifyFinalKeywords } from './late-keywords.js';
 import { isKeywordModule } from './modules.js';
 import { bundleParserOptions, keywordCandidate } from './transform.js';
-import { keywordVirtualId } from './virtual-keywords.js';
+import { keywordVirtualId, viteDevelopmentId } from './virtual-keywords.js';
 
 export const mapHeader = Buffer.from(keywordMapHeader);
 
 export const isKeywordRequest = (id: string): boolean =>
-  isKeywordModule(id) || keywordVirtualId.test(id);
+  isKeywordModule(id) ||
+  keywordVirtualId.test(id) ||
+  viteDevelopmentId.test(id);
 
 export const externalKeyword = (): KeywordError =>
   new KeywordError(
@@ -130,6 +132,7 @@ export const verifyBufferedImports = (code: string): void => {
       if (
         specifier &&
         (keywordVirtualId.test(specifier) ||
+          viteDevelopmentId.test(specifier) ||
           (t.isIdentifier(node.callee) &&
             ['require', '__require'].includes(node.callee.name) &&
             isKeywordModule(specifier)))

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: MIT
  */
 
+import { createHash } from 'node:crypto';
 import {
   mkdir,
   mkdtemp,
@@ -609,6 +610,9 @@ describe('Vite keyword integration', () => {
   it('preserves authored bindings in Vite client modules and evaluates the same imports in SSR', async () => {
     const root = await project();
     const longKey = 'x'.repeat(12_000);
+    const incompressibleKey = Array.from({ length: 512 }, (_, index) =>
+      createHash('sha256').update(String(index)).digest('hex'),
+    ).join('');
     await writeFile(
       join(root, 'entry.js'),
       [
@@ -620,6 +624,10 @@ describe('Vite keyword integration', () => {
         '}',
         `export const longValue = RK[${JSON.stringify(longKey)}];`,
       ].join('\n'),
+    );
+    await writeFile(
+      join(root, 'large.js'),
+      `import * as RK from '~keywords/raw'; export const value = RK[${JSON.stringify(incompressibleKey)}];`,
     );
     const server = await createServer({
       root,
@@ -638,9 +646,11 @@ describe('Vite keyword integration', () => {
         '[RK.function, RK.object, RK.__proto__, authoredAlias, K.field]',
       );
       const url = client?.code.match(/import \* as RK from "([^"]+)"/)?.[1];
-      expect(url).toMatch(/^\/@id\/__x00__m\/v[a-f0-9]{40}$/);
+      expect(url).toMatch(
+        /^\/@id\/__x00__m\/d[a-f0-9-]{36}\/[\w-]+\.[a-f0-9]{32}(?:\?import)?$/,
+      );
       const virtual = await server.transformRequest(
-        `\0${url!.slice('/@id/__x00__'.length)}`,
+        `\0${url!.slice('/@id/__x00__'.length).replace(/\?import$/, '')}`,
       );
       expect(virtual?.code).toContain(longKey);
       const serverModule = await server.ssrLoadModule('/entry.js');
@@ -653,6 +663,11 @@ describe('Vite keyword integration', () => {
       ]);
       expect(values[4]).toMatch(/field$/);
       expect(serverModule.longValue).toBe(longKey);
+      const large = await server.transformRequest('/large.js');
+      expect(large?.code).toMatch(/\/@id\/__x00__m\/v[a-f0-9]{40}/);
+      expect((await server.ssrLoadModule('/large.js')).value).toBe(
+        incompressibleKey,
+      );
     } finally {
       await server.close();
     }
@@ -699,12 +714,22 @@ describe('Vite keyword integration', () => {
 });
 
 const rollupKeywords = (root: string, options: Options) => {
-  const cwd = vi.spyOn(process, 'cwd').mockReturnValue(root);
-  try {
-    return keywords(options);
-  } finally {
-    cwd.mockRestore();
-  }
+  const plugin = keywords(options);
+  const hook = plugin.options;
+  if (!hook || typeof hook === 'function')
+    throw new Error('Expected the Rollup options hook.');
+  plugin.options = {
+    ...hook,
+    handler(input) {
+      const cwd = vi.spyOn(process, 'cwd').mockReturnValue(root);
+      try {
+        return hook.handler.call(this, input);
+      } finally {
+        cwd.mockRestore();
+      }
+    },
+  };
+  return plugin;
 };
 
 const execute = async (build: RollupBuild) => {
@@ -753,6 +778,14 @@ describe('fixed keys in keyword objects', () => {
       'const target = { FIXED: 1 }; export default Object.assign(target, { [K.field]: 2 });',
     ],
     [
+      'Object.assign before the target is exported',
+      'const target = { [K.field]: 2 }; Object.assign(target, { FIXED: 1 }); export default target;',
+    ],
+    [
+      'consecutive Object.assign calls',
+      'const target = {}; Object.assign(target, { [K.field]: 2 }); Object.assign(target, { FIXED: 1 }); export default target;',
+    ],
+    [
       'Object.assign sibling sources',
       'export default Object["assign"]({}, { FIXED: 1 }, { [K.field]: 2 });',
     ],
@@ -763,6 +796,10 @@ describe('fixed keys in keyword objects', () => {
     [
       'an exported frozen spread',
       'export const frozen = Object.freeze({ FIXED: 1 }); export default { ...frozen, [K.field]: 2 };',
+    ],
+    [
+      'a leading spread of an adjacent exported literal',
+      'export const source = { FIXED: 1 }; export default { ...source, [K.field]: 2 };',
     ],
     [
       'sibling spreads',
@@ -792,6 +829,36 @@ describe('fixed keys in keyword objects', () => {
           : result;
       expect(Object.keys(object)).toHaveLength(2);
       expect(object[local]).toBe(1);
+    } finally {
+      await bundle.close();
+    }
+  });
+
+  it('tracks the object at each copy without adding properties to earlier snapshots', async () => {
+    const root = await project();
+    const input = join(root, 'index.js');
+    const counter = createCounter(secret);
+    const afterKey = counter('after');
+    const beforeKey = counter('before');
+    await writeFile(
+      input,
+      `
+      import * as K from '~keywords';
+      const target = {};
+      const before = { ...target, [K.before]: 2 };
+      Object.assign(target, { ${beforeKey}: 1 });
+      export const after = { ...target, [K.after]: 3 };
+      export { before };
+    `,
+    );
+    const bundle = await rollup({
+      input,
+      plugins: [rollupKeywords(root, { isDev: false, secret })],
+    });
+    try {
+      const { exports } = await execute(bundle);
+      expect(exports.before).toEqual({ [beforeKey]: 2 });
+      expect(exports.after).toEqual({ [beforeKey]: 1, [afterKey]: 3 });
     } finally {
       await bundle.close();
     }

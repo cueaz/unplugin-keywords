@@ -13,12 +13,12 @@ import { createKeywordPlugin } from './internal/plugin.js';
 
 const keywords = (options: Options): Plugin => {
   validateOptions(options);
-  const root = process.cwd();
   const registration: Plugin = {
     name: PLUGIN_NAME,
     options: {
       order: 'post',
       async handler(input) {
+        const root = process.cwd();
         const create = createUnplugin<Options, false>((selected, meta) =>
           createKeywordPlugin(selected, meta, {
             root,

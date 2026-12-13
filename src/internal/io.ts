@@ -222,9 +222,19 @@ export async function* readLines(file: string): AsyncGenerator<string> {
           },
         );
       const decoder = new TextDecoder('utf-8', { fatal: true });
+      const decode = (bytes?: Buffer): string => {
+        try {
+          return decoder.decode(bytes, { stream: bytes !== undefined });
+        } catch (cause) {
+          throw new KeywordError('INVALID_ENCODING', 'Expected UTF-8 input.', {
+            cause,
+            location: { file },
+          });
+        }
+      };
       let partial = '';
       for await (const bytes of handle.createReadStream({ autoClose: false })) {
-        const text = decoder.decode(bytes as Buffer, { stream: true });
+        const text = decode(bytes as Buffer);
         let start = 0;
         for (
           let end = text.indexOf('\n');
@@ -239,7 +249,7 @@ export async function* readLines(file: string): AsyncGenerator<string> {
         checkLength(partial.length + text.length - start);
         partial += text.slice(start);
       }
-      const tail = decoder.decode();
+      const tail = decode();
       checkLength(partial.length + tail.length);
       partial += tail;
       if (partial) yield partial.replace(/\r$/, '');

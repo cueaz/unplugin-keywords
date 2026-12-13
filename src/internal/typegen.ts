@@ -4,7 +4,8 @@
  * SPDX-License-Identifier: MIT
  */
 
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
+import { publishDeclarations } from './declaration-publication.js';
 import { KeywordError } from './diagnostics.js';
 import { encodeIdentifier, toSafeVarName } from './encode.js';
 import { isMissing, writeTextSet } from './io.js';
@@ -66,36 +67,17 @@ const declarationFiles = (keywords: KeywordSet) => {
 };
 
 const workspaceManifest = '.workspace.keywords.jsonl';
-const pendingWrites = new Map<string, Promise<void>>();
-
-const serializeWrites = async (
-  directory: string,
-  write: () => Promise<void>,
-): Promise<void> => {
-  const key = resolve(directory);
-  const previous = pendingWrites.get(key) ?? Promise.resolve();
-  const current = previous.then(write, write);
-  pendingWrites.set(key, current);
-  try {
-    await current;
-  } finally {
-    if (pendingWrites.get(key) === current) pendingWrites.delete(key);
-  }
-};
 
 export const writeDeclarations = (
   directory: string,
   keywords: KeywordSet,
-): Promise<void> =>
-  serializeWrites(directory, () =>
-    writeTextSet(directory, declarationFiles(keywords)),
-  );
+): Promise<void> => writeTextSet(directory, declarationFiles(keywords));
 
 export const writeWorkspaceDeclarations = (
   directory: string,
   keywords: KeywordSet,
 ): Promise<void> =>
-  serializeWrites(directory, () => {
+  publishDeclarations(directory, () => {
     const files = declarationFiles(keywords);
     files.set(workspaceManifest, manifestText(keywords));
     return writeTextSet(directory, files);
@@ -105,12 +87,15 @@ export const writeGraphDeclarations = (
   directory: string,
   keywords: KeywordSet,
 ): Promise<void> =>
-  serializeWrites(directory, async () => {
+  publishDeclarations(directory, async () => {
     let inventory = new KeywordInventory();
     try {
       await mergeManifest(join(directory, workspaceManifest), inventory);
     } catch (error) {
-      if (error instanceof KeywordError && error.code === 'INVALID_MANIFEST') {
+      if (
+        error instanceof KeywordError &&
+        (error.code === 'INVALID_MANIFEST' || error.code === 'INVALID_ENCODING')
+      ) {
         // The workspace snapshot is optional. Do not preserve any partial
         // entries from a malformed snapshot.
         inventory = new KeywordInventory();

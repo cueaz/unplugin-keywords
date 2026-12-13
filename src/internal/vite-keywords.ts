@@ -17,6 +17,10 @@ import {
   type ObjectPropertyGraph,
 } from './model.js';
 import { addBinding, type KeywordBinding, renderBinding } from './modules.js';
+import {
+  decodeDevelopmentId,
+  encodeDevelopmentId,
+} from './vite-development-id.js';
 
 interface ModuleKeywords {
   readonly runtimeKeywords: KeywordSet;
@@ -27,6 +31,8 @@ const retryTransform = () =>
   new Error(
     'Keyword allocation changed. Retry in the new development runtime.',
   );
+
+const reloadBrowser = `globalThis.location?.reload?.();\nthrow new Error('Keyword allocation changed. Reload to continue.');\n`;
 
 export class ViteKeywords {
   readonly generation = randomUUID();
@@ -194,15 +200,30 @@ export class ViteKeywords {
     return browser ? this.#browserGuard() + source : source;
   }
 
+  developmentId(specifier: string): string | undefined {
+    return encodeDevelopmentId(this.#realm(), this.generation, specifier);
+  }
+
+  renderDevelopmentId(id: string, browser: boolean): string {
+    this.ensureActive();
+    const { generation, binding } = decodeDevelopmentId(this.#realm(), id);
+    if (generation === this.generation) return this.render(binding, browser);
+    if (!browser) throw retryTransform();
+    // Preserve the import's export names so ESM can link and run the reload.
+    return reloadBrowser + renderBinding(binding, () => 'void 0');
+  }
+
+  #realm(): string {
+    return `${this.session.id}/${this.name}`;
+  }
+
   #browserGuard(): string {
-    const realm = JSON.stringify(`${this.session.id}/${this.name}`);
+    const realm = JSON.stringify(this.#realm());
     const generation = JSON.stringify(this.generation);
     return `const g = Symbol.for(${realm});
 globalThis[g] ??= ${generation};
 if (globalThis[g] !== ${generation}) {
-  globalThis.location?.reload?.();
-  throw new Error('Keyword allocation changed. Reload to continue.');
-}
+${reloadBrowser}}
 `;
   }
 }

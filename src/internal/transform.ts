@@ -221,6 +221,7 @@ const analyze = (
     seen = new Set<t.Node>();
   const objectKeywords = new Map<t.Node, ObjectKeyword>();
   const objects: NodePath<t.ObjectExpression>[] = [];
+  let hasDirectEval = false;
   const classes: NodePath<t.ClassBody>[] = [];
   let relevant = false;
   const occurrence = (
@@ -499,6 +500,10 @@ const analyze = (
       checkTarget(path.get('expression'));
     },
     ...(objectKeywords.size && {
+      CallExpression(path: NodePath<t.CallExpression>) {
+        const callee = path.get('callee');
+        if (callee.isIdentifier({ name: 'eval' })) hasDirectEval = true;
+      },
       ObjectExpression(path: NodePath<t.ObjectExpression>) {
         objects.push(path);
       },
@@ -639,6 +644,7 @@ const analyze = (
       objectKeywords,
       staticString,
       file,
+      hasDirectEval,
     ),
   };
 };
