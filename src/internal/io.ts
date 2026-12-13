@@ -43,6 +43,8 @@ export async function forEachInput<T>(
   visit: (input: T) => Promise<void>,
   concurrency = availableParallelism(),
 ): Promise<void> {
+  if (!Number.isSafeInteger(concurrency) || concurrency < 1)
+    throw new RangeError('Input concurrency must be a positive integer.');
   const iterator = (async function* () {
     yield* inputs;
   })();
@@ -67,6 +69,8 @@ export async function forEachInput<T>(
 
 let readingBytes = 0;
 export const readBufferBudget = 64 * 1024 * 1024;
+// A single line has to fit in memory even when the file is streamed.
+export const maxLineCharacters = readBufferBudget / 2;
 const readersWaiting: { bytes: number; resume: () => void }[] = [];
 const canRead = (bytes: number): boolean =>
   readingBytes === 0 || readingBytes + bytes <= readBufferBudget;
@@ -188,6 +192,16 @@ export const readText = async (
 };
 
 export async function* readLines(file: string): AsyncGenerator<string> {
+  const checkLength = (length: number): void => {
+    if (length > maxLineCharacters)
+      throw new KeywordError(
+        'INPUT_LIMIT',
+        'An input line exceeds the text buffer budget.',
+        {
+          location: { file },
+        },
+      );
+  };
   try {
     if (!(await stat(file)).isFile())
       throw new KeywordError('IO_ERROR', 'Expected a regular input file.', {
@@ -217,13 +231,17 @@ export async function* readLines(file: string): AsyncGenerator<string> {
           end !== -1;
           end = text.indexOf('\n', start)
         ) {
+          checkLength(partial.length + end - start);
           yield (partial + text.slice(start, end)).replace(/\r$/, '');
           partial = '';
           start = end + 1;
         }
+        checkLength(partial.length + text.length - start);
         partial += text.slice(start);
       }
-      partial += decoder.decode();
+      const tail = decoder.decode();
+      checkLength(partial.length + tail.length);
+      partial += tail;
       if (partial) yield partial.replace(/\r$/, '');
     } finally {
       await handle.close();
@@ -278,10 +296,12 @@ const outputState = async (
       throw new KeywordError('IO_ERROR', 'Generated output must be a file.', {
         location: { file },
       });
+    const replacement = await stat(staged);
     if (
       existing.isFile() &&
-      (process.platform === 'win32' || (existing.mode & 0o777) === 0o600) &&
-      existing.size === (await stat(staged)).size &&
+      (process.platform === 'win32' ||
+        (existing.mode & 0o777) === (replacement.mode & 0o777)) &&
+      existing.size === replacement.size &&
       (await fileDigest(file)) === (await fileDigest(staged))
     )
       return 'unchanged';
@@ -294,10 +314,15 @@ const outputState = async (
 
 type Text = string | Iterable<string>;
 
-const stageText = (file: string, text: Text) =>
+const stageText = (file: string, text: Text, mode = 0o600) =>
   writeFile(file, typeof text === 'string' ? text : chunks(text), {
-    mode: 0o600,
+    mode,
   });
+
+const linkUnavailable = (error: unknown): boolean =>
+  ['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'EXDEV'].includes(
+    (error as NodeJS.ErrnoException).code ?? '',
+  );
 
 /** Prepare and validate every member before replacing any of the stable paths. */
 export const writeTextSet = async (
@@ -305,7 +330,7 @@ export const writeTextSet = async (
   entries: ReadonlyMap<string, Text>,
 ): Promise<void> => {
   try {
-    await mkdir(directory, { recursive: true, mode: 0o700 });
+    await mkdir(directory, { recursive: true, mode: 0o755 });
     const staging = await mkdtemp(join(directory, '.keywords-'));
     let keepBackups = false;
     try {
@@ -313,7 +338,7 @@ export const writeTextSet = async (
       for (const [name, text] of entries) {
         const file = join(directory, name);
         const staged = join(staging, `${outputs.length}.next`);
-        await stageText(staged, text);
+        await stageText(staged, text, 0o644);
         const state = await outputState(file, staged);
         if (state === 'unchanged') {
           await rm(staged);
@@ -325,11 +350,7 @@ export const writeTextSet = async (
           try {
             await link(file, backup);
           } catch (cause) {
-            const code = (cause as NodeJS.ErrnoException).code;
-            if (
-              !['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'EXDEV'].includes(code ?? '')
-            )
-              throw cause;
+            if (!linkUnavailable(cause)) throw cause;
             await cp(file, backup, {
               preserveTimestamps: true,
               verbatimSymlinks: true,
@@ -419,6 +440,45 @@ export const verifyGeneratedFile = (file: string, header: Buffer): void => {
   );
 };
 
+const publishNewFile = async (
+  staged: string,
+  file: string,
+): Promise<boolean> => {
+  try {
+    await link(staged, file);
+    return true;
+  } catch (cause) {
+    if ((cause as NodeJS.ErrnoException).code === 'EEXIST') return false;
+    if (!linkUnavailable(cause)) throw cause;
+  }
+
+  // Reserve the name exclusively, then replace the empty claim with the
+  // complete staged file. A competing user file is never opened for writing.
+  const claim = await open(file, 'wx', 0o600).catch((cause: unknown) => {
+    if ((cause as NodeJS.ErrnoException).code === 'EEXIST') return undefined;
+    throw cause;
+  });
+  if (!claim) return false;
+  const owner = await claim.stat({ bigint: true }).finally(() => claim.close());
+  const stillOwned = async () => {
+    const current = await lstat(file, { bigint: true }).catch(
+      (cause: unknown) => {
+        if (isMissing(cause)) return undefined;
+        throw cause;
+      },
+    );
+    return current?.dev === owner.dev && current.ino === owner.ino;
+  };
+  if (!(await stillOwned())) return false;
+  try {
+    await rename(staged, file);
+    return true;
+  } catch (cause) {
+    if (await stillOwned()) await rm(file);
+    throw cause;
+  }
+};
+
 /** A stable file path and atomic replacement let the language service observe complete declarations. */
 export const writeText = async (
   file: string,
@@ -434,12 +494,7 @@ export const writeText = async (
       if (expectedHeader) {
         // Exclusively create a new destination. If someone created it while
         // this build was running, verify ownership before publishing.
-        try {
-          await link(temporary, file);
-          return;
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-        }
+        if (await publishNewFile(temporary, file)) return;
         verifyGeneratedFile(file, expectedHeader);
       }
       if ((await outputState(file, temporary)) === 'unchanged') return;

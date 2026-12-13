@@ -20,7 +20,7 @@ export const canonicalContext = <
       adapter.apply(compiler);
       return;
     }
-    options.context = realpathSync(context);
+    options.context = realpathSync.native(context);
     try {
       adapter.apply(compiler);
     } finally {

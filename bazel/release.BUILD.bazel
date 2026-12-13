@@ -38,6 +38,7 @@ js_library(
     deps = [
         ":node_modules/@babel/core",
         ":node_modules/ignore",
+        ":node_modules/magic-string",
         ":node_modules/unplugin",
     ],
 )

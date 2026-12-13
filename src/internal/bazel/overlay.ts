@@ -30,6 +30,13 @@ export const writeBazelConfig = async (
   // config changes the base to the generated file, so relocate old aliases.
   const destination = baseUrl ?? outputRoot;
   const source = baseUrl ?? pathsBasePath ?? path.dirname(baseFile);
+  const managedAliases = /^(?:~keywords(?:$|\/)|~keywords-internal(?:$|\/))/;
+  for (const alias of Object.keys(options.paths ?? {})) {
+    if (managedAliases.test(alias))
+      throw new Error(
+        `The Bazel library already defines the managed alias ${alias}.`,
+      );
+  }
   const paths = new Map(
     Object.entries(options.paths ?? {}).map(([alias, entries]) => [
       alias,
@@ -40,10 +47,6 @@ export const writeBazelConfig = async (
   );
   for (const ns of namespaces) {
     const name = ns === 'local' ? '~keywords' : `~keywords/${ns}`;
-    if (paths.has(name))
-      throw new Error(
-        `The Bazel library already defines the managed alias ${name}.`,
-      );
     paths.set(name, [
       relativePath(
         destination,

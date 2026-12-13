@@ -55,9 +55,13 @@ export const publicTokenFromDigest = (digest: string): string => {
       token += BASE62_CHARS[Number(entropy % BASE62_LEN)];
       entropy /= BASE62_LEN;
     }
-    // Classes forbid a static prototype, and functions inherit a throwing
-    // arguments accessor. These reservations are fixed for the wire format.
-  } while (token === 'prototype' || token === 'arguments');
+    // Classes forbid a static prototype, functions inherit a throwing
+    // arguments accessor, and the global undefined property is read-only.
+  } while (
+    token === 'prototype' ||
+    token === 'arguments' ||
+    token === 'undefined'
+  );
   return token;
 };
 

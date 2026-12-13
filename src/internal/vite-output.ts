@@ -203,6 +203,12 @@ const cleanServerInventory = (
   const files: [string, string[]][] = [];
   let changed = false;
   for (const [key, values] of Object.entries(manifest)) {
+    // Vite keys virtual modules using the working directory, even though an
+    // empty entry cannot contribute any SSR preload links.
+    if (!values.length && key.includes('\0')) {
+      changed = true;
+      continue;
+    }
     const owners = outputs.filter((output) => output.modules.has(key));
     if (!owners.length) {
       changed = true;
@@ -236,6 +242,9 @@ export const viteOutputPruner = (
   const publishedOutputs = new Map<object, OutputFiles>();
   const plugin: Plugin = {
     name,
+    watchChange(file) {
+      options.workers.invalidate(file);
+    },
     renderStart(output) {
       resources.delete(output);
       pendingOutputs.delete(output);

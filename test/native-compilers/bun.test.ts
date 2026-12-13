@@ -95,6 +95,38 @@ afterEach(async () => {
   );
 });
 
+test('lets Bun load binary files without reading them as source text', async () => {
+  const config = await project(`
+    import * as K from '~keywords';
+    import sprite from './sprite.bin' with { type: 'file' };
+    export const result = [K.field, sprite];
+  `);
+  const binary = join(config.root, 'sprite.bin');
+  await writeFile(binary, new Uint8Array([0xff, 0x00, 0x84, 0x12]));
+  const plugin = new URL('../../dist/bun.js', import.meta.url).href;
+  const script = `
+    import keywords from ${JSON.stringify(plugin)};
+    const config = JSON.parse(await Bun.stdin.text());
+    const originalFile = Bun.file;
+    Bun.file = (file, ...args) => {
+      if (typeof file === 'string' && file.endsWith('.bin'))
+        throw new Error('Binary input was opened by the keyword source adapter');
+      return originalFile(file, ...args);
+    };
+    const result = await Bun.build({ ...config, plugins: [keywords({ isDev: false, secret: 'fixture' })] });
+    if (!result.success) throw new AggregateError(result.logs, 'Binary fixture failed to build');
+    console.log(JSON.stringify(result.outputs.map(({ kind }) => kind)));
+  `;
+  const outputs = JSON.parse(
+    execFileSync('bun', ['--eval', script], {
+      encoding: 'utf8',
+      input: JSON.stringify(config),
+      timeout: 30_000,
+    }),
+  );
+  expect(outputs).toContain('asset');
+});
+
 test('writes declarations and maps to the root of each successful build', async () => {
   const names = ['firstProjectField', 'secondProjectField'];
   const options = await Promise.all(

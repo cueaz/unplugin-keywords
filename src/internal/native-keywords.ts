@@ -11,20 +11,15 @@ import { type LateKeywords, verifyFinalKeywords } from './late-keywords.js';
 import { emptyKeywords, type ObjectPropertyGraph } from './model.js';
 import {
   addBinding,
-  isKeywordModule,
   type KeywordBinding,
   parseKeywordBinding,
   renderBinding,
 } from './modules.js';
+import { externalKeyword, isKeywordRequest } from './output-guards.js';
 import { keywordVirtualId, type VirtualKeywords } from './virtual-keywords.js';
 
-const unresolvedKeyword = () =>
-  new KeywordError(
-    'INVALID_MODULE',
-    'An unresolved keyword import reached an application bundle. Check external settings and plugin order.',
-  );
-
 interface NativeCompilation {
+  children?: readonly NativeCompilation[];
   errors: Error[];
   hooks: {
     afterProcessAssets: {
@@ -107,9 +102,14 @@ export interface NativeCompiler {
   outputPath: string;
   webpack: {
     ExternalModule: abstract new (...args: never[]) => { userRequest?: string };
-    NoEmitOnErrorsPlugin: new () => { apply(compiler: NativeCompiler): void };
   };
   hooks: {
+    shouldEmit: {
+      tap(
+        options: { name: string; stage: number },
+        listener: (compilation: NativeCompilation) => false | undefined,
+      ): void;
+    };
     compilation: {
       tap(
         name: string,
@@ -128,9 +128,25 @@ export interface NativeCompiler {
 const guardNativeOutputs = (
   compiler: NativeCompiler,
   verifyMap: () => void,
+  blocked: WeakSet<object>,
 ): void => {
-  const { ExternalModule, NoEmitOnErrorsPlugin } = compiler.webpack;
-  new NoEmitOnErrorsPlugin().apply(compiler);
+  const { ExternalModule } = compiler.webpack;
+  compiler.hooks.shouldEmit.tap(
+    { name: PLUGIN_NAME, stage: -2_147_483_648 },
+    (compilation) => {
+      const pending = [compilation];
+      while (pending.length) {
+        const current = pending.pop()!;
+        if (blocked.has(current)) return false;
+        pending.push(...(current.children ?? []));
+      }
+      return undefined;
+    },
+  );
+  const report = (compilation: NativeCompilation, error: KeywordError) => {
+    blocked.add(compilation);
+    compilation.errors.push(error);
+  };
   compiler.hooks.compilation.tap(PLUGIN_NAME, (compilation) => {
     verifyMap();
     compilation.hooks.afterProcessAssets.tap(PLUGIN_NAME, (assets) => {
@@ -145,7 +161,7 @@ const guardNativeOutputs = (
           );
         } catch (error) {
           if (!(error instanceof KeywordError)) throw error;
-          compilation.errors.push(error);
+          report(compilation, error);
           return;
         }
       }
@@ -155,10 +171,9 @@ const guardNativeOutputs = (
         if (
           module instanceof ExternalModule &&
           typeof module.userRequest === 'string' &&
-          (isKeywordModule(module.userRequest) ||
-            keywordVirtualId.test(module.userRequest))
+          isKeywordRequest(module.userRequest)
         ) {
-          compilation.errors.push(unresolvedKeyword());
+          report(compilation, externalKeyword());
           return;
         }
       }
@@ -174,6 +189,7 @@ interface CompilationKeywords {
 
 export class NativeKeywordBuild {
   readonly #compilations = new WeakMap<object, CompilationKeywords>();
+  readonly #blocked = new WeakSet<object>();
 
   constructor(
     private readonly secret: string,
@@ -199,6 +215,10 @@ export class NativeKeywordBuild {
     return this.#state(compilation).plan;
   }
 
+  block(compilation: object): void {
+    this.#blocked.add(compilation);
+  }
+
   render(compilation: object, id: string, route: KeywordBinding): string {
     const { plan, sources, finalized } = this.#state(compilation);
     const source = finalized
@@ -216,7 +236,7 @@ export class NativeKeywordBuild {
   }
 
   register(compiler: NativeCompiler, verifyMap: () => void): void {
-    guardNativeOutputs(compiler, verifyMap);
+    guardNativeOutputs(compiler, verifyMap, this.#blocked);
     compiler.hooks.finishMake.tapPromise(
       { name: PLUGIN_NAME, stage: 2_147_483_647 },
       async (compilation) => {
@@ -229,9 +249,9 @@ export class NativeKeywordBuild {
             // Graph dependencies retain the original specifier after resolution.
             let id = request;
             if (!keywordVirtualId.test(request)) {
-              if (!isKeywordModule(request)) return;
+              if (!isKeywordRequest(request)) return;
               const route = parseKeywordBinding(request, this.isDev);
-              if (!route) throw unresolvedKeyword();
+              if (!route) throw externalKeyword();
               id = this.virtualKeywords.resolve(request, route);
             }
             const route = this.virtualKeywords.get(id);
@@ -240,7 +260,7 @@ export class NativeKeywordBuild {
               !target ||
               target instanceof compiler.webpack.ExternalModule
             )
-              throw unresolvedKeyword();
+              throw externalKeyword();
             if (leaves.has(id)) return;
             leaves.set(id, target);
             addBinding(keys, route);
@@ -264,7 +284,7 @@ export class NativeKeywordBuild {
                 compilation.rebuildModule(module, (error) => {
                   if (error) reject(error);
                   else if (sources.get(id) !== source)
-                    reject(unresolvedKeyword());
+                    reject(externalKeyword());
                   else resolve();
                 });
               });
@@ -276,6 +296,7 @@ export class NativeKeywordBuild {
           if (failure) throw failure.reason;
         } catch (error) {
           if (!(error instanceof KeywordError)) throw error;
+          this.block(compilation);
           compilation.errors.push(error);
         }
       },

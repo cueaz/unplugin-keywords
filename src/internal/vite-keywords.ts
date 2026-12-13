@@ -36,6 +36,8 @@ export class ViteKeywords {
   #allocation: KeywordAllocation;
   #needsValidation: boolean;
   #diagnostic: KeywordError | undefined;
+  #restartFailure: KeywordError | undefined;
+  #revision = 0;
 
   constructor(
     private readonly session: DevKeywordSession,
@@ -58,6 +60,19 @@ export class ViteKeywords {
     this.session.ensureActive();
   }
 
+  get revision(): number {
+    return this.#revision;
+  }
+
+  rejectRestart(error: unknown, revision: number): void {
+    if (revision === this.#revision)
+      this.#restartFailure = new KeywordError(
+        'COLLISION',
+        'Vite could not restart after a keyword allocation changed.',
+        { cause: error },
+      );
+  }
+
   #addFixedKeys(allocation: KeywordAllocation, keys: KeywordSet): void {
     for (const namespace of ['raw', 'public'] as const)
       for (const key of [...keys[namespace]].sort())
@@ -78,6 +93,7 @@ export class ViteKeywords {
   }
 
   #recover(): void {
+    if (this.#restartFailure) throw this.#restartFailure;
     this.#needsValidation = true;
     const keys = mergeKeywords(
       Array.from(
@@ -153,6 +169,8 @@ export class ViteKeywords {
     this.session.invalidateSuccessor(this.name, file);
     const ids = this.#byFile.get(file);
     if (!ids) return;
+    this.#revision++;
+    this.#restartFailure = undefined;
     for (const id of ids) {
       this.#modules.delete(id);
       this.#allocation.setObjectChecks(id);
@@ -251,6 +269,8 @@ export class DevKeywordSession {
   restart(name: string, allocation: KeywordAllocation): void {
     const server = this.#server;
     if (!server || this.transitioning) throw retryTransform();
+    const affected = this.environment(name);
+    const revision = affected.revision;
     this.transitioning = true;
     const successor = new DevKeywordSession(this.secret, this.id);
     this.#successor = successor;
@@ -276,6 +296,7 @@ export class DevKeywordSession {
           throw new Error('Vite did not accept the new keyword allocation.');
       } catch (error) {
         this.transitioning = server.config !== previousConfig;
+        affected.rejectRestart(error, revision);
         server.config.logger.error(String(error));
       } finally {
         this.#successor = undefined;

@@ -269,8 +269,14 @@ export class KeywordAllocation {
   retainBindings(previous: KeywordAllocation, keys: KeywordSet): void {
     for (const namespace of namespaces) {
       for (const key of keys[namespace]) {
-        if (!this.#values[namespace].has(key))
-          this.#save(namespace, key, previous.#values[namespace].get(key)!);
+        if (this.#values[namespace].has(key)) continue;
+        const value = previous.#values[namespace].get(key);
+        if (value === undefined)
+          throw new KeywordError(
+            'INVALID_MODULE',
+            'A previously published keyword is missing from its allocation.',
+          );
+        this.#save(namespace, key, value);
       }
     }
   }
@@ -279,6 +285,7 @@ export class KeywordAllocation {
     type Candidate = { key: string; priority: string; next: () => string };
     const owners = new Map<string, Candidate>();
     for (const key of keys) {
+      if (this.#values.local.has(key)) continue;
       const priority = keywordDigest(this.secret, 'local/v3', key);
       let candidate = { key, priority, next: localTokenPrefixes(priority) };
       for (;;) {

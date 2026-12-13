@@ -91,7 +91,7 @@ const configFileSystem = (inputs: readonly string[]) => {
           : data[0] === 0xfe && data[1] === 0xff
             ? 'utf-16be'
             : 'utf-8';
-      return new TextDecoder(encoding).decode(data);
+      return new TextDecoder(encoding, { fatal: true }).decode(data);
     },
   };
 };

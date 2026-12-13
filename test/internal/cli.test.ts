@@ -15,9 +15,25 @@ import {
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { createRunner } from '../../src/internal/cli.js';
+import { createRunner, runCli } from '../../src/internal/cli.js';
 
 describe('internal/cli', () => {
+  it('reads a BOM-prefixed response file with a path containing spaces', async ({
+    onTestFinished,
+  }) => {
+    const root = await mkdtemp(path.join(tmpdir(), 'keyword-cli-response-'));
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    const args = path.join(root, 'arguments.txt');
+    const declaration = path.join(root, 'published types.d.ts');
+    await Promise.all([
+      writeFile(args, `\uFEFF--check\r\n${declaration}\r\n`),
+      writeFile(declaration, 'export const checked: 1;\n'),
+    ]);
+    await expect(runCli([`@${args}`])).resolves.toBeUndefined();
+    await expect(runCli(['@'])).rejects.toMatchObject({
+      code: 'INVALID_OPTIONS',
+    });
+  });
   it('uses nested ignore scopes with root exclusions and local exceptions', async ({
     onTestFinished,
   }) => {

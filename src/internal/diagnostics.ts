@@ -8,6 +8,7 @@ export const diagnosticDefinitions = Object.freeze({
   INVALID_OPTIONS: 'input',
   INVALID_KEYWORD: 'input',
   INVALID_MODULE: 'source',
+  INVALID_MANIFEST: 'input',
   UNSUPPORTED_SYNTAX: 'source',
   KEYWORD_WRITE: 'source',
   PARSE_ERROR: 'source',
@@ -44,7 +45,9 @@ export class KeywordError extends Error {
       ? `${location.file}${location.line === undefined ? '' : `:${location.line}:${(location.column ?? 0) + 1}`}`
       : '';
     const maximumFrameCharacters = 8192;
-    const frame = details.frame?.slice(0, maximumFrameCharacters);
+    const frame = details.frame
+      ?.slice(0, maximumFrameCharacters)
+      .toWellFormed();
     super(
       `[${code}] ${detail}${label ? ` (${label})` : ''}${frame ? `\n${frame}` : ''}`,
       { cause: details.cause },

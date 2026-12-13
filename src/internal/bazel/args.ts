@@ -11,7 +11,7 @@ export const runAction = async (
 ): Promise<void> => {
   try {
     const [file, ...rest] = process.argv.slice(2);
-    if (!file?.startsWith('@') || rest.length) {
+    if (!file?.startsWith('@') || file.length === 1 || rest.length) {
       throw new Error('Expected a Bazel action parameter file.');
     }
     const args = readLines(file.slice(1));

@@ -21,8 +21,10 @@ export function validateOptions(options: unknown): asserts options is Options {
     options === null ||
     Array.isArray(options) ||
     !('isDev' in options) ||
+    !Object.hasOwn(options, 'isDev') ||
     typeof options.isDev !== 'boolean' ||
     !('secret' in options) ||
+    !Object.hasOwn(options, 'secret') ||
     typeof options.secret !== 'string' ||
     !options.secret.isWellFormed()
   ) {
@@ -31,6 +33,11 @@ export function validateOptions(options: unknown): asserts options is Options {
       'Expected a boolean isDev and a well-formed string secret.',
     );
   }
+  if ('exportMap' in options && !Object.hasOwn(options, 'exportMap'))
+    throw new KeywordError(
+      'INVALID_OPTIONS',
+      'exportMap must be an own option.',
+    );
   const exportMap = 'exportMap' in options ? options.exportMap : undefined;
   if (
     exportMap !== undefined &&

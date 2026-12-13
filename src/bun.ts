@@ -9,6 +9,14 @@ import { PLUGIN_NAME } from './internal/constants.js';
 import { type Options, validateOptions } from './internal/options.js';
 import { createKeywordPlugin } from './internal/plugin.js';
 import type { SetupPlugin } from './internal/registration.js';
+import { declarationSourceId, runtimeSourceId } from './internal/source-id.js';
+
+interface BunFileBuild {
+  onLoad(
+    constraints: { filter: RegExp; namespace?: string },
+    load: (args: { path: string }) => unknown,
+  ): this;
+}
 
 const keywords = (options: Options): SetupPlugin => {
   validateOptions(options);
@@ -18,9 +26,27 @@ const keywords = (options: Options): SetupPlugin => {
   const registration: SetupPlugin = {
     name: PLUGIN_NAME,
     setup(context) {
-      return create(options).setup(
-        context as Parameters<ReturnType<typeof create>['setup']>[0],
-      );
+      const plugin = create(options);
+      const build = context as BunFileBuild;
+      const sourcesOnly: typeof build = {
+        ...build,
+        onLoad(constraints, load) {
+          // unplugin reads file contents before applying transform filters.
+          // Screen the file namespace before giving it control of the load.
+          if (!constraints.namespace || constraints.namespace === 'file') {
+            build.onLoad(constraints, (args) => {
+              if (
+                runtimeSourceId.test(args.path) &&
+                !declarationSourceId.test(args.path)
+              )
+                return load(args);
+              return undefined;
+            });
+          } else build.onLoad(constraints, load);
+          return this;
+        },
+      };
+      return plugin.setup(sourcesOnly);
     },
   };
   return registration;

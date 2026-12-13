@@ -117,6 +117,44 @@ test('Rollup removes the byte sourcemap of a pruned chunk', async ({
   );
 });
 
+test('omits empty virtual preload entries when Vite builds in a different root', async ({
+  onTestFinished,
+}) => {
+  const root = await realpath(
+    await mkdtemp(join(tmpdir(), 'keyword-external-root-')),
+  );
+  onTestFinished(() => rm(root, { recursive: true, force: true }));
+  await Promise.all([
+    writeFile(
+      join(root, 'index.html'),
+      '<script type="module" src="/client.js"></script>',
+    ),
+    writeFile(
+      join(root, 'client.js'),
+      "import * as K from '~keywords'; globalThis.kept = K.clientField;",
+    ),
+  ]);
+  const result = await buildVite({
+    root,
+    configFile: false,
+    logLevel: 'silent',
+    plugins: [viteKeywords({ secret, isDev: false })],
+    build: { write: false, minify: false, ssrManifest: true },
+  });
+  const output = Array.isArray(result) ? result[0] : result;
+  expect.assert(output && 'output' in output);
+  const manifest = output.output.find(
+    ({ fileName }) => fileName === '.vite/ssr-manifest.json',
+  );
+  expect.assert(manifest?.type === 'asset');
+  const entries: Record<string, unknown> = JSON.parse(
+    manifest.source.toString(),
+  );
+  expect(Object.keys(entries)).toContain('client.js');
+  expect(Object.keys(entries).every((key) => !key.includes('\0'))).toBe(true);
+  expect(manifest.source.toString()).not.toContain(process.cwd());
+});
+
 test('keeps Vite’s merged manifest consistent across split and inline outputs', async ({
   onTestFinished,
 }) => {
