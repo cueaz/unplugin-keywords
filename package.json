@@ -84,6 +84,7 @@
     "@mdn/browser-compat-data": "catalog:",
     "@tsconfig/bases": "catalog:",
     "@types/node": "catalog:",
+    "fflate": "catalog:",
     "globals": "catalog:",
     "rolldown": "catalog:",
     "rollup": "catalog:",
