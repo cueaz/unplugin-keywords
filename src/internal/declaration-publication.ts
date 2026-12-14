@@ -113,6 +113,7 @@ let hostIdentity: Promise<string> | undefined;
 export const publishDeclarations = async (
   directory: string,
   publish: () => Promise<void>,
+  timeoutMs = 60_000,
 ): Promise<void> => {
   const lock = join(directory, '.keywords-publication');
   const id = randomUUID();
@@ -124,12 +125,25 @@ export const publishDeclarations = async (
     const host = await hostIdentity;
     const owner = `${host}.${process.pid}.${id}`;
     await mkdir(directory, { recursive: true, mode: 0o755 });
+    if (!(await lstat(directory)).isDirectory())
+      throw new KeywordError(
+        'IO_ERROR',
+        'Declaration output must be a directory, not a symlink.',
+        { location: { file: directory } },
+      );
     const pending = await mkdtemp(join(directory, '.keywords-lock-'));
     staged = pending;
     await writeFile(join(pending, owner), '', { flag: 'wx' });
     await writeFile(marker, '', { flag: 'wx', mode: 0o600 });
     marked = true;
+    const deadline = performance.now() + timeoutMs;
     for (;;) {
+      if (performance.now() >= deadline)
+        throw new KeywordError(
+          'IO_ERROR',
+          'Timed out waiting for declaration publication. Check the active writer before retrying.',
+          { location: { file: lock } },
+        );
       try {
         // A rename cannot replace somebody else's nonempty lock directory.
         await rename(pending, lock);

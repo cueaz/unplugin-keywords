@@ -5,7 +5,7 @@
  */
 
 import { emptyKeywords, type KeywordSet, namespaces } from './model.js';
-import { writeGraphDeclarations } from './typegen.js';
+import { hasPublishedDeclarations, writeGraphDeclarations } from './typegen.js';
 
 export class DeclarationInventory {
   readonly #modules = new Map<string, KeywordSet>();
@@ -15,6 +15,7 @@ export class DeclarationInventory {
     raw: new Map<string, number>(),
   };
   #dirty = false;
+  #initial = true;
   #pending: Promise<void> = Promise.resolve();
   #timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -76,13 +77,18 @@ export class DeclarationInventory {
   async flush(): Promise<void> {
     if (this.#timer) clearTimeout(this.#timer);
     this.#timer = undefined;
-    if (!this.#dirty) return this.#pending;
+    if (!this.#dirty && !this.#initial) return this.#pending;
+    const reconcile = !this.#dirty;
+    this.#initial = false;
     const keywords = emptyKeywords();
     for (const ns of namespaces)
       keywords[ns] = new Set(this.#references[ns].keys());
     this.#dirty = false;
     const directory = this.output();
-    const write = () => writeGraphDeclarations(directory, keywords);
+    const write = async () => {
+      if (reconcile && !(await hasPublishedDeclarations(directory))) return;
+      await writeGraphDeclarations(directory, keywords);
+    };
     this.#pending = this.#pending.then(write, write).catch((error: unknown) => {
       this.#dirty = true;
       throw error;

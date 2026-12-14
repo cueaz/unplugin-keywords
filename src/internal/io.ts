@@ -142,7 +142,8 @@ export const readText = async (
         current.size > readBufferBudget &&
         !(await mightImportKeywords(handle, current.size))
       ) {
-        if ((await handle.stat()).size !== current.size)
+        const after = await handle.stat();
+        if (after.size !== current.size || after.mtimeMs !== current.mtimeMs)
           throw new KeywordError('IO_ERROR', 'Input changed while reading.', {
             location: { file },
           });
@@ -168,8 +169,11 @@ export const readText = async (
           if (!bytesRead) break;
           size += bytesRead;
         }
-        if (size > current.size)
-          throw new KeywordError('IO_ERROR', 'Input grew while reading.', {
+        if (
+          size !== current.size ||
+          (await handle.stat()).mtimeMs !== current.mtimeMs
+        )
+          throw new KeywordError('IO_ERROR', 'Input changed while reading.', {
             location: { file },
           });
         return new TextDecoder('utf-8', {
@@ -276,7 +280,7 @@ const chunks = function* (lines: Iterable<string>): Iterable<string> {
   if (buffered) yield buffered;
 };
 
-const fileDigest = async (file: string): Promise<string> => {
+export const fileDigest = async (file: string): Promise<string> => {
   const hash = createHash('sha256');
   const fileHandle = await open(
     file,
@@ -348,8 +352,14 @@ export const writeTextVersion = async (
       await stageText(temporary, text, 0o644);
       const name = `${await fileDigest(temporary)}${extension}`;
       const file = join(directory, name);
-      if ((await outputState(file, temporary)) !== 'unchanged')
-        await rename(temporary, file);
+      const state = await outputState(file, temporary);
+      if (state === 'changed')
+        throw new KeywordError(
+          'IO_ERROR',
+          'Immutable declaration snapshot differs from its expected contents or permissions.',
+          { location: { file } },
+        );
+      if (state === 'missing') await rename(temporary, file);
       return name;
     } finally {
       await rm(staging, { recursive: true, force: true });
@@ -446,7 +456,10 @@ export const writeTextSet = async (
   }
 };
 
-export const verifyGeneratedFile = (file: string, header: Buffer): void => {
+export const generatedFileState = (
+  file: string,
+  header: Buffer,
+): 'generated' | 'missing' | 'unrelated' => {
   try {
     if (lstatSync(file).isFile()) {
       const fd = openSync(
@@ -463,19 +476,23 @@ export const verifyGeneratedFile = (file: string, header: Buffer): void => {
             readSync(fd, prefix, 0, prefix.length, 0) === prefix.length &&
             prefix.equals(header)
           )
-            return;
+            return 'generated';
         }
       } finally {
         closeSync(fd);
       }
     }
   } catch (cause) {
-    if (isMissing(cause)) return;
+    if (isMissing(cause)) return 'missing';
     throw new KeywordError('IO_ERROR', 'Cannot inspect generated output.', {
       cause,
       location: { file },
     });
   }
+  return 'unrelated';
+};
+export const verifyGeneratedFile = (file: string, header: Buffer): void => {
+  if (generatedFileState(file, header) !== 'unrelated') return;
   throw new KeywordError(
     'INVALID_OPTIONS',
     'The keyword map path already contains a different file.',

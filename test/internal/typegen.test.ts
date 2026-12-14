@@ -11,12 +11,14 @@ import {
   readFile,
   rename,
   rm,
+  symlink,
   writeFile,
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { DeclarationInventory } from '../../src/internal/declaration-inventory.js';
+import { publishDeclarations } from '../../src/internal/declaration-publication.js';
 import * as io from '../../src/internal/io.js';
 import { emptyKeywords, KeywordInventory } from '../../src/internal/model.js';
 import {
@@ -27,6 +29,113 @@ import {
 } from '../../src/internal/typegen.js';
 
 describe('internal/typegen', () => {
+  it.for(['package.json', 'index.d.ts', 'public.d.ts', 'raw.d.ts'])(
+    'protects unrelated %s before staging',
+    async (name, { onTestFinished }) => {
+      const dir = await mkdtemp(join(tmpdir(), 'keywords-owner-'));
+      onTestFinished(() => rm(dir, { recursive: true, force: true }));
+      await writeFile(join(dir, name), '{"name":"authored"}');
+      await expect(
+        writeWorkspaceDeclarations(dir, emptyKeywords()),
+      ).rejects.toThrow(/ownership|unrelated/i);
+      expect(await readFile(join(dir, name), 'utf8')).toBe(
+        '{"name":"authored"}',
+      );
+      expect(await readdir(dir)).toEqual([name]);
+    },
+  );
+  it('never repairs a changed immutable declaration in place', async ({
+    onTestFinished,
+  }) => {
+    const root = await mkdtemp(join(tmpdir(), 'keyword-changed-'));
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    await writeWorkspaceDeclarations(root, emptyKeywords());
+    const file = join(
+      root,
+      JSON.parse(await readFile(join(root, 'package.json'), 'utf8')).exports[
+        '.'
+      ].types,
+    );
+    await writeFile(file, 'unrelated');
+    await expect(
+      writeWorkspaceDeclarations(root, emptyKeywords()),
+    ).rejects.toThrow(/Immutable/);
+    expect(await readFile(file, 'utf8')).toBe('unrelated');
+  });
+
+  it.for(['output', 'store', 'entry'])(
+    'rejects a symlink at the %s boundary',
+    async (which, { onTestFinished }) => {
+      const root = await mkdtemp(join(tmpdir(), 'keyword-symlink-'));
+      onTestFinished(() => rm(root, { recursive: true, force: true }));
+      const target = join(root, 'target');
+      const output = join(root, 'output');
+      await mkdir(target);
+      if (which === 'output') await symlink(target, output, 'junction');
+      else {
+        await mkdir(output);
+        if (which === 'store')
+          await symlink(target, join(output, '.snapshots'), 'junction');
+        else
+          await symlink(join(target, 'authored'), join(output, 'index.d.ts'));
+      }
+      await expect(
+        writeWorkspaceDeclarations(output, emptyKeywords()),
+      ).rejects.toMatchObject({ code: 'IO_ERROR' });
+      expect(await readdir(target)).toEqual([]);
+    },
+  );
+  it('reconciles an empty cold graph without removing the CLI contribution', async ({
+    onTestFinished,
+  }) => {
+    const dir = await mkdtemp(join(tmpdir(), 'keywords-empty-'));
+    onTestFinished(() => rm(dir, { recursive: true, force: true }));
+    const keys = emptyKeywords();
+    keys.local.add('workspace');
+    await writeWorkspaceDeclarations(dir, keys);
+    const first = new DeclarationInventory(() => dir);
+    const graph = emptyKeywords();
+    graph.local.add('retired');
+    first.update('entry.js', graph);
+    await first.flush();
+    expect(await readFile(join(dir, 'index.d.ts'), 'utf8')).toContain(
+      'retired',
+    );
+    await new DeclarationInventory(() => dir).flush();
+    const text = await readFile(join(dir, 'index.d.ts'), 'utf8');
+    expect(text).not.toContain('retired');
+    expect(text).toContain('workspace');
+  });
+  it('rejects a changed committed manifest even when its JSONL is valid', async ({
+    onTestFinished,
+  }) => {
+    const dir = await mkdtemp(join(tmpdir(), 'keywords-digest-'));
+    onTestFinished(() => rm(dir, { recursive: true, force: true }));
+    await writeWorkspaceDeclarations(dir, emptyKeywords());
+    const path = JSON.parse(
+      await readFile(join(dir, 'package.json'), 'utf8'),
+    ).keywordWorkspace;
+    await writeFile(join(dir, path), '["local","unexpected"]');
+    await expect(writeGraphDeclarations(dir, emptyKeywords())).rejects.toThrow(
+      /ownership/,
+    );
+    expect(await readFile(join(dir, 'index.d.ts'), 'utf8')).not.toContain(
+      'unexpected',
+    );
+  });
+  it('times out without removing an active publisher', async ({
+    onTestFinished,
+  }) => {
+    const dir = await mkdtemp(join(tmpdir(), 'keywords-deadline-'));
+    onTestFinished(() => rm(dir, { recursive: true, force: true }));
+    await publishDeclarations(dir, async () => {
+      await expect(
+        publishDeclarations(dir, async () => {}, 25),
+      ).rejects.toThrow(/Timed out/);
+      expect(await readdir(join(dir, '.keywords-publication'))).toHaveLength(1);
+    });
+    await publishDeclarations(dir, async () => {});
+  });
   it('keeps declarations collected from a BOM-prefixed workspace inventory', async ({
     onTestFinished,
   }) => {

@@ -4,11 +4,18 @@
  * SPDX-License-Identifier: MIT
  */
 
+import { lstat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { publishDeclarations } from './declaration-publication.js';
 import { KeywordError } from './diagnostics.js';
 import { encodeIdentifier, toSafeVarName } from './encode.js';
-import { isMissing, readText, writeTextSet, writeTextVersion } from './io.js';
+import {
+  fileDigest,
+  isMissing,
+  readText,
+  writeTextSet,
+  writeTextVersion,
+} from './io.js';
 import { manifestText, mergeManifest } from './keyword-manifest.js';
 import {
   KeywordInventory,
@@ -122,35 +129,124 @@ const publishSnapshot = async (
   await writeTextSet(directory, files);
 };
 
+const existing = async (file: string) =>
+  lstat(file).catch((error: unknown) => {
+    if (isMissing(error)) return undefined;
+    throw error;
+  });
+
+const refuseOwnership = (file: string): never => {
+  throw new KeywordError(
+    'IO_ERROR',
+    'Cannot verify ownership of declaration output. Use a dedicated generated directory.',
+    { location: { file } },
+  );
+};
+
+const checkFile = async (file: string, expected?: string) => {
+  const info = await existing(file);
+  if (!info) return;
+  if (!info.isFile() || !expected || (await fileDigest(file)) !== expected)
+    refuseOwnership(file);
+};
+
+// A killed writer may have switched stable files before committing package.json.
+// Accept those copies only with a matching immutable snapshot in this store.
+const checkStable = async (
+  directory: string,
+  name: string,
+  expected?: string,
+) => {
+  const file = join(directory, name);
+  const info = await existing(file);
+  if (!info) return;
+  if (!info.isFile()) refuseOwnership(file);
+  const digest = await fileDigest(file);
+  if (digest === expected) return;
+  const extension = name === workspaceManifest ? '.jsonl' : '.d.ts';
+  const snapshot = join(directory, declarationSnapshots, digest + extension);
+  if (!(await existing(snapshot))) refuseOwnership(file);
+  await checkFile(snapshot, digest);
+};
+
+const snapshotDigest = (
+  path: unknown,
+  extension: 'd.ts' | 'jsonl',
+): string | undefined => {
+  if (typeof path !== 'string') return;
+  const match = /^\.\/\.snapshots\/([a-f0-9]{64})\.(d\.ts|jsonl)$/.exec(path);
+  return match?.[2] === extension ? match[1] : undefined;
+};
+
+// Run under the publisher lock, before creating any content-addressed files.
+// The canonical package metadata is the commit record for the stable copies.
 const committedWorkspace = async (
   directory: string,
+  replaceWorkspace: boolean,
 ): Promise<string | null | undefined> => {
-  let metadata: unknown;
-  try {
-    metadata = JSON.parse(await readText(join(directory, 'package.json')));
-  } catch (error) {
-    if (isMissing(error) || error instanceof SyntaxError) return undefined;
-    throw error;
+  const store = join(directory, declarationSnapshots);
+  const storeInfo = await existing(store);
+  if (storeInfo && !storeInfo.isDirectory()) refuseOwnership(store);
+  const file = join(directory, 'package.json');
+  const info = await existing(file);
+  if (!info) {
+    for (const entry of Object.values(declarationEntries))
+      await checkStable(directory, entry);
+    if (replaceWorkspace) await checkStable(directory, workspaceManifest);
+    return undefined;
   }
+  if (!info.isFile() || info.size > 4096) refuseOwnership(file);
+  const text = await readText(file);
+  let record: {
+    exports?: Record<string, { types?: string }>;
+    keywordWorkspace?: string | null;
+  };
+  try {
+    record = JSON.parse(text);
+  } catch {
+    return refuseOwnership(file);
+  }
+  const paths = {
+    local: record?.exports?.['.']?.types ?? '',
+    public: record?.exports?.['./public']?.types ?? '',
+    raw: record?.exports?.['./raw']?.types ?? '',
+  };
+  const workspace = record?.keywordWorkspace;
   if (
-    metadata &&
-    typeof metadata === 'object' &&
-    'keywordWorkspace' in metadata
+    workspace === undefined ||
+    (workspace !== null && !snapshotDigest(workspace, 'jsonl')) ||
+    text !== packageMetadata(paths, workspace)
   )
-    return typeof metadata.keywordWorkspace === 'string' &&
-      /^\.\/\.snapshots\/[a-f0-9]{64}\.jsonl$/.test(metadata.keywordWorkspace)
-      ? metadata.keywordWorkspace
-      : null;
-  return undefined;
+    return refuseOwnership(file);
+  for (const ns of namespaces) {
+    const digest = snapshotDigest(paths[ns], 'd.ts');
+    if (!digest) refuseOwnership(file);
+    await checkStable(directory, declarationEntries[ns], digest);
+  }
+  if (replaceWorkspace)
+    await checkStable(
+      directory,
+      workspaceManifest,
+      snapshotDigest(workspace, 'jsonl'),
+    );
+  return workspace;
+};
+
+export const hasPublishedDeclarations = async (
+  directory: string,
+): Promise<boolean> => {
+  const info = await existing(join(directory, 'package.json'));
+  return !!info;
 };
 
 export const writeWorkspaceDeclarations = (
   directory: string,
   keywords: KeywordSet,
 ): Promise<void> =>
-  publishDeclarations(directory, () =>
-    publishSnapshot(directory, keywords, null, keywords),
-  );
+  publishDeclarations(directory, async () => {
+    await committedWorkspace(directory, true);
+    await publishSnapshot(directory, keywords, null, keywords);
+  });
 
 export const writeGraphDeclarations = (
   directory: string,
@@ -158,10 +254,25 @@ export const writeGraphDeclarations = (
 ): Promise<void> =>
   publishDeclarations(directory, async () => {
     let inventory = new KeywordInventory();
-    let workspace = await committedWorkspace(directory);
+    let workspace = await committedWorkspace(directory, false);
+    if (workspace) {
+      const file = join(directory, workspace);
+      if (!(await existing(file)))
+        throw new KeywordError(
+          'INVALID_MANIFEST',
+          'Missing committed workspace. Run the keywords CLI to refresh it.',
+          { location: { file } },
+        );
+      await checkFile(file, snapshotDigest(workspace, 'jsonl'));
+    }
     let migrated: KeywordSet | undefined;
     try {
       if (workspace !== null) {
+        if (workspace === undefined) {
+          const legacy = join(directory, workspaceManifest);
+          const info = await existing(legacy);
+          if (info && !info.isFile()) refuseOwnership(legacy);
+        }
         await mergeManifest(
           join(directory, workspace ?? workspaceManifest),
           inventory,
@@ -173,6 +284,7 @@ export const writeGraphDeclarations = (
         }
       }
     } catch (error) {
+      if (workspace) throw error;
       if (
         error instanceof KeywordError &&
         (error.code === 'INVALID_MANIFEST' || error.code === 'INVALID_ENCODING')
