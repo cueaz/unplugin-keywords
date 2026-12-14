@@ -612,4 +612,12 @@ export const invalid = K[process.env.DYNAMIC!];
     ),
   ).toMatch(/declaredInput/);
   await checkConfigDiagnostics();
+
+  // Promote only the files consumed by the standalone package tests.
+  const destination = process.env.KEYWORDS_RELEASE_DIR;
+  if (destination) {
+    await mkdir(destination, { mode: 0o700 });
+    await cp(npmTarball, join(destination, 'unplugin-keywords.tgz'));
+    await cp(bazelArchive, join(destination, 'unplugin-keywords-bazel.tar.gz'));
+  }
 });

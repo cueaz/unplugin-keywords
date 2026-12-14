@@ -8,6 +8,11 @@ on:
     inputs:
       ref:
         type: string
+    outputs:
+      candidate:
+        value: ${{ jobs.check.outputs.candidate }}
+      digest:
+        value: ${{ jobs.check.outputs.digest }}
   push:
     branches: [main, 'next/**']
   pull_request:
@@ -19,6 +24,9 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
+    outputs:
+      candidate: ${{ steps.upload.outputs.artifact-id }}
+      digest: ${{ steps.record.outputs.digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -27,7 +35,7 @@ jobs:
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 'lts/*'
+          node-version: '24.19.0'
           cache: 'pnpm'
       - run: pnpm ci
       - run: pnpm --dir test/native-compilers ci
@@ -38,11 +46,35 @@ jobs:
         with:
           bun-version: '1.4.5'
       - run: pnpm run test:integration
+        env:
+          KEYWORDS_RELEASE_DIR: ${{ runner.temp }}/release
+      - run: bash test/release.sh "$RUNNER_TEMP/release"
       - run: pnpm run test:demo
       - run: pnpm run build:demo
+      - working-directory: demo/signals
+        run: |
+          cmp dist/original.min.js dist_sample/original.min.js
+          cmp dist/keywordified.min.js dist_sample/keywordified.min.js
       - env:
           GOTOOLCHAIN: go1.26.7
         run: >-
           git ls-files -z -- '*.bazel' '*.bzl' |
           xargs -0 go run github.com/bazel-contrib/buildtools/v10/buildifier@v10.2.0
           -mode=check -lint=warn
+      - id: record
+        if: inputs.ref != ''
+        env:
+          RELEASE_SHA: ${{ inputs.ref }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
+          cd "$RUNNER_TEMP/release"
+          sha256sum unplugin-keywords.tgz unplugin-keywords-bazel.tar.gz > "$RUNNER_TEMP/SHA256SUMS"
+          digest=$(sha256sum "$RUNNER_TEMP/SHA256SUMS")
+          echo "digest=${digest%% *}" >> "$GITHUB_OUTPUT"
+      - id: upload
+        if: inputs.ref != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: candidate-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release
+          if-no-files-found: error
