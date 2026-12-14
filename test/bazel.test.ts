@@ -95,6 +95,7 @@ test('builds the released Bazel module and checks its application bundles', asyn
     copy('bazel/telemetry_disabled', 'third_party/telemetry_disabled'),
     copy('.bazelrc'),
     copy('.bazelversion'),
+    copy('bazel/rules.MODULE.bazel', 'rules.MODULE.bazel'),
   ]);
 
   const npmTarball = join(root, 'unplugin-keywords.tgz');

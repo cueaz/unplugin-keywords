@@ -140,10 +140,11 @@ try {
   if (npmDestination) {
     await mkdir(dirname(npmDestination), { recursive: true });
   }
-  const moduleDeps = await readFile(
-    join(root, 'bazel/deps.MODULE.bazel'),
-    'utf8',
-  );
+  // Bzlmod allows includes only at the root. Inline both fragments for consumers.
+  const [rules, moduleDeps] = await Promise.all([
+    readFile(join(root, 'bazel/rules.MODULE.bazel'), 'utf8'),
+    readFile(join(root, 'bazel/deps.MODULE.bazel'), 'utf8'),
+  ]);
   const { version: typescriptVersion } = JSON.parse(
     await readFile(
       fileURLToPath(import.meta.resolve('typescript/package.json')),
@@ -164,7 +165,7 @@ try {
     writeFile(join(stage, 'pnpm-workspace.yaml'), 'allowBuilds: {}\n'),
     writeFile(
       join(stage, 'MODULE.bazel'),
-      `module(name = "unplugin_keywords", version = ${JSON.stringify(version)})\n\n${moduleDeps}`,
+      `module(name = "unplugin_keywords", version = ${JSON.stringify(version)})\n\n${rules}${moduleDeps}`,
     ),
     writeFile(
       join(stage, 'bazel/version.bzl'),
