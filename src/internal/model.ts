@@ -8,6 +8,12 @@ import { KeywordError } from './diagnostics.js';
 
 export const namespaces = ['local', 'public', 'raw'] as const;
 export type Namespace = (typeof namespaces)[number];
+// Consumers of snapshots only enumerate keys. Rebuilding a Set from
+// already unique reference-map keys would hash every name again.
+export type KeywordSnapshot = Record<
+  Namespace,
+  readonly string[] | ReadonlySet<string>
+>;
 export type KeywordSet = Record<Namespace, Set<string>>;
 
 export interface KeywordImportBinding {
@@ -65,7 +71,7 @@ export class KeywordInventory {
     this.keywords[namespace].add(key);
   }
 
-  merge(keys: KeywordSet): void {
+  merge(keys: KeywordSnapshot): void {
     for (const namespace of namespaces) {
       for (const key of keys[namespace]) this.add(namespace, key);
     }

@@ -269,7 +269,7 @@ export async function* readLines(file: string): AsyncGenerator<string> {
   }
 }
 
-const chunks = function* (lines: Iterable<string>): Iterable<string> {
+export const chunks = function* (lines: Iterable<string>): Iterable<string> {
   let buffered = '';
   for (const line of lines) {
     if (buffered.length + line.length > 64 * 1024) {

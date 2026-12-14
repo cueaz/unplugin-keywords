@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: MIT
  */
 
+import { spawnSync } from 'node:child_process';
 import {
   mkdir,
   mkdtemp,
@@ -16,20 +17,124 @@ import {
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
+import { writeEditorDeclarations } from '../../src/internal/bazel/editor.js';
 import { DeclarationInventory } from '../../src/internal/declaration-inventory.js';
 import { publishDeclarations } from '../../src/internal/declaration-publication.js';
 import * as io from '../../src/internal/io.js';
-import { emptyKeywords, KeywordInventory } from '../../src/internal/model.js';
+import {
+  emptyKeywords,
+  KeywordInventory,
+  type KeywordSnapshot,
+  namespaces,
+} from '../../src/internal/model.js';
 import {
   generateTypeDeclaration,
   writeDeclarations,
-  writeEditorDeclarations,
   writeGraphDeclarations,
   writeWorkspaceDeclarations,
 } from '../../src/internal/typegen.js';
 
 describe('internal/typegen', () => {
+  it('matches all build exports and literal types for direct and aliased editor keys', async ({
+    onTestFinished,
+  }) => {
+    const root = await mkdtemp(join(tmpdir(), 'keyword-equivalence-'));
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    const keys = emptyKeywords();
+    for (const ns of namespaces) {
+      for (const name of [
+        'www',
+        'HTML',
+        'class',
+        'default',
+        'arguments',
+        'eval',
+        'await',
+        'enum',
+        'true',
+        'constructor',
+        '__proto__',
+        'then',
+        'type',
+        'namespace',
+        '한글',
+        '🪐',
+        'x-y',
+        '_$class',
+        '_$x$002dy',
+        '',
+        'a"\nb',
+      ])
+        keys[ns].add(name);
+    }
+    await writeEditorDeclarations(join(root, 'editor'), keys);
+    await writeDeclarations(join(root, 'build'), keys);
+    const assertions = [
+      'type Equal<A,B> = [A,B] extends [B,A] ? true : false;',
+      'type Check<T extends true> = T;',
+    ];
+    for (const name of ['index', 'public', 'raw']) {
+      assertions.push(
+        `type Editor_${name} = typeof import("./editor/${name}.js");`,
+        `type Build_${name} = typeof import("./build/${name}.js");`,
+        `type Keys_${name} = Check<Equal<keyof Editor_${name}, keyof Build_${name}>>;`,
+        `type Values_${name} = Check<Equal<Editor_${name}, Build_${name}>>;`,
+      );
+    }
+    await writeFile(join(root, 'app.ts'), assertions.join('\n'));
+    await writeFile(
+      join(root, 'tsconfig.json'),
+      JSON.stringify({
+        compilerOptions: {
+          module: 'ESNext',
+          moduleResolution: 'Bundler',
+          strict: true,
+          noEmit: true,
+          types: [],
+        },
+        files: ['app.ts'],
+      }),
+    );
+    const compiler = fileURLToPath(
+      new URL('bin/tsc', import.meta.resolve('typescript/package.json')),
+    );
+    const result = spawnSync(process.execPath, [compiler, '--project', root], {
+      encoding: 'utf8',
+    });
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+  });
+
+  it('only publishes changes to the union of module keys and isolates namespaces', async () => {
+    const publish = vi.fn(async (_dir: string, _keys: KeywordSnapshot) => {});
+    const inventory = new DeclarationInventory(() => '.', publish);
+    const keys = emptyKeywords();
+    keys.local.add('same');
+    for (let i = 0; i < 1000; i++) inventory.update(String(i), keys);
+    await inventory.flush();
+    keys.local.clear();
+    keys.raw.add('same');
+    inventory.update('0', keys);
+    await inventory.flush();
+    expect(publish.mock.lastCall?.[1]).toEqual({
+      local: ['same'],
+      public: [],
+      raw: ['same'],
+    });
+    inventory.retain(['0', '1']);
+    inventory.update('0', keys);
+    await inventory.flush();
+    expect(publish).toHaveBeenCalledTimes(2);
+    inventory.update('1');
+    await inventory.flush();
+    expect(publish.mock.lastCall?.[1]).toEqual({
+      local: [],
+      public: [],
+      raw: ['same'],
+    });
+  });
+
   it('bounds editor output, preserves Unicode and refuses changes to owned files', async ({
     onTestFinished,
   }) => {
@@ -46,9 +151,10 @@ describe('internal/typegen', () => {
       'public.d.ts',
       'raw.d.ts',
     ]);
-    expect(await readFile(join(root, 'index.d.ts'), 'utf8')).toEqual(
-      generateTypeDeclaration(keys.local),
-    );
+    const output = await readFile(join(root, 'index.d.ts'), 'utf8');
+    expect(output).toContain('export declare const HTML:');
+    expect(output).toContain('export declare const 한글:');
+    expect(output).toContain('as "🌐"');
     await writeFile(join(root, 'public.d.ts'), 'user data');
     keys.local.add('later');
     await expect(writeEditorDeclarations(root, keys)).rejects.toThrow(

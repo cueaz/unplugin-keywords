@@ -263,15 +263,15 @@ use_repo(typescript, "npm_typescript")
     join(root, '.keywords/ide/editor/index.d.ts'),
     'utf8',
   );
-  expect(editorTypes).toContain('"coreWire"');
-  expect(editorTypes).toContain('"corePrivate"');
+  expect(editorTypes).toContain('const coreWire:');
+  expect(editorTypes).toContain('const corePrivate:');
   expect(
     await readFile(join(root, '.keywords/ide/editor/public.d.ts'), 'utf8'),
-  ).toContain('"uiWire"');
+  ).toContain('const uiWire:');
   await expect(
     stat(join(root, 'bazel-bin/packages/core/core.public.keywords.jsonl')),
   ).rejects.toMatchObject({ code: 'ENOENT' });
-  expect(editorTypes).not.toContain('"appField"');
+  expect(editorTypes).not.toContain('appField');
   const expectBuildFailure = (target: string, diagnostic: RegExp) => {
     expectDiagnostic(() => bazel(['build', target], 'pipe'), diagnostic);
   };
@@ -628,7 +628,7 @@ export const invalid = K[process.env.DYNAMIC!];
   standaloneBazel(['run', '--norun_validations', '//:editor']);
   expect(
     await readFile(join(standalone, '.keywords/ide/editor/index.d.ts'), 'utf8'),
-  ).toContain('"declaredInput"');
+  ).toContain('const declaredInput:');
   standaloneBazel(['build', '//:lib_types']);
   expect(
     await readFile(join(standalone, 'bazel-bin/library.d.mts'), 'utf8'),

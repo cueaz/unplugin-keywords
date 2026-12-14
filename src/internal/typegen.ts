@@ -11,6 +11,7 @@ import { publishDeclarations } from './declaration-publication.js';
 import { KeywordError } from './diagnostics.js';
 import { encodeIdentifier, toSafeVarName } from './encode.js';
 import {
+  chunks,
   fileDigest,
   isMissing,
   readText,
@@ -21,27 +22,33 @@ import { manifestText, mergeManifest } from './keyword-manifest.js';
 import {
   KeywordInventory,
   type KeywordSet,
+  type KeywordSnapshot,
   type Namespace,
   namespaces,
   producerMarker,
 } from './model.js';
 
 function* declarationText(
-  keywords: Set<string>,
-  mode: 'local' | 'public' | 'raw' = 'local',
+  keywords: KeywordSnapshot[Namespace],
+  mode: Namespace = 'local',
+  direct?: (name: string) => boolean,
 ): Generator<string> {
-  const sortedKeywords = [...keywords].sort();
-  for (const keyword of sortedKeywords) {
-    const safeName = toSafeVarName(encodeIdentifier(keyword));
-    const name = JSON.stringify(keyword);
-    const literal =
-      mode === 'raw'
-        ? name
-        : JSON.stringify(`${producerMarker}${mode}/${keyword}`);
-    yield `declare const ${safeName}: ${literal};\n`;
+  const sorted = [...keywords].sort();
+  const aliases = direct ? [] : sorted;
+  for (const keyword of sorted) {
+    const literal = JSON.stringify(
+      mode === 'raw' ? keyword : `${producerMarker}${mode}/${keyword}`,
+    );
+    if (direct?.(keyword)) {
+      yield `export declare const ${keyword}: ${literal};\n`;
+    } else {
+      if (direct) aliases.push(keyword);
+      yield `declare const ${toSafeVarName(encodeIdentifier(keyword))}: ${literal};\n`;
+    }
   }
+  if (sorted.length && !aliases.length) return;
   yield '\nexport {\n';
-  for (const keyword of sortedKeywords)
+  for (const keyword of aliases)
     yield `  ${toSafeVarName(encodeIdentifier(keyword))} as ${JSON.stringify(keyword)},\n`;
   yield '};\n';
 }
@@ -72,7 +79,7 @@ const packageMetadata = (
     ...(workspace !== undefined && { keywordWorkspace: workspace }),
   })}\n`;
 
-const declarationFiles = (keywords: KeywordSet) => {
+const declarationFiles = (keywords: KeywordSnapshot) => {
   const files = new Map<string, string | Iterable<string>>();
   for (const ns of namespaces)
     files.set(declarationEntries[ns], declarationText(keywords[ns], ns));
@@ -84,7 +91,7 @@ export const declarationSnapshots = '.snapshots';
 
 export const writeDeclarations = (
   directory: string,
-  keywords: KeywordSet,
+  keywords: KeywordSnapshot,
 ): Promise<void> => {
   const files = declarationFiles(keywords);
   files.set(
@@ -100,9 +107,9 @@ export const writeDeclarations = (
 
 const publishSnapshot = async (
   directory: string,
-  keys: KeywordSet,
+  keys: KeywordSnapshot,
   workspace: string | null,
-  inventory?: KeywordSet,
+  inventory?: KeywordSnapshot,
 ): Promise<void> => {
   const store = join(directory, declarationSnapshots);
   const paths = { local: '', public: '', raw: '' };
@@ -153,7 +160,11 @@ const checkFile = async (file: string, expected?: string) => {
 
 // Editor aliases resolve stable paths directly. No package export can point
 // to a previous version, so only retain the hashes needed to protect user files.
-export const writeEditorDeclarations = (directory: string, keys: KeywordSet) =>
+export const publishEditorDeclarations = (
+  directory: string,
+  keys: KeywordSnapshot,
+  direct: (name: string) => boolean,
+) =>
   publishDeclarations(directory, async () => {
     const record = '.declarations.sha256';
     const file = join(directory, record);
@@ -178,9 +189,9 @@ export const writeEditorDeclarations = (directory: string, keys: KeywordSet) =>
         name,
         (function* () {
           const hash = createHash('sha256');
-          for (const line of declarationText(keys[ns], ns)) {
-            hash.update(line);
-            yield line;
+          for (const chunk of chunks(declarationText(keys[ns], ns, direct))) {
+            hash.update(chunk);
+            yield chunk;
           }
           digests.push(`${hash.digest('hex')}\n`);
         })(),
@@ -283,7 +294,7 @@ export const hasPublishedDeclarations = async (
 
 export const writeWorkspaceDeclarations = (
   directory: string,
-  keywords: KeywordSet,
+  keywords: KeywordSnapshot,
 ): Promise<void> =>
   publishDeclarations(directory, async () => {
     await committedWorkspace(directory, true);
@@ -292,7 +303,7 @@ export const writeWorkspaceDeclarations = (
 
 export const writeGraphDeclarations = (
   directory: string,
-  keywords: KeywordSet,
+  keywords: KeywordSnapshot,
 ): Promise<void> =>
   publishDeclarations(directory, async () => {
     let inventory = new KeywordInventory();

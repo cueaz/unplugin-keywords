@@ -5,9 +5,12 @@
  */
 
 import { isAbsolute, join, normalize, resolve } from 'node:path';
+import { types as t } from '@babel/core';
 import { KeywordError } from '../diagnostics.js';
 import { readLines } from '../io.js';
+import type { KeywordSnapshot } from '../model.js';
 import { componentFile, sourceFile } from '../source-id.js';
+import { publishEditorDeclarations } from '../typegen.js';
 
 const workspacePath = (file: string) =>
   file.length > 0 &&
@@ -47,3 +50,16 @@ export async function editorInputs(manifest: string | undefined) {
     );
   return { root, files, outDir: join('.keywords', 'ide', target) };
 }
+
+// String export aliases require an extra symbol per key in the language
+// server. Keep them for non-bindings and reserve the internal alias prefix.
+const directBinding = (key: string) =>
+  !key.startsWith('_$') &&
+  key !== 'eval' &&
+  key !== 'arguments' &&
+  t.isValidIdentifier(key);
+
+export const writeEditorDeclarations = (
+  directory: string,
+  keys: KeywordSnapshot,
+) => publishEditorDeclarations(directory, keys, directBinding);
