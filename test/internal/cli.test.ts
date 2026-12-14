@@ -16,9 +16,37 @@ import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { createRunner, runCli } from '../../src/internal/cli.js';
+import { KeywordError } from '../../src/internal/diagnostics.js';
 import { readKeywordSource } from '../../src/internal/extract-files.js';
 
 describe('internal/cli', () => {
+  it('escapes controls and bounds frames while preserving structured locations', () => {
+    const file = 'line\n\u001b[31m\u202e.js';
+    const error = new KeywordError('PARSE_ERROR', 'bad\rinput', {
+      location: { file },
+      frame: '\u001b'.repeat(9000),
+    });
+    expect(error.message).toContain('line\\u000a\\u001b[31m\\u202e.js');
+    expect(error.message).not.toContain('\u001b');
+    expect(error.frame?.length).toBeLessThanOrEqual(8192);
+    expect(error.location?.file).toBe(file);
+  });
+  it('refuses compiler-backed extraction without explicit trust', async ({
+    onTestFinished,
+  }) => {
+    const root = await mkdtemp(path.join(tmpdir(), 'keyword-static-'));
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    await writeFile(
+      path.join(root, 'widget.vue'),
+      "<script setup>import * as K from '~keywords';</script>",
+    );
+    await expect(
+      createRunner({ root, silent: true }).collect(),
+    ).rejects.toThrow(/--components/);
+    await expect(
+      createRunner({ root, silent: true, components: true }).collect(),
+    ).rejects.toThrow(/Install Vue/);
+  });
   it('reads a BOM-prefixed response file with a path containing spaces', async ({
     onTestFinished,
   }) => {

@@ -129,6 +129,24 @@ test('Rollup removes the byte sourcemap of a pruned chunk', async ({
   );
 });
 
+import { cleanServerInventory } from '../../src/internal/vite-output.js';
+
+test('SSR pruning preserves unrelated modules and custom preload URLs', () => {
+  const manifest = {
+    thirdParty: ['/custom'],
+    live: ['/current', '/external', '/old'],
+    retired: ['/old'],
+  };
+  const known = {
+    modules: new Set(['live', 'retired']),
+    urls: new Set(['/current', '/old']),
+  };
+  const current = { modules: new Set(['live']), urls: new Set(['/current']) };
+  expect(JSON.parse(cleanServerInventory(manifest, [current], known)!)).toEqual(
+    { thirdParty: ['/custom'], live: ['/current', '/external'] },
+  );
+});
+
 test('omits empty virtual preload entries when Vite builds in a different root', async ({
   onTestFinished,
 }) => {

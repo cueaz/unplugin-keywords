@@ -8,6 +8,7 @@ import { createHash } from 'node:crypto';
 import {
   mkdir,
   mkdtemp,
+  readdir,
   readFile,
   realpath,
   rm,
@@ -109,6 +110,9 @@ describe('plugin API', () => {
   });
 
   it('rejects invalid runtime options at the common plugin boundary', () => {
+    expect(() => adapters.rollup({ isDev: false, secret: 'seed\0' })).toThrow(
+      '[INVALID_OPTIONS]',
+    );
     expect(() => Reflect.apply(adapters.rollup, undefined, [])).toThrow(
       '[INVALID_OPTIONS]',
     );
@@ -351,6 +355,71 @@ describe('declaration refresh', () => {
 });
 
 describe('Vite keyword integration', () => {
+  it('refuses stale worker maps while serving and ignores unrelated files', async () => {
+    const root = await project();
+    const config = () =>
+      resolveConfig(
+        {
+          root,
+          configFile: false,
+          logLevel: 'silent',
+          plugins: [viteKeywords({ isDev: false, secret: 'test' })],
+        },
+        'serve',
+      );
+    await writeFile(join(root, 'keywords.json'), '{}');
+    await config();
+    await writeFile(
+      join(root, 'keywords.worker-123.json'),
+      '{\n  "format": "unplugin-keywords/key-map",\n  "local": {}\n}',
+    );
+    await expect(config()).rejects.toThrow(/private keyword map/);
+  });
+  it('builds keyword workers with independent maps and a shared declaration package', async () => {
+    const root = await project();
+    const input = join(root, 'entry.js');
+    await writeFile(
+      input,
+      "import * as P from '~keywords/public';new Worker(new URL('./w.js',import.meta.url),{type:'module'}).postMessage(P.shared)",
+    );
+    await writeFile(
+      join(root, 'w.js'),
+      "import * as P from '~keywords/public';postMessage([P.shared,P.workerOnly])",
+    );
+    const secret = 'worker-test';
+    const built = await viteBuild({
+      root,
+      configFile: false,
+      logLevel: 'silent',
+      plugins: [viteKeywords({ isDev: false, secret, exportMap: true })],
+      worker: { format: 'es' },
+      build: { write: false, rolldownOptions: { input } },
+    });
+    const result = Array.isArray(built) ? built[0] : built;
+    expect.assert(result && 'output' in result);
+    const shared = createHasher(secret)('shared');
+    expect(
+      result.output.filter((item) =>
+        String(item.type === 'chunk' ? item.code : item.source).includes(
+          shared,
+        ),
+      ),
+    ).toHaveLength(2);
+    expect(
+      await readFile(join(root, 'node_modules/~keywords/public.d.ts'), 'utf8'),
+    ).toContain('workerOnly');
+    expect(await readFile(join(root, 'keywords.json'), 'utf8')).not.toContain(
+      'workerOnly',
+    );
+    const maps = (await readdir(root)).filter((file) =>
+      file.startsWith('keywords.worker-'),
+    );
+    expect(maps).toHaveLength(1);
+    expect(await readFile(join(root, maps[0]!), 'utf8')).toContain(
+      'workerOnly',
+    );
+  });
+
   it('applies keyword dependency resolution to a server environment added by config hooks', async () => {
     const root = await project();
     const dependency = join(root, 'node_modules', 'fixture-keywordified');
@@ -750,6 +819,26 @@ describe('fixed keys in keyword objects', () => {
   const collision = /\[COLLISION\].*fixed key.*one object/;
 
   it.each([
+    [
+      'read before spread',
+      'const a={FIXED:1}; const h=a.FIXED; export default {...a,[K.field]:h+1};',
+    ],
+    [
+      'template substitution',
+      `export default {[\`FIXED\${''}\`]:1,[K.field]:2};`,
+    ],
+    [
+      'constant conditional',
+      "export default {[true?'FIXED':'other']:1,[K.field]:2};",
+    ],
+    [
+      'inherited field',
+      'class Base { FIXED=1 } class Derived extends Base { [K.field]=2 } export default new Derived();',
+    ],
+    [
+      'inherited alias',
+      'const Base = class { [K.field]=2 }; const Alias=Base; class Child extends Alias { FIXED=1 } export default new Child();',
+    ],
     ['direct', 'export default { FIXED: 1, [K.field]: 2 };'],
     [
       'constant concatenation',
@@ -786,6 +875,10 @@ describe('fixed keys in keyword objects', () => {
     [
       'consecutive Object.assign calls',
       'const target = {}; Object.assign(target, { [K.field]: 2 }); Object.assign(target, { FIXED: 1 }); export default target;',
+    ],
+    [
+      'Object.assign with nested spreads',
+      'export default Object.assign({...{ FIXED: 1 }}, {...{ [K.field]: 2 }});',
     ],
     [
       'Object.assign sibling sources',
@@ -835,6 +928,151 @@ describe('fixed keys in keyword objects', () => {
       await bundle.close();
     }
   });
+
+  it.each(['0', '1n', '[0]', '[true]', '[null]', '[Symbol.iterator]'])(
+    'preserves unrelated %s keys during Object.assign',
+    async (key) => {
+      const root = await project();
+      const input = join(root, 'entry.js');
+      const extra = `{${key}:true}`;
+      const generated = '{[K.field]:1}';
+      const fixed = '{FIXED:2}';
+      for (const args of [
+        [extra, generated, fixed],
+        [generated, extra, fixed],
+        [fixed, generated, extra],
+        ['{}', generated, `{FIXED:2,${key}:true}`],
+        ['{}', `{${key}:true,FIXED:2}`, generated],
+      ]) {
+        const build = async (module: string, name: string) => {
+          await writeFile(
+            input,
+            `import * as K from '${module}'; export const token=K.field; export const result=Object.assign(${args.join(',').replace('FIXED', name)});`,
+          );
+          return rollup({
+            input,
+            plugins: [rollupKeywords(root, { secret, isDev: false })],
+          });
+        };
+        await expect(build('~keywords/public', publicToken)).rejects.toThrow(
+          collision,
+        );
+        const bundle = await build('~keywords', local);
+        try {
+          const { exports } = await execute(bundle);
+          const result = exports.result as object;
+          const token = exports.token as string;
+          expect(token).not.toBe(local);
+          expect(Reflect.ownKeys(result)).toHaveLength(3);
+          expect(Object.getOwnPropertyDescriptor(result, token)).toEqual({
+            value: 1,
+            enumerable: true,
+            configurable: true,
+            writable: true,
+          });
+          expect(Reflect.get(result, local)).toBe(2);
+          const unrelated = Reflect.ownKeys(result).find(
+            (name) => name !== token && name !== local,
+          );
+          expect.assert(unrelated !== undefined);
+          expect(Reflect.get(result, unrelated)).toBe(true);
+        } finally {
+          await bundle.close();
+        }
+      }
+    },
+  );
+
+  it.each([
+    "import * as P from '~keywords/public';const alias=P.field; const v=alias;export {v};",
+    "export {field as v} from '~keywords/public';",
+    "import * as P from '~keywords/public';export const v=P.field;",
+  ])('checks forwarded public keywords in Rolldown (%s)', async (source) => {
+    const root = await project();
+    const input = join(root, 'entry.js');
+    await writeFile(join(root, 'helper.js'), source);
+    await writeFile(
+      input,
+      `import {v} from './helper.js'; export const result={ [v]: 1, ${publicToken}: 2 };`,
+    );
+    const bundle = await rolldown({
+      input,
+      plugins: [rolldownKeywords({ secret, isDev: false })],
+    });
+    try {
+      await expect(bundle.generate({})).rejects.toThrow(collision);
+    } finally {
+      await bundle.close();
+    }
+  });
+  it('keeps explicit exports ahead of cyclic star re-exports', async () => {
+    const root = await project();
+    const input = join(root, 'entry.js');
+    await writeFile(
+      join(root, 'a.js'),
+      "export { field } from '~keywords/public';export * from './b.js';",
+    );
+    await writeFile(
+      join(root, 'b.js'),
+      "export * from './a.js';export const field='explicit';",
+    );
+    await writeFile(
+      input,
+      `import {field} from './b.js';export const result={ [field]: 1, ${publicToken}: 2 };`,
+    );
+    const bundle = await rollup({
+      input,
+      onwarn(warning, warn) {
+        if (warning.code !== 'CIRCULAR_DEPENDENCY') warn(warning);
+      },
+      plugins: [rollupKeywords(root, { secret, isDev: false })],
+    });
+    try {
+      expect((await execute(bundle)).exports.result).toEqual({
+        explicit: 1,
+        [publicToken]: 2,
+      });
+    } finally {
+      await bundle.close();
+    }
+  });
+  it.each([
+    [
+      "export {field as v} from '~keywords';",
+      "export {v as token} from './helper.js';",
+    ],
+    [
+      "import * as K from '~keywords'; const field=K.field; export default field;",
+      "import v from './helper.js'; const x=v; export {x as token};",
+    ],
+  ])(
+    'tracks keyword identities through warm caches for %s',
+    async (helper, bridge) => {
+      const root = await project();
+      const input = join(root, 'entry.js');
+      await writeFile(join(root, 'helper.js'), helper);
+      await writeFile(join(root, 'bridge.js'), bridge);
+      await writeFile(
+        input,
+        `import {token as name} from './bridge.js'; export const result={ [name]: 1, ${local}: 2 };`,
+      );
+      let cache: RollupBuild['cache'];
+      for (let i = 0; i < 2; i++) {
+        const bundle = await rollup({
+          input,
+          cache,
+          plugins: [rollupKeywords(root, { secret, isDev: false })],
+        });
+        try {
+          cache = bundle.cache;
+          const { exports } = await execute(bundle);
+          expect(Object.values(exports.result as object)).toEqual([1, 2]);
+        } finally {
+          await bundle.close();
+        }
+      }
+    },
+  );
 
   it('tracks the object at each copy without adding properties to earlier snapshots', async () => {
     const root = await project();

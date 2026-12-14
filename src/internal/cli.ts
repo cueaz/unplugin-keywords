@@ -101,6 +101,7 @@ async function* sourceFiles(
 const collectKeywordsFromRoot = async (
   root: string,
   silent: boolean,
+  components: boolean,
   generated: ReadonlySet<string>,
 ): Promise<KeywordSet> => {
   const inventory = new KeywordInventory();
@@ -117,13 +118,10 @@ const collectKeywordsFromRoot = async (
     sourceFiles(new Set([root, ...keywordifiedDirs]), root, generated),
     async (file) => {
       scanned++;
-      let keywords: KeywordSet;
-      try {
-        keywords = await readKeywordSource(file);
-      } catch (error) {
-        if (!isMissing(error)) throw error;
-        return;
-      }
+      const keywords = await readKeywordSource(
+        file,
+        components ? root : undefined,
+      );
       if (namespaces.every((ns) => !keywords[ns].size)) {
         return;
       }
@@ -151,12 +149,14 @@ interface RunnerOptions {
   root: string;
   silent: boolean;
   outDir: string;
+  components: boolean;
 }
 
 export const createRunner = (options?: Partial<RunnerOptions>) => {
   const {
     root = process.cwd(),
     silent = false,
+    components = false,
     outDir = path.join('node_modules', '~keywords'),
   } = options ?? {};
   const project = path.resolve(root);
@@ -166,7 +166,8 @@ export const createRunner = (options?: Partial<RunnerOptions>) => {
       path.join(output, file),
     ),
   );
-  const collect = () => collectKeywordsFromRoot(project, silent, generated);
+  const collect = () =>
+    collectKeywordsFromRoot(project, silent, components === true, generated);
   const save = (keywords: KeywordSet) =>
     writeWorkspaceDeclarations(output, keywords);
   return {
@@ -181,18 +182,25 @@ export const createRunner = (options?: Partial<RunnerOptions>) => {
 export const writeTypesFromFiles = async (
   files: readonly string[],
   directory: string,
+  options?: { componentRoot?: string },
 ): Promise<void> =>
-  writeWorkspaceDeclarations(directory, await extractFiles(files));
+  writeWorkspaceDeclarations(
+    directory,
+    await extractFiles(files, options?.componentRoot),
+  );
 
 export const runCli = async (input: readonly string[]): Promise<void> => {
-  if (input.length === 0) {
-    await createRunner().run();
+  if (
+    input.length === 0 ||
+    (input.length === 1 && input[0] === '--components')
+  ) {
+    await createRunner({ components: input[0] === '--components' }).run();
     return;
   }
   const usage = () =>
     new KeywordError(
       'INVALID_OPTIONS',
-      'Usage: keywords [--check DECLARATION ...]',
+      'Usage: keywords [--components | --check DECLARATION ...]',
     );
   const [first] = input;
   if (input.length === 1 && first === '@') throw usage();

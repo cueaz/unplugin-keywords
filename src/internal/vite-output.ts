@@ -198,9 +198,10 @@ const captureOutputFiles = (
   return { directory, files, removed, modules, urls };
 };
 
-const cleanServerInventory = (
+export const cleanServerInventory = (
   manifest: Record<string, string[]>,
-  outputs: readonly OutputFiles[],
+  outputs: readonly Pick<OutputFiles, 'modules' | 'urls'>[],
+  known: Pick<OutputFiles, 'modules' | 'urls'>,
 ): string | undefined => {
   const files: [string, string[]][] = [];
   let changed = false;
@@ -212,14 +213,21 @@ const cleanServerInventory = (
       continue;
     }
     const owners = outputs.filter((output) => output.modules.has(key));
+    // Preserve third-party inventories and preload URLs outside the graph.
+    if (!known.modules.has(key)) {
+      files.push([key, values]);
+      continue;
+    }
     if (!owners.length) {
       changed = true;
       continue;
     }
     const live = [
       ...new Set(
-        values.filter((value) =>
-          owners.some((output) => output.urls.has(value)),
+        values.filter(
+          (value) =>
+            !known.urls.has(value) ||
+            owners.some((output) => output.urls.has(value)),
         ),
       ),
     ];
@@ -239,6 +247,13 @@ export const viteOutputPruner = (
   const resources = new WeakMap<object, OutputResources>();
   const pendingOutputs = new WeakMap<object, OutputFiles>();
   const publishedOutputs = new Map<object, OutputFiles>();
+  // Vite accumulates SSR entries across output variants and watch generations.
+  const known = { modules: new Set<string>(), urls: new Set<string>() };
+  const clear = () => {
+    publishedOutputs.clear();
+    known.modules.clear();
+    known.urls.clear();
+  };
   const plugin: Plugin = {
     name,
     watchChange(file) {
@@ -264,10 +279,10 @@ export const viteOutputPruner = (
       }
     },
     closeWatcher() {
-      publishedOutputs.clear();
+      clear();
     },
     closeBundle() {
-      if (!this.meta.watchMode) publishedOutputs.clear();
+      if (!this.meta.watchMode) clear();
     },
   };
   return {
@@ -286,6 +301,11 @@ export const viteOutputPruner = (
       const derived = new Set<string>();
       if (manifest && client) derived.add(client.fileName);
       if (ssr && server) derived.add(server.fileName);
+      if (options.ssrManifest) {
+        const before = captureOutputFiles(bundle, output, options);
+        for (const key of before.modules) known.modules.add(key);
+        for (const url of before.urls) known.urls.add(url);
+      }
       const removed = pruner.prune(
         output,
         bundle,
@@ -316,6 +336,7 @@ export const viteOutputPruner = (
         const projected = cleanServerInventory(
           ssr,
           outputs.filter(({ directory }) => directory === current.directory),
+          known,
         );
         if (projected !== undefined) server.source = projected;
       }

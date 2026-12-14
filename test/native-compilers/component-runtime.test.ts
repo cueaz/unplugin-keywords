@@ -217,7 +217,7 @@ test.for(fixtures)(
     const root = await project(fixture.packages);
     onTestFinished(() => rm(root, { recursive: true, force: true }));
     const browser = await chromium.launch();
-    onTestFinished(() => browser.close());
+    onTestFinished(() => browser.close(), 30_000);
     const componentImport = `import Widget from './${fixture.component}';\n`;
     const files = {
       ...fixture.files,
@@ -268,6 +268,7 @@ test.for(fixtures)(
       ],
     });
     const page = await browser.newPage();
+    onTestFinished(() => page.close());
     const reconnect = await observeHmr(page);
     const errors: string[] = [];
     page.on('pageerror', (error) => errors.push(error.message));
@@ -342,6 +343,8 @@ test.for(fixtures)(
           message.includes('Failed to run dependency scan'),
         ),
       ).toBe(false);
+      // Disconnect the dev client before stopping its HMR server.
+      await page.goto('about:blank');
     } finally {
       await server.close();
     }
@@ -529,10 +532,12 @@ export default function Island({ id, payload }) {
     return { base: `http://127.0.0.1:${port}`, stop };
   };
   const browser = await chromium.launch();
-  onTestFinished(() => browser.close());
+  onTestFinished(() => browser.close(), 30_000);
   const page = await browser.newPage();
   const reconnect = await observeHmr(page);
+  onTestFinished(() => page.close());
   const ssrPage = await browser.newPage({ javaScriptEnabled: false });
+  onTestFinished(() => ssrPage.close());
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
   page.on('console', (message) => {
@@ -616,6 +621,7 @@ export default function Island({ id, payload }) {
     expect(await (await fetch(address)).text()).toContain(
       wire(reconnectedKey, true),
     );
+    await page.goto('about:blank');
   } finally {
     await dev.stop();
   }
