@@ -24,11 +24,42 @@ import { emptyKeywords, KeywordInventory } from '../../src/internal/model.js';
 import {
   generateTypeDeclaration,
   writeDeclarations,
+  writeEditorDeclarations,
   writeGraphDeclarations,
   writeWorkspaceDeclarations,
 } from '../../src/internal/typegen.js';
 
 describe('internal/typegen', () => {
+  it('bounds editor output, preserves Unicode and refuses changes to owned files', async ({
+    onTestFinished,
+  }) => {
+    const root = await mkdtemp(join(tmpdir(), 'keywords-ide-owner-'));
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    const keys = emptyKeywords();
+    for (const value of ['HTML', '한글', '🌐', 'www']) {
+      keys.local.add(value);
+      await writeEditorDeclarations(root, keys);
+    }
+    expect((await readdir(root)).sort()).toEqual([
+      '.declarations.sha256',
+      'index.d.ts',
+      'public.d.ts',
+      'raw.d.ts',
+    ]);
+    expect(await readFile(join(root, 'index.d.ts'), 'utf8')).toEqual(
+      generateTypeDeclaration(keys.local),
+    );
+    await writeFile(join(root, 'public.d.ts'), 'user data');
+    keys.local.add('later');
+    await expect(writeEditorDeclarations(root, keys)).rejects.toThrow(
+      /ownership/,
+    );
+    expect(await readFile(join(root, 'public.d.ts'), 'utf8')).toBe('user data');
+    expect(await readFile(join(root, 'index.d.ts'), 'utf8')).not.toContain(
+      'later',
+    );
+  });
+
   it.for(['package.json', 'index.d.ts', 'public.d.ts', 'raw.d.ts'])(
     'protects unrelated %s before staging',
     async (name, { onTestFinished }) => {

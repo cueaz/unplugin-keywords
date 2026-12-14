@@ -258,6 +258,20 @@ use_repo(typescript, "npm_typescript")
   started = true;
   const bazel = (args: [string, ...string[]], stdio?: 'inherit' | 'pipe') =>
     runBazel(root, args, stdio);
+  bazel(['run', '--norun_validations', '//:editor']);
+  const editorTypes = await readFile(
+    join(root, '.keywords/ide/editor/index.d.ts'),
+    'utf8',
+  );
+  expect(editorTypes).toContain('"coreWire"');
+  expect(editorTypes).toContain('"corePrivate"');
+  expect(
+    await readFile(join(root, '.keywords/ide/editor/public.d.ts'), 'utf8'),
+  ).toContain('"uiWire"');
+  await expect(
+    stat(join(root, 'bazel-bin/packages/core/core.public.keywords.jsonl')),
+  ).rejects.toMatchObject({ code: 'ENOENT' });
+  expect(editorTypes).not.toContain('"appField"');
   const expectBuildFailure = (target: string, diagnostic: RegExp) => {
     expectDiagnostic(() => bazel(['build', target], 'pipe'), diagnostic);
   };
@@ -543,9 +557,18 @@ local_path_override(
     ),
     writeStandalone('MODULE.bazel', moduleFile),
     writeStandalone(
-      'BUILD.bazel',
+      'library.bzl',
       `load("@unplugin_keywords//bazel:defs.bzl", "keyword_ts_project")
-keyword_ts_project(
+def ts_library(name, srcs, deps = []):
+    keyword_ts_project(name = name, srcs = srcs, deps = deps)
+`,
+    ),
+    writeStandalone(
+      'BUILD.bazel',
+      `load("@unplugin_keywords//bazel:defs.bzl", "keyword_ide")
+load(":library.bzl", "ts_library")
+keyword_ide(name = "editor", deps = [":lib"])
+ts_library(
     name = "lib",
     srcs = ["library.mts"],
 )
@@ -602,6 +625,10 @@ export const invalid = K[process.env.DYNAMIC!];
     );
   };
   standaloneStarted = true;
+  standaloneBazel(['run', '--norun_validations', '//:editor']);
+  expect(
+    await readFile(join(standalone, '.keywords/ide/editor/index.d.ts'), 'utf8'),
+  ).toContain('"declaredInput"');
   standaloneBazel(['build', '//:lib_types']);
   expect(
     await readFile(join(standalone, 'bazel-bin/library.d.mts'), 'utf8'),

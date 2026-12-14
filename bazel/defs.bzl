@@ -1,5 +1,6 @@
 """Keyword-aware TypeScript libraries backed by ordinary rules_ts targets."""
 
+load("@aspect_rules_js//js:defs.bzl", "js_binary")
 load("@aspect_rules_js//js:libs.bzl", "js_binary_lib")
 load("@aspect_rules_js//js:providers.bzl", "JsInfo", "js_info")
 load("@aspect_rules_ts//ts:defs.bzl", "TsConfigInfo", "ts_config", "ts_project")
@@ -314,3 +315,67 @@ def keyword_ts_project(
                 visibility = visibility,
                 tags = tags,
             )
+
+_EditorSourcesInfo = provider(
+    doc = "Editor inputs reachable from a Bazel target.",
+    fields = {"files": "Transitive first-party editor source files."},
+)
+
+_EDITOR_EDGES = ["srcs", "types", "deps", "library"]
+
+def _editor_sources_impl(target, ctx):
+    direct = []
+    transitive = []
+    if ctx.rule and not target.label.workspace_name:
+        for name in _EDITOR_EDGES:
+            edges = getattr(ctx.rule.attr, name, [])
+            for edge in edges if type(edges) == "list" else [edges]:
+                if type(edge) == "Target" and _EditorSourcesInfo in edge:
+                    transitive.append(edge[_EditorSourcesInfo].files)
+            if name in ["srcs", "types"]:
+                for file in getattr(ctx.rule.files, name, []):
+                    if file.is_source and not file.owner.workspace_name:
+                        direct.append(file)
+    return [_EditorSourcesInfo(files = depset(direct, transitive = transitive))]
+
+_editor_sources = aspect(
+    implementation = _editor_sources_impl,
+    attr_aspects = _EDITOR_EDGES,
+)
+
+def _editor_manifest_impl(ctx):
+    manifest = ctx.actions.declare_file(ctx.label.name + ".txt")
+    files = depset(transitive = [dep[_EditorSourcesInfo].files for dep in ctx.attr.deps])
+    args = ctx.actions.args()
+    args.set_param_file_format("multiline")
+    args.add_all(files)
+    ctx.actions.write(manifest, args)
+    return [DefaultInfo(files = depset([manifest]))]
+
+_editor_manifest = rule(
+    implementation = _editor_manifest_impl,
+    attrs = {"deps": attr.label_list(aspects = [_editor_sources], allow_empty = False)},
+)
+
+def keyword_ide(name, deps, **kwargs):
+    """Generate editor declarations for first-party sources reachable from deps.
+
+    Args:
+        name: Name of the bazel run target.
+        deps: Application or library targets to include.
+        **kwargs: Additional js_binary attributes, such as visibility.
+    """
+    manifest = name + "_sources"
+    _editor_manifest(
+        name = manifest,
+        deps = deps,
+        testonly = kwargs.get("testonly"),
+        visibility = ["//visibility:private"],
+    )
+    js_binary(
+        name = name,
+        entry_point = Label("//:keyword_cli"),
+        data = [":" + manifest, Label("//:adapters")],
+        args = ["--bazel-sources", "$(rootpath :%s)" % manifest],
+        **kwargs
+    )

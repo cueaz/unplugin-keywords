@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: MIT
  */
 
+import { createHash } from 'node:crypto';
 import { lstat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { publishDeclarations } from './declaration-publication.js';
@@ -149,6 +150,47 @@ const checkFile = async (file: string, expected?: string) => {
   if (!info.isFile() || !expected || (await fileDigest(file)) !== expected)
     refuseOwnership(file);
 };
+
+// Editor aliases resolve stable paths directly. No package export can point
+// to a previous version, so only retain the hashes needed to protect user files.
+export const writeEditorDeclarations = (directory: string, keys: KeywordSet) =>
+  publishDeclarations(directory, async () => {
+    const record = '.declarations.sha256';
+    const file = join(directory, record);
+    const info = await existing(file);
+    // Each SHA-256 is 64 hex characters and a newline.
+    if (info && (!info.isFile() || info.size !== namespaces.length * 65))
+      refuseOwnership(file);
+    const previous = info ? (await readText(file)).split('\n') : [];
+    if (
+      info &&
+      (previous.length !== namespaces.length + 1 || previous.at(-1) !== '')
+    )
+      refuseOwnership(file);
+    const files = new Map<string, Iterable<string>>();
+    const digests: string[] = [];
+    for (const [index, ns] of namespaces.entries()) {
+      const name = declarationEntries[ns];
+      const expected = previous[index];
+      if (info && !/^[a-f0-9]{64}$/.test(expected ?? '')) refuseOwnership(file);
+      await checkFile(join(directory, name), expected);
+      files.set(
+        name,
+        (function* () {
+          const hash = createHash('sha256');
+          for (const line of declarationText(keys[ns], ns)) {
+            hash.update(line);
+            yield line;
+          }
+          digests.push(`${hash.digest('hex')}\n`);
+        })(),
+      );
+    }
+    // writeTextSet stages entries in insertion order, then replaces them
+    // together with rollback. The last iterable is populated during staging.
+    files.set(record, digests);
+    await writeTextSet(directory, files);
+  });
 
 // A killed writer may have switched stable files before committing package.json.
 // Accept those copies only with a matching immutable snapshot in this store.

@@ -44,6 +44,41 @@ If Bazel rejects a flattened keyword in an emitted declaration, [annotate the ex
 
 The default `tsc` transpiler checks types during compilation and emits declarations. Use `declaration = False` for a target whose compiler settings and consumers allow it. Enabling persistent execution requires a compatible custom `tsc_worker`. With `isolated_typecheck = True`, enable `isolatedDeclarations` in your tsconfig and build the `_typecheck` target or run the generated typecheck test. Exported computed keys need explicit declarations such as `{ readonly [K.HTML]: 1 }` in this mode.
 
+## Editor support
+
+Select the applications or libraries you edit together in the root `BUILD.bazel`. One target covers their first-party sources, including transitive libraries.
+
+```starlark
+load("@unplugin_keywords//bazel:defs.bzl", "keyword_ide")
+
+keyword_ide(
+    name = "editor",
+    deps = ["//ui:ui"],
+)
+```
+
+Add these entries to the existing `paths` in the editor's root `tsconfig.json`. Keep the base config used by Bazel free of keyword aliases. Ignore `.keywords/` in version control.
+
+```json
+{
+  "compilerOptions": {
+    "paths": {
+      "~keywords": ["./.keywords/ide/editor/index.d.ts"],
+      "~keywords/public": ["./.keywords/ide/editor/public.d.ts"],
+      "~keywords/raw": ["./.keywords/ide/editor/raw.d.ts"]
+    }
+  }
+}
+```
+
+```sh
+bazel run --norun_validations //:editor -- --watch
+```
+
+Use `--norun_validations` only for this editor command so type errors in a dependency cannot block startup. Omit `-- --watch` for a single refresh. Saving an existing source updates declarations without another Bazel invocation. Restart the command when the set of Bazel inputs changes.
+
+The editor sees keys from all selected sources, including implementation details. Bazel checks each target against its own inputs and dependencies. Avoid generating a workspace-wide `node_modules/~keywords` in the same checkout because it can mask undeclared dependencies. Generated outputs and external repositories are outside the editor target's source set.
+
 ## Application bundles
 
 `keyword_ts_project` emits JavaScript with its keyword imports intact. A final bundler action runs the keyword adapter over the application's module graph, including its libraries, and writes the deployable bundle. The example below runs Rollup through `rules_js`.
