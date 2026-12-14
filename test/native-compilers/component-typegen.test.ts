@@ -21,7 +21,46 @@ import { transform as transformAstro } from '@astrojs/compiler-rs';
 import { compileScript, parse as parseVue } from '@vue/compiler-sfc';
 import { build, transformWithOxc } from 'vite';
 import { expect, test } from 'vitest';
+import { createRunner } from '../../src/api.js';
 import viteKeywords from '../../src/vite.js';
+
+test('component extraction rejects missing, preprocessed and external templates without publishing partial types', async ({
+  onTestFinished,
+}) => {
+  const base = await realpath(
+    await mkdtemp(join(tmpdir(), 'keywords-template-')),
+  );
+  onTestFinished(() => rm(base, { recursive: true, force: true }));
+  const root = join(base, 'project');
+  await mkdir(join(root, 'node_modules/@vue'), { recursive: true });
+  await symlink(
+    await realpath(
+      fileURLToPath(
+        new URL('./node_modules/@vue/compiler-sfc', import.meta.url),
+      ),
+    ),
+    join(root, 'node_modules/@vue/compiler-sfc'),
+    'junction',
+  );
+  await writeFile(join(base, 'outside.html'), '<span>{{K.external}}</span>');
+  await symlink(join(base, 'outside.html'), join(root, 'linked.html'));
+  const runner = createRunner({ root, silent: true, components: true });
+  for (const [attributes, reason] of [
+    ['src="./missing.html"', /Cannot completely analyze/],
+    ['src="./linked.html"', /inside the component project/],
+    ['lang="pug"', /HTML templates/],
+  ] as const) {
+    const content = attributes.startsWith('lang') ? 'span' : '';
+    await writeFile(
+      join(root, 'app.vue'),
+      `<script setup>import * as K from '~keywords';</script><template ${attributes}>${content}</template>`,
+    );
+    await expect(runner.run()).rejects.toThrow(reason);
+    await expect(
+      readFile(join(root, 'node_modules/~keywords/package.json')),
+    ).rejects.toMatchObject({ code: 'ENOENT' });
+  }
+});
 
 test('uses the compiler installed for Astro ahead of a direct compiler dependency', async ({
   onTestFinished,
@@ -58,7 +97,10 @@ import * as PK from '~keywords/public';
   ]);
   execFileSync(
     process.execPath,
-    [fileURLToPath(new URL('../../bin/cli.js', import.meta.url))],
+    [
+      fileURLToPath(new URL('../../bin/cli.js', import.meta.url)),
+      '--components',
+    ],
     {
       cwd: root,
       stdio: 'pipe',
@@ -161,7 +203,10 @@ K.exampleOnly
   ]);
   execFileSync(
     process.execPath,
-    [fileURLToPath(new URL('../../bin/cli.js', import.meta.url))],
+    [
+      fileURLToPath(new URL('../../bin/cli.js', import.meta.url)),
+      '--components',
+    ],
     { cwd: root, stdio: 'pipe' },
   );
   const directory = join(root, 'node_modules', '~keywords');
@@ -191,7 +236,7 @@ K.exampleOnly
       '--input-type=module',
       '--eval',
       `import { writeTypesFromFiles } from ${JSON.stringify(api.href)};
-      await writeTypesFromFiles(['component.vue'], 'relative-types');`,
+      await writeTypesFromFiles(['component.vue'], 'relative-types',{componentRoot:process.cwd()});`,
     ],
     { cwd: root, stdio: 'pipe' },
   );
@@ -205,7 +250,10 @@ K.exampleOnly
   expect(() =>
     execFileSync(
       process.execPath,
-      [fileURLToPath(new URL('../../bin/cli.js', import.meta.url))],
+      [
+        fileURLToPath(new URL('../../bin/cli.js', import.meta.url)),
+        '--components',
+      ],
       { cwd: root, stdio: 'pipe' },
     ),
   ).toThrow(/Astro keyword imports require a bundled script/);

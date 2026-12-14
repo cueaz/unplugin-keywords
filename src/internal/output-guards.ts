@@ -5,9 +5,11 @@
  */
 
 import { existsSync, realpathSync } from 'node:fs';
+import { readdir } from 'node:fs/promises';
 import {
   basename,
   dirname,
+  extname,
   isAbsolute,
   join,
   relative,
@@ -18,7 +20,7 @@ import { parseSync, types as t } from '@babel/core';
 import { keywordMapHeader } from './allocation.js';
 import { literalSpecifier } from './chunk-pruning.js';
 import { KeywordError } from './diagnostics.js';
-import { isMissing, verifyGeneratedFile } from './io.js';
+import { generatedFileState, isMissing, verifyGeneratedFile } from './io.js';
 import { verifyFinalKeywords } from './late-keywords.js';
 import { isKeywordModule } from './modules.js';
 import { bundleParserOptions, keywordCandidate } from './transform.js';
@@ -29,6 +31,39 @@ import {
 } from './virtual-keywords.js';
 
 export const mapHeader = Buffer.from(keywordMapHeader);
+
+// Never silently expose a previous build's dictionary when starting Vite.
+// Check the format marker so an unrelated keywords.json remains usable.
+export const checkServedMaps = async (
+  root: string,
+  configured: boolean | string | undefined,
+) => {
+  const candidates = new Set([join(root, 'keywords.json')]);
+  if (typeof configured === 'string') candidates.add(resolve(root, configured));
+  for (const candidate of candidates) {
+    const directory = dirname(candidate);
+    const extension = extname(candidate);
+    const stem = basename(candidate, extension);
+    const names = await readdir(directory).catch((error: unknown) => {
+      if (isMissing(error)) return [];
+      throw error;
+    });
+    for (const name of names) {
+      if (
+        name !== basename(candidate) &&
+        !(name.startsWith(`${stem}.`) && name.endsWith(extension))
+      )
+        continue;
+      const file = join(directory, name);
+      if (generatedFileState(file, mapHeader) === 'generated')
+        throw new KeywordError(
+          'INVALID_OPTIONS',
+          'Move the private keyword map away from the dev server and disable exportMap while serving.',
+          { location: { file } },
+        );
+    }
+  }
+};
 
 export const isKeywordRequest = (id: string): boolean =>
   isKeywordModule(id) ||

@@ -18,6 +18,11 @@ import { PLUGIN_NAME, VIRTUAL_MODULE_ID } from './constants.js';
 import { DeclarationInventory } from './declaration-inventory.js';
 import { KeywordError } from './diagnostics.js';
 import { getKeywordifiedDependencies } from './discovery.js';
+import {
+  checkForwardedProperties,
+  type Forwarded,
+  type ForwardedModule,
+} from './forwarded-properties.js';
 import { isMissing, readText, writeText } from './io.js';
 import { LateKeywords } from './late-keywords.js';
 import {
@@ -42,6 +47,7 @@ import {
 } from './native-keywords.js';
 import { type Options, validateOptions } from './options.js';
 import {
+  checkServedMaps,
   externalKeyword,
   isKeywordRequest,
   mapHeader,
@@ -78,11 +84,16 @@ import type { ViteKeywords } from './vite-keywords.js';
 
 export type { Options } from './options.js';
 
+const analysisVersion = 2;
 const nativeModule = /^~keywords(?:-internal)?(?:\/|$)/;
 const viteDevModule = /^\0~keywords-internal\//;
 
 type Scope = {
   environment?: { config?: { consumer?: string } };
+  resolve?: (
+    source: string,
+    importer: string,
+  ) => Promise<{ id: string } | null>;
   getModuleInfo?: (id: string) => unknown;
   getCombinedSourcemap?: () => SourceMapPayload;
   getNativeBuildContext?:
@@ -134,6 +145,7 @@ interface KeywordProject {
   treeshake?: boolean;
   inventory?: () => DeclarationInventory;
   inventoryScope?: string;
+  deferInventory?: boolean;
   onError?: (error: unknown) => void;
   registration?: SetupPlugin;
   live?: ViteKeywords | undefined;
@@ -196,7 +208,9 @@ export const createKeywordPlugin = (
   }): true | null {
     if (
       cached.keywordInventory &&
-      (cached.keywordDevelopment !== isDev || !('keywordObjectGraph' in cached))
+      (cached.keywordAnalysisVersion !== analysisVersion ||
+        cached.keywordDevelopment !== isDev ||
+        !('keywordObjectGraph' in cached))
     )
       return true;
     for (const [specifier, { id, external }] of Object.entries(
@@ -243,19 +257,37 @@ export const createKeywordPlugin = (
     }
     return current;
   };
-  const completeOutput = (context: Scope, ids: Iterable<string>): void => {
+  const completeOutput = async (
+    context: Scope,
+    ids: Iterable<string>,
+  ): Promise<void> => {
     if (serve) return;
     const plan = allocation(context);
     const keys = emptyKeywords();
+    const forwarded = new Map<string, Forwarded>();
     for (const id of ids) {
       const route = virtualKeywords.get(id);
       if (route) addBinding(keys, route);
       const info = context.getModuleInfo?.(id) as
-        | { meta?: { keywordObjectGraph?: ObjectPropertyGraph | null } }
+        | {
+            meta?: {
+              keywordForwarded?: Forwarded;
+              keywordObjectGraph?: ObjectPropertyGraph | null;
+            };
+          }
         | undefined;
+      if (info?.meta?.keywordForwarded?.length)
+        forwarded.set(id, info.meta.keywordForwarded);
       const graph = info?.meta?.keywordObjectGraph;
       if (graph) plan.setObjectChecks(id, graph);
     }
+    if (forwarded.size)
+      await checkForwardedProperties(
+        plan,
+        forwarded,
+        (id) => context.getModuleInfo?.(id) as ForwardedModule | null,
+        async (source, id) => (await context.resolve?.(source, id))?.id,
+      );
     plan.complete(keys, 'counter');
     late.prepare(plan, keys.local);
   };
@@ -293,7 +325,7 @@ export const createKeywordPlugin = (
     const inventory = inventoryForBuild();
     if (error || !inventory) return;
     if (ids && !serve) inventory.retain(ids, project?.inventoryScope);
-    await inventory.flush();
+    if (!project?.deferInventory) await inventory.flush();
   };
   const mapPath = (projectRoot = root): string | undefined =>
     exportMap && !serve
@@ -368,16 +400,16 @@ export const createKeywordPlugin = (
       moduleParsed: rememberParsed,
       shouldTransformCachedModule: restoreCachedRoutes,
       ...outputHooks,
-      buildEnd(error) {
-        if (!error) completeOutput(this, this.getModuleIds());
+      async buildEnd(error) {
+        if (!error) await completeOutput(this, this.getModuleIds());
         return flushDeclarations(error, this.getModuleIds());
       },
     },
     rolldown: {
       moduleParsed: rememberParsed,
       ...outputHooks,
-      buildEnd(error) {
-        if (!error) completeOutput(this, this.getModuleIds());
+      async buildEnd(error) {
+        if (!error) await completeOutput(this, this.getModuleIds());
         return flushDeclarations(error, this.getModuleIds());
       },
     },
@@ -437,15 +469,16 @@ export const createKeywordPlugin = (
           };
         },
       },
-      configResolved(config) {
+      async configResolved(config) {
         root = resolve(config.root);
         serve = config.command === 'serve';
+        if (serve) await checkServedMaps(root, exportMap);
         if (config.publicDir && config.build.copyPublicDir)
           verifyExportMap(mapPath(), { dir: config.publicDir });
         onError = (error) => config.logger.error(String(error));
       },
-      buildEnd(error) {
-        if (!error) completeOutput(this, this.getModuleIds());
+      async buildEnd(error) {
+        if (!error) await completeOutput(this, this.getModuleIds());
         return flushDeclarations(error, this.getModuleIds());
       },
     },
@@ -659,7 +692,7 @@ export const createKeywordPlugin = (
               : undefined;
           const vueSource =
             vue && source !== undefined
-              ? await inspectVueComponent(authoredFile, source)
+              ? await inspectVueComponent(authoredFile, source, root)
               : undefined;
           const templateBindings = vueSource?.bindings.size
             ? { bindings: vueSource.bindings, separateModule: vueTemplate }
@@ -696,6 +729,9 @@ export const createKeywordPlugin = (
             const metadata = (this as Scope).getNativeBuildContext?.()
               ?.loaderContext?._module?.buildInfo;
             if (metadata) {
+              if (result?.forwarded.length)
+                metadata.keywordForwarded = result.forwarded;
+              else delete metadata.keywordForwarded;
               if (objectChecks) metadata.keywordObjectGraph = objectChecks;
               else delete metadata.keywordObjectGraph;
             }
@@ -707,7 +743,7 @@ export const createKeywordPlugin = (
             const authored =
               vueSource?.keys ??
               (component
-                ? await extractComponentKeywords(file, source, 'compiled')
+                ? await extractComponentKeywords(file, source, 'compiled', root)
                 : await extractSourceKeywords(source, file));
             if (inventory)
               keys = keys ? mergeKeywords([keys, authored]) : authored;
@@ -727,6 +763,8 @@ export const createKeywordPlugin = (
             map: result?.map,
             meta: keys
               ? {
+                  keywordAnalysisVersion: analysisVersion,
+                  keywordForwarded: result?.forwarded,
                   keywordDevelopment: development,
                   keywordObjectGraph: objectChecks ?? null,
                   keywordInventory: Object.fromEntries(

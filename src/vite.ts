@@ -4,11 +4,13 @@
  * SPDX-License-Identifier: MIT
  */
 
-import { extname, join, resolve } from 'node:path';
+import { hash } from 'node:crypto';
+import { extname, join, relative, resolve } from 'node:path';
 import { createUnplugin } from 'unplugin';
 import type { Plugin, ResolvedConfig } from 'vite';
 import { VIRTUAL_MODULE_ID } from './internal/constants.js';
 import { DeclarationInventory } from './internal/declaration-inventory.js';
+import { KeywordError } from './internal/diagnostics.js';
 import type { Options } from './internal/options.js';
 import { createKeywordPlugin, unpluginFactory } from './internal/plugin.js';
 import { vueTemplateRequest } from './internal/source-id.js';
@@ -25,6 +27,29 @@ import {
   captureViteWorkerOutput,
   ViteWorkerOutputs,
 } from './internal/vite-worker-output.js';
+
+// Vite currently strips worker ownership fields from its public typings.
+// Refuse to merge independent graphs if the host changes this contract.
+const workerOwner = (config: ResolvedConfig) => {
+  if (!config.isWorker) return { application: config };
+  if (
+    !('mainConfig' in config) ||
+    !config.mainConfig ||
+    typeof config.mainConfig !== 'object' ||
+    !('bundleChain' in config) ||
+    !Array.isArray(config.bundleChain) ||
+    !config.bundleChain.length ||
+    !config.bundleChain.every((id) => typeof id === 'string')
+  )
+    throw new KeywordError(
+      'INVALID_OPTIONS',
+      'Vite did not expose the owner and entry of this worker.',
+    );
+  return {
+    application: config.mainConfig as ResolvedConfig,
+    chain: config.bundleChain as string[],
+  };
+};
 
 const adapter = createUnplugin<Options, false>(unpluginFactory).vite;
 const keywords = (options: Options): Plugin => {
@@ -72,6 +97,11 @@ const keywords = (options: Options): Plugin => {
           ...result?.worker,
           plugins: () => [
             ...(result?.worker?.plugins?.() ?? []),
+            {
+              name: `${registration.name}:worker`,
+              enforce: 'post' as const,
+              applyToEnvironment: registration.applyToEnvironment!,
+            },
             captureViteWorkerOutput(workersFor),
           ],
         },
@@ -124,23 +154,33 @@ const keywords = (options: Options): Plugin => {
         },
       },
     };
+    const { application, chain } = workerOwner(config);
     const inventory = () => {
-      let current = inventories.get(config);
+      let current = inventories.get(application);
       if (!current) {
         current = createInventory(config.root);
-        inventories.set(config, current);
+        inventories.set(application, current);
       }
       return current;
     };
+    const scope = chain
+      ? 'worker-' +
+        hash(
+          'sha256',
+          JSON.stringify(
+            chain.map((id) => relative(config.root, id).replaceAll('\\', '/')),
+          ),
+        ).slice(0, 24)
+      : environment.name;
     let { exportMap } = options;
-    if (exportMap && environment.name !== 'client') {
+    if (exportMap && scope !== 'client') {
       const file = resolve(
         config.root,
         exportMap === true ? 'keywords.json' : exportMap,
       );
       const extension = extname(file);
       const stem = file.slice(0, file.length - extension.length);
-      exportMap = `${stem}.${environment.name}${extension}`;
+      exportMap = `${stem}.${scope}${extension}`;
     }
     const { build } = environment.config;
     let outputPlugin: Plugin | undefined;
@@ -153,7 +193,8 @@ const keywords = (options: Options): Plugin => {
             ? devSession(config).environment(environment.name)
             : undefined,
         inventory,
-        inventoryScope: environment.name,
+        inventoryScope: scope,
+        deferInventory: config.isWorker,
         onError: (error) => config.logger.error(String(error)),
         ...(config.command === 'build' &&
           !config.isWorker && {

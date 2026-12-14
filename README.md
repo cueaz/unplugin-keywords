@@ -92,6 +92,8 @@ Place the keyword plugin first when Bun writes bundled output directly.
 
 Configure your bundler. The Vite adapter excludes keyword modules and keywordified dependencies from pre-bundling automatically.
 
+Register the Vite plugin once at the application level. It installs a worker adapter during builds. Each worker gets a separate local dictionary. Use public keys for messages crossing the worker boundary.
+
 Vite keeps existing keys during HMR. If a newly loaded or edited module requires a key that is already in use to change, Vite reloads the page. A collision in a lazy route is reported when the route loads.
 
 ```ts
@@ -110,12 +112,13 @@ export default defineConfig(({ mode }) => ({
 
 **Plugin Options:**
 
-- **`isDev`** _(boolean)_: When `true`, adds a URL-safe suffix derived from the original keyword for debugging (e.g., `"b4XjqtKvT.SET_USER"`). Use the same mode across independent builds that share public keywords.
-- **`secret`** _(string)_: Seed for the hashing and counter algorithms. Changing the secret rotates identifiers across both `~keywords` and `~keywords/public`. Coordinate a secret change across every deployment that shares public keywords.
+- **`isDev`** _(boolean)_: When `true`, adds a URL-safe suffix derived from the original keyword for debugging (e.g., `"b4XjqtKvT.SET_USER"`). Vite serve always emits debug suffixes, including when this option is false. Use the same effective mode across independent builds that share public keywords.
+- **`secret`** _(string)_: Seed for the hashing and counter algorithms. Use a well-formed Unicode string without NUL characters. Changing it can change both local and public identifiers. Coordinate changes across deployments that share public keywords or persisted data. Obfuscation does not protect secrets.
 - **`exportMap`** _(boolean | string)_: Exports a JSON file containing the generated keyword mappings for each namespace. When `true`, defaults to `keywords.json` in the project root. When a `string` is provided, it uses that as the file path. Default is `false`.
 
 Keep exported keyword maps and source maps with original sources outside the files you deploy. An existing keyword map can be refreshed at the same path. Use a new path if it is occupied by another file or an older map without the format marker.
-Vite adds the environment name to the map filename for non-client builds, for example `keywords.ssr.json`.
+Vite writes separate maps for workers and non-client environments (e.g., `keywords.ssr.json`). Keep maps outside served directories and use a different path for each independent build. Keep only the map from a successful build.
+
 Bundlers can retain generated module IDs in unminified JavaScript or in output paths when preserving modules.
 
 To enable type checking and IDE auto-completion, execute the CLI. It will automatically generate type declarations and a `package.json` inside `node_modules/~keywords`, allowing your project to resolve the virtual modules:
@@ -125,7 +128,11 @@ npx keywords
 ```
 
 > [!TIP]
-> During development, the plugin generates declarations for the files it processes. Run the CLI before standalone type checking or declaration emit on a clean checkout, or to include files outside the bundle. The CLI also reads Vue 3, Astro 7, MDX, and Svelte 5 using the compilers installed in your project. Rerun it to refresh the declarations it collected from outside the bundle.
+> During development, the plugin generates declarations for the files it processes. Run the CLI before standalone type checking or declaration emit on a clean checkout, or to include files outside the bundle. Rerun it to refresh declarations collected outside the bundle.
+
+For Vue 3, Astro 7, MDX, or Svelte 5, run `npx keywords --components` in a trusted workspace. This loads the project’s compilers. External Vue templates must use HTML and stay inside the project.
+
+If multiple applications share a generated package, run the CLI at their common root. Otherwise the last build can replace declarations collected by a different application.
 
 With Vite, keywords work in Vue and Svelte components, Astro frontmatter, bundled scripts and hydrated islands, and MDX expressions. Keep your framework's Vite integration enabled. Use `PK` for values shared between server-rendered markup and a separately bundled client.
 
@@ -158,6 +165,8 @@ When you depend on keywordified libraries, the CLI includes installed direct and
   Yields the exact string and reserves it across the build. Use it when a known key must stay available even if the bundler cannot see where it is written, such as a key added to a keyword object at runtime. A reservation that conflicts with a public token fails the build.\
   _Convention:_ `import * as RK from '~keywords/raw';`
 
+Independent builds only check their own inputs. If deployments share public keys, check their combined set of public names and reserved literals for collisions before release.
+
 **Choosing a Module:**
 Use `K` by default. The decision to reach for `PK` should be driven by a single question: _"Can both sides of this contract pass through the same bundler?"_ If yes, use `K`. If no (e.g., two separately deployed services communicating via RPC), use `PK`.
 
@@ -166,6 +175,8 @@ Use `PK` for message keys shared between an application and a separately bundled
 When an object literal mixes keyword properties with fixed keys, write the fixed keys as usual. The plugin skips local values already used by fixed properties on that object, including keys copied through statically resolvable spreads. A fixed public token that collides reports an error. Keep keyword properties in a dedicated object when spreading keys supplied at runtime.
 
 The same checks apply to fields, methods, and accessors declared on a class. Static members and instance members are checked independently.
+
+For portable collision checks, import keywords directly where you construct the object. Use `RK` for fixed names hidden behind dynamic imports, mutations, getters, or cross-module inheritance.
 
 The plugin also checks ordinary `Object.assign` calls that copy object literals into a fresh object, and object literals that spread frozen objects with known keys. Keep fixed keys explicit with `RK` when getter side effects or other runtime code can change which keys are copied.
 

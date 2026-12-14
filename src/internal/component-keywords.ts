@@ -4,8 +4,16 @@
  * SPDX-License-Identifier: MIT
  */
 
+import { realpath } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { dirname, extname, resolve as resolvePath } from 'node:path';
+import {
+  dirname,
+  extname,
+  isAbsolute,
+  relative,
+  resolve as resolvePath,
+  sep,
+} from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { KeywordError, sourceError } from './diagnostics.js';
 import { readText } from './io.js';
@@ -49,10 +57,11 @@ const compilerFrom = (
 
 const loadCompiler = async <Compiler>(
   file: string,
+  root: string,
   label: string,
   resolve: (require: NodeJS.Require) => string | undefined,
 ): Promise<Compiler> => {
-  const entry = resolve(createRequire(file));
+  const entry = resolve(createRequire(resolvePath(root, 'package.json')));
   if (!entry)
     throw new KeywordError(
       'INVALID_OPTIONS',
@@ -89,8 +98,6 @@ interface VueCompiler {
     filename: string;
     id: string;
     transformAssetUrls: false;
-    preprocessLang?: string;
-    preprocessCustomRequire: NodeJS.Require;
     compilerOptions: {
       inline: true;
       isTS: boolean;
@@ -99,9 +106,10 @@ interface VueCompiler {
   }): { code: string; errors: (string | Error)[] };
 }
 
-const vueComponent = async (file: string, source: string) => {
+const vueComponent = async (file: string, source: string, root: string) => {
   const compiler = await loadCompiler<VueCompiler>(
     file,
+    root,
     'Vue',
     (require) =>
       resolveCompiler(require, 'vue/compiler-sfc') ??
@@ -127,8 +135,12 @@ const vueImports = (file: string, { script, scriptSetup }: VueDescriptor) => {
   return [outer, setup].filter((part) => part !== undefined);
 };
 
-export const inspectVueComponent = async (file: string, source: string) => {
-  const { descriptor } = await vueComponent(file, source);
+export const inspectVueComponent = async (
+  file: string,
+  source: string,
+  root: string,
+) => {
+  const { descriptor } = await vueComponent(file, source, root);
   const imports = vueImports(file, descriptor);
   return {
     keys: mergeKeywords(imports.map(({ keywords }) => keywords)),
@@ -144,8 +156,9 @@ const vueSources = async (
   file: string,
   source: string,
   mode: Extraction,
+  root: string,
 ): Promise<KeywordSet[]> => {
-  const { compiler, descriptor } = await vueComponent(file, source);
+  const { compiler, descriptor } = await vueComponent(file, source, root);
   const imports = vueImports(file, descriptor);
   const keys = imports.map(({ keywords }) => keywords);
   const { template, scriptSetup } = descriptor;
@@ -160,19 +173,29 @@ const vueSources = async (
       [...item.bindings.keys()].map((name) => [name, 'setup-const' as const]),
     ),
   );
-  const filename = template.src
-    ? resolvePath(dirname(file), template.src)
-    : file;
+  if (template.lang && template.lang !== 'html')
+    throw new KeywordError(
+      'UNSUPPORTED_SYNTAX',
+      'Standalone type generation only supports HTML templates. Precompile other template languages.',
+      { location: { file } },
+    );
+  let filename = file;
+  if (template.src) {
+    const base = await realpath(root);
+    filename = await realpath(resolvePath(dirname(file), template.src));
+    const path = relative(base, filename);
+    if (isAbsolute(path) || path === '..' || path.startsWith(`..${sep}`))
+      throw new KeywordError(
+        'INVALID_MODULE',
+        'External template must stay inside the component project.',
+        { location: { file } },
+      );
+  }
   const compiled = compiler.compileTemplate({
     source: template.src ? await readText(filename) : template.content,
     filename,
     id: 'keywords',
     transformAssetUrls: false,
-    ...(template.lang &&
-      template.lang !== 'html' && {
-        preprocessLang: template.lang,
-      }),
-    preprocessCustomRequire: createRequire(file),
     compilerOptions: {
       inline: true,
       isTS: scriptSetup.lang === 'ts' || scriptSetup.lang === 'tsx',
@@ -221,9 +244,12 @@ const fingerprint = (keys: KeywordSet): string =>
 const astroSources = async (
   file: string,
   source: string,
+  _mode: Extraction,
+  root: string,
 ): Promise<KeywordSet[]> => {
   const compiler = await loadCompiler<AstroCompiler>(
     file,
+    root,
     'Astro 7 or @astrojs/compiler-rs',
     (require) =>
       compilerFrom(require, 'astro/package.json', '@astrojs/compiler-rs') ??
@@ -333,10 +359,13 @@ const svelteSources = async (
   file: string,
   source: string,
   mode: Extraction,
+  root: string,
 ): Promise<KeywordSet[]> => {
   const compilerModule = await loadCompiler<
     SvelteCompiler & { default?: SvelteCompiler }
-  >(file, 'Svelte', (require) => resolveCompiler(require, 'svelte/compiler'));
+  >(file, root, 'Svelte', (require) =>
+    resolveCompiler(require, 'svelte/compiler'),
+  );
   const compiler = compilerModule.default ?? compilerModule;
   const { module, instance } = compiler.parse(source, { modern: true });
   const scriptCode = ({ content }: NonNullable<typeof instance>) =>
@@ -373,10 +402,12 @@ const extractors = {
     file: string,
     source: string,
     mode: Extraction,
+    root: string,
   ): Promise<KeywordSet[]> => {
     if (mode === 'compiled') return [];
     const compiler = await loadCompiler<MdxCompiler>(
       file,
+      root,
       '@mdx-js/mdx',
       (require) =>
         resolveCompiler(require, '@mdx-js/mdx') ??
@@ -394,7 +425,8 @@ const extractors = {
 export const extractComponentKeywords = async (
   file: string,
   source: string,
-  mode: Extraction = 'source',
+  mode: Extraction,
+  root: string,
 ): Promise<KeywordSet> => {
   const extension = extname(file);
   if (!keywordCandidate.test(source)) return emptyKeywords();
@@ -404,6 +436,7 @@ export const extractComponentKeywords = async (
         resolvePath(file),
         source,
         mode,
+        root,
       ),
     );
   } catch (cause) {

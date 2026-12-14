@@ -7,6 +7,11 @@
 import { KeywordAllocation } from './allocation.js';
 import { PLUGIN_NAME } from './constants.js';
 import { KeywordError } from './diagnostics.js';
+import {
+  checkForwardedProperties,
+  type Forwarded,
+} from './forwarded-properties.js';
+import { forEachInput } from './io.js';
 import { type LateKeywords, verifyFinalKeywords } from './late-keywords.js';
 import { emptyKeywords, type ObjectPropertyGraph } from './model.js';
 import {
@@ -37,7 +42,10 @@ interface NativeCompilation {
 }
 
 export interface NativeModuleMetadata {
-  buildInfo?: { keywordObjectGraph?: ObjectPropertyGraph | undefined };
+  buildInfo?: {
+    keywordForwarded?: Forwarded;
+    keywordObjectGraph?: ObjectPropertyGraph | undefined;
+  };
 }
 
 interface GraphModule extends NativeModuleMetadata {
@@ -95,6 +103,58 @@ const reachableModules = function* (
       if (target) pending.push(target);
     }
   }
+};
+
+// Build the reverse edges only for compilations that actually forward keys.
+// Resolve against the compilation's dependency requests, including loader aliases.
+const checkNativeExports = async (
+  compilation: BuildCompilation,
+  plan: KeywordAllocation,
+  roots: Map<string, Forwarded>,
+) => {
+  const graph = new Map<
+    string,
+    { module: GraphModule; imports: Map<string, string> }
+  >();
+  const importers = new Map<string, Set<string>>();
+  for (const module of reachableModules(compilation, () => {})) {
+    const id = module.identifier();
+    const imports = new Map<string, string>();
+    graph.set(id, { module, imports });
+    for (const edge of compilation.moduleGraph.getOutgoingConnections(module)) {
+      const request = edge.dependency?.request;
+      if (!edge.module || typeof request !== 'string') continue;
+      const target = edge.module.identifier();
+      imports.set(request, target);
+      let parents = importers.get(target);
+      if (!parents) {
+        parents = new Set();
+        importers.set(target, parents);
+      }
+      parents.add(id);
+    }
+  }
+  await checkForwardedProperties(
+    plan,
+    roots,
+    (id) => {
+      const entry = graph.get(id);
+      if (!entry) return null;
+      return {
+        get code() {
+          const value = entry.module.originalSource?.()?.source();
+          return value === undefined
+            ? null
+            : typeof value === 'string'
+              ? value
+              : Buffer.from(value).toString();
+        },
+        importedIds: [...entry.imports.values()],
+        importers: [...(importers.get(id) ?? [])],
+      };
+    },
+    async (request, id) => graph.get(id)?.imports.get(request),
+  );
 };
 
 export interface NativeCompiler {
@@ -265,35 +325,32 @@ export class NativeKeywordBuild {
             leaves.set(id, target);
             addBinding(keys, route);
           });
+          const roots = new Map<string, Forwarded>();
           for (const module of modules) {
+            const exports = module.buildInfo?.keywordForwarded;
+            if (exports?.length) roots.set(module.identifier(), exports);
             const graph = module.buildInfo?.keywordObjectGraph;
             if (graph) plan.setObjectChecks(module.identifier(), graph);
           }
+          if (roots.size) await checkNativeExports(compilation, plan, roots);
           plan.complete(keys, 'prefix');
           state.finalized = true;
-          const settled = await Promise.allSettled(
-            [...leaves].map(([id, module]) => {
-              const source = renderBinding(
-                this.virtualKeywords.get(id)!,
-                (namespace, key) => JSON.stringify(plan.value(namespace, key)),
-              );
-              const existing =
-                sources.get(id) ?? module.originalSource?.()?.source();
-              if (existing?.toString() === source) return undefined;
-              return new Promise<void>((resolve, reject) => {
-                compilation.rebuildModule(module, (error) => {
-                  if (error) reject(error);
-                  else if (sources.get(id) !== source)
-                    reject(externalKeyword());
-                  else resolve();
-                });
+          await forEachInput(leaves, async ([id, module]) => {
+            const source = renderBinding(
+              this.virtualKeywords.get(id)!,
+              (namespace, key) => JSON.stringify(plan.value(namespace, key)),
+            );
+            const existing =
+              sources.get(id) ?? module.originalSource?.()?.source();
+            if (existing?.toString() === source) return undefined;
+            return new Promise<void>((resolve, reject) => {
+              compilation.rebuildModule(module, (error) => {
+                if (error) reject(error);
+                else if (sources.get(id) !== source) reject(externalKeyword());
+                else resolve();
               });
-            }),
-          );
-          const failure = settled.find(
-            (result) => result.status === 'rejected',
-          );
-          if (failure) throw failure.reason;
+            });
+          });
         } catch (error) {
           if (!(error instanceof KeywordError)) throw error;
           this.block(compilation);

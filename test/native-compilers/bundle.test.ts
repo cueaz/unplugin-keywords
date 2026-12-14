@@ -378,6 +378,25 @@ for (const { name, createCompiler } of [
     await verifyNoOutput(root);
   });
 
+  test(`${name} checks forwarded properties in the resolved module graph`, async (context) => {
+    const root = await project(context);
+    await writeFile(
+      join(root, 'keys.mjs'),
+      "export { publicWireField as token } from '~keywords/public';",
+    );
+    await writeFile(
+      join(root, 'entry.mjs'),
+      `import {token} from './keys.mjs';export const value={"${wireToken}":1,[token]:2};`,
+    );
+    const compiler = createCompiler(root);
+    expect.assert(compiler);
+    const stats = await compile(compiler);
+    expect(stats.toString({ all: false, errors: true })).toMatch(
+      /\[COLLISION\]/,
+    );
+    await verifyNoOutput(root);
+  });
+
   test(`${name} reports a fixed property collision before publishing artifacts`, async (context) => {
     const root = await project(context);
     await writeFile(
@@ -623,27 +642,40 @@ test.for([false, true])(
         .toString({ all: false, errors: true })
         .match(/\[COLLISION\].*one object[^\n]*/)?.[0];
     const bundle = join(root, 'dist', 'bundle.cjs');
-    let latest:
-      | { hasErrors: boolean; collision: string | undefined }
-      | undefined;
+    // Capture stats and bytes together. A later watch compilation may
+    // invalidate Rspack's stats and replace the output before the test polls.
+    const reports: {
+      errors: string;
+      collision?: string | undefined;
+      bytes: Buffer;
+    }[] = [];
     const watch = await rsbuildFixture(root, { isDev });
     watch.onAfterBuild(({ stats }) => {
-      if (stats)
-        latest = { hasErrors: stats.hasErrors(), collision: diagnostic(stats) };
+      if (!stats) return;
+      const errors = stats.toString({ all: false, errors: true });
+      const bytes = readFileSync(bundle);
+      const previous = reports.at(-1);
+      if (previous?.errors === errors && previous.bytes.equals(bytes)) return;
+      reports.push({ errors, collision: diagnostic(stats), bytes });
     });
+    const report = async (index: number) => {
+      await expect
+        .poll(() => reports[index], { timeout: 10_000 })
+        .toBeDefined();
+      return reports[index]!;
+    };
     const watcher = await watch.build({ watch: true });
     let warmError: string | undefined;
     try {
-      await expect.poll(() => latest?.hasErrors).toBe(false);
-      const first = await readFile(bundle);
+      const first = await report(0);
+      expect(first.errors).toBe('');
       replaceEntry(root, invalid);
-      await expect.poll(() => latest?.collision).toBeDefined();
-      warmError = latest?.collision;
-      expect(warmError).toBeDefined();
-      expect(await readFile(bundle)).toEqual(first);
+      const failed = await report(1);
+      warmError = failed.collision;
+      expect(warmError, failed.errors).toBeDefined();
+      expect(failed.bytes).toEqual(first.bytes);
       replaceEntry(root, source);
-      await expect.poll(() => latest?.hasErrors).toBe(false);
-      expect(await readFile(bundle)).toEqual(first);
+      expect(await report(2)).toEqual(first);
     } finally {
       await watcher.close();
     }
