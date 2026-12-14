@@ -6,7 +6,11 @@
 
 import { KeywordError } from './diagnostics.js';
 import { maxLineCharacters, readLines } from './io.js';
-import { type KeywordInventory, type KeywordSet, namespaces } from './model.js';
+import {
+  type KeywordInventory,
+  type KeywordSnapshot,
+  namespaces,
+} from './model.js';
 
 export const manifestSuffix = '.keywords.jsonl';
 
@@ -39,7 +43,7 @@ export async function mergeManifest(
   }
 }
 
-export function* manifestText(keys: KeywordSet): Generator<string> {
+export function* manifestText(keys: KeywordSnapshot): Generator<string> {
   for (const namespace of namespaces)
     for (const keyword of [...keys[namespace]].sort()) {
       const entry = JSON.stringify([namespace, keyword]);

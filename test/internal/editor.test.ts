@@ -175,8 +175,13 @@ for (const mode of ['package', 'bazel'] as const)
         expect.objectContaining({ label: 'www' }),
       ]),
     });
+    expect(completion).not.toMatchObject({
+      items: expect.arrayContaining([
+        expect.objectContaining({ label: 'first' }),
+      ]),
+    });
     expect(
       await readFile(join(root, output, 'index.d.ts'), 'utf8'),
-    ).not.toMatch(/"first"|"unrelated"|"outside"/);
+    ).not.toMatch(/\b(?:first|unrelated|outside)\b/);
     expect(log.trim()).toBe('Watching for keyword changes...');
   }, 15000);

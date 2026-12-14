@@ -4,15 +4,28 @@
  * SPDX-License-Identifier: MIT
  */
 
-import { emptyKeywords, type KeywordSet, namespaces } from './model.js';
+import {
+  type KeywordSet,
+  type KeywordSnapshot,
+  type Namespace,
+  namespaces,
+} from './model.js';
 import { hasPublishedDeclarations, writeGraphDeclarations } from './typegen.js';
 
+// Each distinct (namespace, key) owns one string and counter. A module
+// retains only references, not three sets and a fresh string per occurrence.
+interface Reference {
+  namespace: Namespace;
+  key: string;
+  count: number;
+}
+
 export class DeclarationInventory {
-  readonly #modules = new Map<string, KeywordSet>();
+  readonly #modules = new Map<string, Reference[]>();
   readonly #references = {
-    local: new Map<string, number>(),
-    public: new Map<string, number>(),
-    raw: new Map<string, number>(),
+    local: new Map<string, Reference>(),
+    public: new Map<string, Reference>(),
+    raw: new Map<string, Reference>(),
   };
   #dirty = false;
   #initial = true;
@@ -23,33 +36,39 @@ export class DeclarationInventory {
     private readonly output: () => string,
     private readonly publish?: (
       directory: string,
-      keys: KeywordSet,
+      keys: KeywordSnapshot,
     ) => Promise<void>,
   ) {}
 
   update(id: string, keywords?: KeywordSet): void {
     const previous = this.#modules.get(id);
-    if (!previous && !keywords) return;
-    for (const ns of namespaces) {
-      const count = this.#references[ns];
-      for (const key of previous?.[ns] ?? []) {
-        if (keywords?.[ns].has(key)) continue;
-        const total = count.get(key)! - 1;
-        if (total) count.set(key, total);
-        else {
-          count.delete(key);
+    // Acquire before releasing so a key retained by this module never
+    // transiently reaches zero and triggers an unnecessary publication.
+    const next: Reference[] = [];
+    if (keywords) {
+      for (const namespace of namespaces) {
+        const references = this.#references[namespace];
+        for (const key of keywords[namespace]) {
+          let entry = references.get(key);
+          if (!entry) {
+            entry = { namespace, key, count: 0 };
+            references.set(key, entry);
+            this.#dirty = true;
+          }
+          entry.count++;
+          next.push(entry);
+        }
+      }
+    }
+    if (previous) {
+      for (const entry of previous) {
+        if (--entry.count === 0) {
+          this.#references[entry.namespace].delete(entry.key);
           this.#dirty = true;
         }
       }
-      for (const key of keywords?.[ns] ?? []) {
-        if (previous?.[ns].has(key)) continue;
-        const total = count.get(key) ?? 0;
-        count.set(key, total + 1);
-        if (!total) this.#dirty = true;
-      }
     }
-    if (keywords && namespaces.some((ns) => keywords[ns].size))
-      this.#modules.set(id, keywords);
+    if (next.length) this.#modules.set(id, next);
     else this.#modules.delete(id);
   }
 
@@ -86,9 +105,11 @@ export class DeclarationInventory {
     if (!this.#dirty && !this.#initial) return this.#pending;
     const reconcile = !this.#dirty;
     this.#initial = false;
-    const keywords = emptyKeywords();
-    for (const ns of namespaces)
-      keywords[ns] = new Set(this.#references[ns].keys());
+    const keywords = {
+      local: [...this.#references.local.keys()],
+      public: [...this.#references.public.keys()],
+      raw: [...this.#references.raw.keys()],
+    };
     this.#dirty = false;
     const directory = this.output();
     const write = async () => {

@@ -5,7 +5,7 @@
  */
 
 import * as path from 'node:path';
-import { editorInputs } from './bazel/editor.js';
+import { editorInputs, writeEditorDeclarations } from './bazel/editor.js';
 import { DeclarationInventory } from './declaration-inventory.js';
 import { KeywordError } from './diagnostics.js';
 import { getKeywordifiedPackages } from './discovery.js';
@@ -21,7 +21,6 @@ import { declarationFile } from './source-id.js';
 import {
   declarationEntries,
   declarationSnapshots,
-  writeEditorDeclarations,
   writeWorkspaceDeclarations,
 } from './typegen.js';
 import { sourceFiles } from './workspace-files.js';
