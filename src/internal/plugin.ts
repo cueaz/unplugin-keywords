@@ -11,12 +11,6 @@ import type { UnpluginFactory } from 'unplugin';
 import { KeywordAllocation } from './allocation.js';
 import { setupBunKeywords } from './bun-keywords.js';
 import {
-  type GeneratedBundle,
-  type OutputPruner,
-  projectKeywordImports,
-  reconcileKeywordImports,
-} from './chunk-pruning.js';
-import {
   extractComponentKeywords,
   inspectVueComponent,
 } from './component-keywords.js';
@@ -25,7 +19,6 @@ import { DeclarationInventory } from './declaration-inventory.js';
 import { KeywordError } from './diagnostics.js';
 import { getKeywordifiedDependencies } from './discovery.js';
 import { isMissing, readText, writeText } from './io.js';
-import type { ChunkImports } from './keyword-branches.js';
 import { LateKeywords } from './late-keywords.js';
 import {
   emptyKeywords,
@@ -52,12 +45,10 @@ import {
   externalKeyword,
   isKeywordRequest,
   mapHeader,
-  type OutputBundle,
-  type OutputPaths,
   rejectKeywordExternals,
   verifyExportMap,
-  verifyOutput,
 } from './output-guards.js';
+import { type ConfigureOutput, createOutputHooks } from './output-lifecycle.js';
 import { type SetupPlugin, supportsFramework } from './registration.js';
 import { provideRspackChildVirtualModules } from './rspack-child.js';
 import {
@@ -146,9 +137,7 @@ interface KeywordProject {
   onError?: (error: unknown) => void;
   registration?: SetupPlugin;
   live?: ViteKeywords | undefined;
-  configureOutput?: (
-    prune: OutputPruner,
-  ) => (output: object, bundle: GeneratedBundle, isWrite: boolean) => void;
+  configureOutput?: ConfigureOutput;
 }
 
 export const createKeywordPlugin = (
@@ -170,7 +159,6 @@ export const createKeywordPlugin = (
   const sharedRollup = !project && framework === 'rollup';
   const virtualKeywords = new VirtualKeywords(secret);
   const late = new LateKeywords(secret);
-  const discardedImports = new WeakMap<object, Map<string, Set<string>>>();
   const outputEngine =
     framework === 'rollup' || framework === 'rolldown' || framework === 'vite';
   const nativeEngine = framework === 'webpack' || framework === 'rspack';
@@ -322,129 +310,16 @@ export const createKeywordPlugin = (
     const file = mapPath();
     if (file) await writeText(file, allocation(context).mapText(), mapHeader);
   };
-  const projectedImports = new WeakMap<
-    object,
-    ReturnType<typeof projectKeywordImports>
-  >();
-  const outputPruner: OutputPruner = {
-    project(output, bundle) {
-      const discarded = discardedImports.get(output);
-      if (!discarded?.size) return false;
-      const projected = projectKeywordImports(bundle, discarded);
-      if (!projected.size) return false;
-      projectedImports.set(output, projected);
-      return true;
-    },
-    prune(output, bundle, resources, inventories) {
-      const discarded = discardedImports.get(output);
-      if (!discarded?.size) return;
-      const projected = projectedImports.get(output);
-      discardedImports.delete(output);
-      projectedImports.delete(output);
-      return reconcileKeywordImports(
-        bundle,
-        discarded,
-        projected,
-        resources,
-        inventories,
-      );
-    },
-  };
-  const finalizeOutput = project?.configureOutput?.(outputPruner);
-  let treeShaking = project?.treeshake !== false;
-  const outputHooks = {
-    options(input: { treeshake?: unknown }) {
-      treeShaking = input.treeshake !== false;
-    },
-    renderStart(
-      output: { format: string; plugins: readonly unknown[] },
-      input: { treeshake?: unknown; plugins: readonly unknown[] },
-    ) {
-      discardedImports.delete(output);
-      projectedImports.delete(output);
-      const plugins = [...input.plugins, ...output.plugins];
-      const isKeywordPlugin = (plugin: unknown): boolean =>
-        typeof plugin === 'object' &&
-        plugin !== null &&
-        'name' in plugin &&
-        plugin.name === PLUGIN_NAME;
-      // Vite wraps hook objects when adapting its environment to Rolldown.
-      const wrappedHook =
-        framework === 'vite' && plugins.filter(isKeywordPlugin).length === 1;
-      if (
-        output.format === 'es' &&
-        treeShaking &&
-        input.treeshake !== false &&
-        !plugins.some((plugin) => {
-          if (typeof plugin !== 'object' || !plugin) return false;
-          if ('renderDynamicImport' in plugin && plugin.renderDynamicImport)
-            return true;
-          const hook = 'generateBundle' in plugin && plugin.generateBundle;
-          return (
-            hook !== outputHooks.generateBundle &&
-            !(wrappedHook && isKeywordPlugin(plugin)) &&
-            typeof hook === 'object' &&
-            hook !== null &&
-            'order' in hook &&
-            hook.order === 'post'
-          );
-        })
-      )
-        discardedImports.set(output, new Map());
-    },
-    renderChunk: {
-      order: 'pre' as const,
-      handler(
-        this: Scope,
-        code: string,
-        chunk: ChunkImports,
-        options: { sourcemap?: boolean | string },
-        output?: { chunks?: Readonly<Record<string, unknown>> },
-      ) {
-        const discarded = discardedImports.get(options);
-        return late.replace(
-          code,
-          chunk.fileName,
-          allocation(this),
-          Boolean(options.sourcemap),
-          discarded && output?.chunks
-            ? {
-                chunk,
-                chunks: output.chunks,
-                discarded,
-                specialize: framework === 'rollup',
-              }
-            : undefined,
-        );
-      },
-    },
-    generateBundle: {
-      order: 'post' as const,
-      async handler(
-        this: Scope,
-        options: OutputPaths,
-        bundle: OutputBundle,
-        isWrite: boolean,
-      ) {
-        const generated = bundle as GeneratedBundle;
-        if (finalizeOutput) finalizeOutput(options, generated, isWrite);
-        else outputPruner.prune(options, generated);
-        verifyOutput(bundle);
-        verifyExportMap(mapPath(), options, bundle);
-        if (!isWrite) await writeMap(this);
-      },
-    },
-    ...(exportMap && {
-      writeBundle: {
-        order: 'post' as const,
-        sequential: true,
-        handler(this: Scope, options: OutputPaths, bundle: OutputBundle) {
-          verifyExportMap(mapPath(), options, bundle);
-          return writeMap(this);
-        },
-      },
-    }),
-  };
+  const outputHooks = createOutputHooks({
+    framework,
+    treeshake: project?.treeshake !== false,
+    configure: project?.configureOutput,
+    allocation,
+    late,
+    mapPath,
+    writeMap,
+    publishMap: Boolean(exportMap),
+  });
   const rememberParsed = ({
     id,
     meta: data,

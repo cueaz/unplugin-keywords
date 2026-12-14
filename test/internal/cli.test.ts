@@ -16,6 +16,7 @@ import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { createRunner, runCli } from '../../src/internal/cli.js';
+import { readKeywordSource } from '../../src/internal/extract-files.js';
 
 describe('internal/cli', () => {
   it('reads a BOM-prefixed response file with a path containing spaces', async ({
@@ -32,6 +33,14 @@ describe('internal/cli', () => {
     await expect(runCli([`@${args}`])).resolves.toBeUndefined();
     await expect(runCli(['@'])).rejects.toMatchObject({
       code: 'INVALID_OPTIONS',
+    });
+  });
+
+  it('reports the source path for unsupported files passed to the extractor', async () => {
+    const file = path.resolve('asset.svg');
+    await expect(readKeywordSource(file)).rejects.toMatchObject({
+      code: 'INVALID_MODULE',
+      location: { file },
     });
   });
   it('uses nested ignore scopes with root exclusions and local exceptions', async ({

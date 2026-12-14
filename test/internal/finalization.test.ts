@@ -69,6 +69,18 @@ test('matches byte assets across UTF-8, URL escape, and filename boundaries', ()
   }
 });
 
+test('finds an output reference after a two-megabyte repeating filename prefix', () => {
+  const prefix = 'a'.repeat(1024);
+  const files = Array.from({ length: 100 }, (_, i) => `${prefix}-${i}.js`);
+  const references = fileReferences(files);
+  const contents = Buffer.alloc(2 * 1024 * 1024, 'a');
+  const suffix = files.at(-1)!;
+  expect([...references(contents)]).toEqual([]);
+  expect([
+    ...references(Buffer.concat([contents, Buffer.from(suffix)])),
+  ]).toEqual([suffix]);
+});
+
 test('Rollup removes the byte sourcemap of a pruned chunk', async ({
   onTestFinished,
 }) => {
