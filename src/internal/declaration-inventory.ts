@@ -19,7 +19,13 @@ export class DeclarationInventory {
   #pending: Promise<void> = Promise.resolve();
   #timer: ReturnType<typeof setTimeout> | undefined;
 
-  constructor(private readonly output: () => string) {}
+  constructor(
+    private readonly output: () => string,
+    private readonly publish?: (
+      directory: string,
+      keys: KeywordSet,
+    ) => Promise<void>,
+  ) {}
 
   update(id: string, keywords?: KeywordSet): void {
     const previous = this.#modules.get(id);
@@ -86,6 +92,7 @@ export class DeclarationInventory {
     this.#dirty = false;
     const directory = this.output();
     const write = async () => {
+      if (this.publish) return this.publish(directory, keywords);
       if (reconcile && !(await hasPublishedDeclarations(directory))) return;
       await writeGraphDeclarations(directory, keywords);
     };

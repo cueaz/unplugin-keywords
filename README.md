@@ -128,9 +128,9 @@ npx keywords
 ```
 
 > [!TIP]
-> During development, the plugin generates declarations for the files it processes. Run the CLI before standalone type checking or declaration emit on a clean checkout, or to include files outside the bundle. Rerun it to refresh declarations collected outside the bundle.
+> During development, the plugin generates declarations for the files it processes. Run the CLI before standalone type checking or declaration emit on a clean checkout, or to include files outside the bundle. For automatic updates on save, run `npx keywords --watch` at the project root. It works without a running bundler. Restart it after changing installed dependencies. For Bazel workspaces, use [the IDE target](bazel/README.md#editor-support) to keep editor types separate from build inputs.
 
-For Vue 3, Astro 7, MDX, or Svelte 5, run `npx keywords --components` in a trusted workspace. This loads the project’s compilers. External Vue templates must use HTML and stay inside the project.
+For Vue 3, Astro 7, MDX, or Svelte 5, run `npx keywords --components` in a trusted workspace. Add `--watch` to follow saved changes. This loads the project’s compilers. External Vue templates must use HTML and stay inside the project.
 
 If multiple applications share a generated package, run the CLI at their common root. Otherwise the last build can replace declarations collected by a different application.
 

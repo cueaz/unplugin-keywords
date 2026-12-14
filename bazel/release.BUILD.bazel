@@ -27,12 +27,18 @@ js_binary(
 )
 
 js_library(
+    name = "keyword_cli",
+    srcs = ["bin/cli.js"],
+    visibility = ["//visibility:public"],
+)
+
+js_library(
     name = "adapters",
     srcs = glob(["dist/**"]) + [
         "LICENSE",
         "README.md",
-        "bin/cli.js",
         "package.json",
+        ":keyword_cli",
     ],
     visibility = ["//visibility:public"],
     deps = [

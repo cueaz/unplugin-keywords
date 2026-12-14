@@ -1,0 +1,49 @@
+/**
+ * @license
+ * Copyright 2026-present cueaz
+ * SPDX-License-Identifier: MIT
+ */
+
+import { isAbsolute, join, normalize, resolve } from 'node:path';
+import { KeywordError } from '../diagnostics.js';
+import { readLines } from '../io.js';
+import { componentFile, sourceFile } from '../source-id.js';
+
+const workspacePath = (file: string) =>
+  file.length > 0 &&
+  !isAbsolute(file) &&
+  !file.includes(':') &&
+  file
+    .split(/[\\/]/)
+    .every(
+      (part) =>
+        part && part !== '.' && part !== '..' && part !== 'node_modules',
+    );
+
+// Both the manifest (runfiles) and its entries (source tree) are relative
+// to their respective roots. Keep the package path for same-named IDE targets.
+export async function editorInputs(manifest: string | undefined) {
+  const root = process.env.BUILD_WORKSPACE_DIRECTORY;
+  const suffix = '_sources.txt';
+  const target = manifest?.endsWith(suffix)
+    ? normalize(manifest.slice(0, -suffix.length))
+    : '';
+  if (!root || !isAbsolute(root) || !manifest || !workspacePath(target))
+    throw new KeywordError(
+      'INVALID_OPTIONS',
+      'Expected a Bazel workspace and editor source manifest.',
+    );
+  const files = new Set<string>();
+  for await (const file of readLines(manifest)) {
+    if (!workspacePath(file))
+      throw new KeywordError('INVALID_OPTIONS', 'Invalid editor source path.');
+    if (sourceFile.test(file) || componentFile.test(file))
+      files.add(resolve(root, file));
+  }
+  if (!files.size)
+    throw new KeywordError(
+      'INVALID_OPTIONS',
+      'No first-party editor sources found.',
+    );
+  return { root, files, outDir: join('.keywords', 'ide', target) };
+}
