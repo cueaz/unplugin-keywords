@@ -23,7 +23,7 @@ import mdx from '@mdx-js/rollup';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import react from '@vitejs/plugin-react';
 import vue from '@vitejs/plugin-vue';
-import { chromium } from 'playwright-core';
+import { chromium, type Page, type WebSocketRoute } from 'playwright-core';
 import {
   build,
   createLogger,
@@ -38,6 +38,8 @@ import keywords from '../../dist/vite.js';
 const secret = 'component-runtime';
 const originalKey = 'componentWireBefore';
 const changedKey = 'componentWireAfter';
+const reconnectedKey = 'componentWireReconnected';
+const bridgeKey = 'componentWireBridge';
 const url = { host: '127.0.0.1', port: 0 };
 const shell =
   '<!doctype html><div id="app"></div><script type="module" src="/client.js"></script>';
@@ -63,10 +65,35 @@ const expectNoKeywordNames = async (directory: string): Promise<void> => {
       '/fixture-dependencies/',
     );
     const leaked = artifact.match(
-      /~keywords|unplugin-keywords|componentWire(?:Before|After)/,
+      /~keywords|unplugin-keywords|componentWire(?:Before|After|Reconnected|Bridge)/,
     );
     expect(leaked?.[0], entry.name).toBeUndefined();
   }
+};
+
+const observeHmr = async (page: Page) => {
+  let current: WebSocketRoute | undefined;
+  let connected: WebSocketRoute | undefined;
+  await page.routeWebSocket(/.*/, (socket) => {
+    const server = socket.connectToServer();
+    if (!socket.protocols().includes('vite-hmr')) return;
+    current = socket;
+    server.onMessage((message) => {
+      if (message.toString().includes('"type":"connected"')) connected = socket;
+      socket.send(message);
+    });
+  });
+  const ready = () => (connected === current ? connected : undefined);
+  return async () => {
+    await expect.poll(ready, { timeout: 10_000 }).toBeDefined();
+    const previous = connected!;
+    await previous.close({ code: 1012 });
+    await expect
+      .poll(() => Boolean(ready() && connected !== previous), {
+        timeout: 10_000,
+      })
+      .toBe(true);
+  };
 };
 
 const project = async (packages: string[]) => {
@@ -185,7 +212,7 @@ export function Counter() {
 ];
 
 test.for(fixtures)(
-  '$name transforms template bindings through SSR, hydration, HMR, and production',
+  '$name transforms bindings through SSR, hydration, HMR, reconnection, and production',
   async (fixture, { onTestFinished }) => {
     const root = await project(fixture.packages);
     onTestFinished(() => rm(root, { recursive: true, force: true }));
@@ -241,6 +268,7 @@ test.for(fixtures)(
       ],
     });
     const page = await browser.newPage();
+    const reconnect = await observeHmr(page);
     const errors: string[] = [];
     page.on('pageerror', (error) => errors.push(error.message));
     page.on('console', (message) => {
@@ -249,13 +277,27 @@ test.for(fixtures)(
     const button = page.locator('button');
     const expectButton = async (text: string, key: string) => {
       await expect
-        .poll(() => button.textContent(), { timeout: 10_000 })
-        .toBe(text);
-      expect(await button.getAttribute('data-wire')).toBe(key);
+        .poll(
+          () =>
+            Promise.all([
+              button.textContent(),
+              button.getAttribute('data-wire'),
+            ]),
+          { timeout: 10_000 },
+        )
+        .toEqual([text, key]);
       if (fixture.component.endsWith('.vue'))
         expect(await button.getAttribute('data-authored')).toBe('getterState');
     };
     const edited = fixture.editable ?? fixture.component;
+    const edit = (key: string) =>
+      writeFile(
+        join(root, edited),
+        fixture.files[edited]!.replace(originalKey, key).replace(
+          'before edit',
+          'after edit',
+        ),
+      );
     try {
       await server.listen();
       const address = new URL('/render', server.resolvedUrls!.local[0]!);
@@ -269,13 +311,7 @@ test.for(fixtures)(
       await page.evaluate(
         () => (document.documentElement.dataset.hmrFixture = 'original page'),
       );
-      await writeFile(
-        join(root, edited),
-        fixture.files[edited]!.replace(originalKey, changedKey).replace(
-          'before edit',
-          'after edit',
-        ),
-      );
+      await edit(changedKey);
       await expectButton(
         `${fixture.counterAfterEdit} after edit`,
         wire(changedKey, true),
@@ -285,6 +321,21 @@ test.for(fixtures)(
       );
       expect(await (await fetch(address)).text()).toContain(
         wire(changedKey, true),
+      );
+      await reconnect();
+      await expectButton('0 after edit', wire(changedKey, true));
+      expect(
+        await page.locator('html').getAttribute('data-hmr-fixture'),
+      ).toBeNull();
+      await button.click();
+      await expectButton('1 after edit', wire(changedKey, true));
+      await edit(reconnectedKey);
+      await expectButton(
+        `${fixture.counterAfterEdit} after edit`,
+        wire(reconnectedKey, true),
+      );
+      expect(await (await fetch(address)).text()).toContain(
+        wire(reconnectedKey, true),
       );
       expect(
         warn.mock.calls.some(([message]) =>
@@ -318,7 +369,7 @@ test.for(fixtures)(
       ],
       { cwd: root, encoding: 'utf8' },
     );
-    expect(markup).toContain(wire(changedKey, false));
+    expect(markup).toContain(wire(reconnectedKey, false));
     const html = join(root, 'dist', 'index.html');
     await writeFile(
       html,
@@ -334,9 +385,9 @@ test.for(fixtures)(
     });
     onTestFinished(() => production.close());
     await page.goto(production.resolvedUrls!.local[0]!);
-    await expectButton('0 after edit', wire(changedKey, false));
+    await expectButton('0 after edit', wire(reconnectedKey, false));
     await button.click();
-    await expectButton('1 after edit', wire(changedKey, false));
+    await expectButton('1 after edit', wire(reconnectedKey, false));
     expect(errors).toEqual([]);
   },
 );
@@ -364,26 +415,51 @@ test.for([false, true])(
   },
 );
 
-test('Astro renders on demand and updates bundled client scripts in development and production', async ({
+test('Astro renders on demand, hydrates each client directive, and reconnects after HMR disconnects', async ({
   onTestFinished,
 }) => {
-  const root = await project(['astro', '@astrojs/node', 'vite']);
+  const root = await project([
+    'astro',
+    '@astrojs/node',
+    '@astrojs/react',
+    'react',
+    'react-dom',
+    'vite',
+  ]);
   onTestFinished(() => rm(root, { recursive: true, force: true }));
   await mkdir(join(root, 'src', 'pages'), { recursive: true });
   const file = join(root, 'src', 'pages', 'index.astro');
   const source = `---
 import * as PK from '~keywords/public';
+import Island from '../components/Island.jsx';
 const label = Astro.url.searchParams.get('label') || 'empty';
+const payload = { [PK.${bridgeKey}]: label };
 ---
 <html><body>
-<button data-server={PK.${originalKey}}>{label}</button>
+<button id="runtime" data-server={PK.${originalKey}}>{label}</button>
+<Island id="island-load" payload={payload} client:load />
+<Island id="island-idle" payload={payload} client:idle />
+<Island id="island-media" payload={payload} client:media="(max-width: 700px)" />
+<Island id="island-only" payload={payload} client:only="react" />
+<div style="height: 1800px"></div>
+<Island id="island-visible" payload={payload} client:visible />
 <script>
   import * as PK from '~keywords/public';
-  const button = document.querySelector('button');
+  const button = document.querySelector('#runtime');
   button.dataset.client = PK.${originalKey};
   button.addEventListener('click', () => { button.textContent = 'clicked'; });
 </script>
 </body></html>`;
+  const island = `import { useState } from 'react';
+import * as PK from '~keywords/public';
+export default function Island({ id, payload }) {
+  const [count, setCount] = useState(0);
+  const counters = { [PK.${originalKey}]: count };
+  return <button id={id} data-wire={PK.${originalKey}} data-bridge={payload[PK.${bridgeKey}]} onClick={() => setCount(count + 1)}>{counters[PK.${originalKey}]}</button>;
+}`;
+  await mkdir(join(root, 'src', 'components'));
+  const component = join(root, 'src', 'components', 'Island.jsx');
+  await writeFile(component, island);
   await writeFile(file, source);
   // Astro changes its CLI behavior under Vitest. Run the real server in an
   // isolated process so middleware, file watching, and startup match users.
@@ -397,16 +473,19 @@ const label = Astro.url.searchParams.get('label') || 'empty';
   const command = `
     import { build, dev, preview } from 'astro';
     import node from '@astrojs/node';
+    import react from '@astrojs/react';
     import keywords from ${JSON.stringify(new URL('../../dist/vite.js', import.meta.url).href)};
     const command = process.argv[1];
     const config = {
       configFile: false,
       output: 'server',
       adapter: node({ mode: 'standalone' }),
+      integrations: [react()],
       devToolbar: { enabled: false },
       server: ${JSON.stringify(url)},
       vite: {
         plugins: [keywords({ secret: ${JSON.stringify(secret)}, isDev: false })],
+        server: { fs: { allow: ${JSON.stringify([root, fileURLToPath(new URL('./node_modules/', import.meta.url))])} } },
         build: { minify: false },
       },
     };
@@ -452,16 +531,52 @@ const label = Astro.url.searchParams.get('label') || 'empty';
   const browser = await chromium.launch();
   onTestFinished(() => browser.close());
   const page = await browser.newPage();
+  const reconnect = await observeHmr(page);
+  const ssrPage = await browser.newPage({ javaScriptEnabled: false });
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
-  const button = page.locator('button');
-  let hmrConnected = false;
-  page.on('websocket', (socket) => {
-    socket.on('framereceived', ({ payload }) => {
-      if (payload.toString().includes('"type":"connected"'))
-        hmrConnected = true;
-    });
+  page.on('console', (message) => {
+    if (message.type() === 'error') errors.push(message.text());
   });
+  const button = page.locator('#runtime');
+  const islandSelector = (name: string) => `#island-${name}`;
+  const rootOf = (name: string) =>
+    page.locator(`astro-island:has(${islandSelector(name)})`);
+  const verifyIslands = async (address: URL, token: string) => {
+    const label = address.searchParams.get('label');
+    await ssrPage.goto(address.href);
+    for (const name of ['load', 'idle', 'media', 'visible']) {
+      const island = ssrPage.locator(islandSelector(name));
+      expect(await island.getAttribute('data-wire')).toBe(token);
+      expect(await island.getAttribute('data-bridge')).toBe(label);
+    }
+    expect(await ssrPage.locator(islandSelector('only')).count()).toBe(0);
+    await page.setViewportSize({ width: 1100, height: 700 });
+    await page.goto(address.href);
+    const verify = async (name: string) => {
+      await expect
+        .poll(
+          async () => {
+            expect(errors, name).toEqual([]);
+            return rootOf(name).getAttribute('ssr');
+          },
+          { timeout: 10_000 },
+        )
+        .toBeNull();
+      const islandButton = page.locator(islandSelector(name));
+      expect(await islandButton.getAttribute('data-wire')).toBe(token);
+      expect(await islandButton.getAttribute('data-bridge')).toBe(label);
+      await islandButton.click();
+      await expect.poll(() => islandButton.textContent()).toBe('1');
+    };
+    for (const name of ['load', 'idle', 'only']) await verify(name);
+    for (const name of ['media', 'visible'])
+      expect(await rootOf(name).getAttribute('ssr')).not.toBeNull();
+    await page.setViewportSize({ width: 650, height: 700 });
+    await verify('media');
+    await page.locator(islandSelector('visible')).scrollIntoViewIfNeeded();
+    await verify('visible');
+  };
   const expectWire = async (key: string, development: boolean) => {
     await expect
       .poll(() => button.getAttribute('data-client'), { timeout: 10_000 })
@@ -476,14 +591,31 @@ const label = Astro.url.searchParams.get('label') || 'empty';
     expect(await (await fetch(address)).text()).toContain(
       wire(originalKey, true),
     );
-    await page.goto(address.href);
+    await verifyIslands(address, wire(originalKey, true));
     await expectWire(originalKey, true);
-    await expect.poll(() => hmrConnected, { timeout: 10_000 }).toBe(true);
     await button.click();
     expect(await button.textContent()).toBe('clicked');
     await writeFile(file, source.replaceAll(originalKey, changedKey));
     await expectWire(changedKey, true);
     expect(await button.textContent()).toBe('runtime');
+    await page.locator('html').evaluate((html) => {
+      html.dataset.beforeDisconnect = 'true';
+    });
+    await reconnect();
+    await expectWire(changedKey, true);
+    expect(
+      await page.locator('html').getAttribute('data-before-disconnect'),
+    ).toBeNull();
+    const islandButton = page.locator(islandSelector('load'));
+    await islandButton.click();
+    await expect.poll(() => islandButton.textContent()).toBe('1');
+    await writeFile(component, island.replaceAll(originalKey, reconnectedKey));
+    await expect
+      .poll(() => islandButton.getAttribute('data-wire'), { timeout: 10_000 })
+      .toBe(wire(reconnectedKey, true));
+    expect(await (await fetch(address)).text()).toContain(
+      wire(reconnectedKey, true),
+    );
   } finally {
     await dev.stop();
   }
@@ -495,8 +627,13 @@ const label = Astro.url.searchParams.get('label') || 'empty';
   await expectNoKeywordNames(join(root, 'dist'));
   const { base } = await start('preview');
   const response = await fetch(new URL('/?label=production', base));
-  expect(await response.text()).toContain(wire(changedKey, false));
-  await page.goto(new URL('/?label=production', base).href);
+  const html = await response.text();
+  expect(html).toContain(wire(changedKey, false));
+  expect(html).not.toMatch(/~keywords|unplugin-keywords|componentWire/);
+  await verifyIslands(
+    new URL('/?label=production', base),
+    wire(reconnectedKey, false),
+  );
   await expectWire(changedKey, false);
   expect(await button.textContent()).toBe('production');
   await button.click();

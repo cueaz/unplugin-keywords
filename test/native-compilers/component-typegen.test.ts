@@ -23,6 +23,55 @@ import { build, transformWithOxc } from 'vite';
 import { expect, test } from 'vitest';
 import viteKeywords from '../../src/vite.js';
 
+test('uses the compiler installed for Astro ahead of a direct compiler dependency', async ({
+  onTestFinished,
+}) => {
+  const root = await realpath(
+    await mkdtemp(join(tmpdir(), 'keywords-astro-compiler-')),
+  );
+  onTestFinished(() => rm(root, { recursive: true, force: true }));
+  const shadow = join(root, 'node_modules', '@astrojs', 'compiler-rs');
+  await mkdir(shadow, { recursive: true });
+  await Promise.all([
+    symlink(
+      await realpath(
+        fileURLToPath(new URL('./node_modules/astro', import.meta.url)),
+      ),
+      join(root, 'node_modules', 'astro'),
+      'junction',
+    ),
+    writeFile(
+      join(shadow, 'package.json'),
+      '{"type":"module","exports":"./index.js"}',
+    ),
+    writeFile(
+      join(shadow, 'index.js'),
+      'throw new Error("Unrelated direct compiler was loaded");',
+    ),
+    writeFile(
+      join(root, 'page.astro'),
+      `---
+import * as PK from '~keywords/public';
+---
+<span>{PK.frameworkCompiler}</span>`,
+    ),
+  ]);
+  execFileSync(
+    process.execPath,
+    [fileURLToPath(new URL('../../bin/cli.js', import.meta.url))],
+    {
+      cwd: root,
+      stdio: 'pipe',
+    },
+  );
+  expect(
+    await readFile(
+      join(root, 'node_modules', '~keywords', 'public.d.ts'),
+      'utf8',
+    ),
+  ).toContain('frameworkCompiler');
+});
+
 test('the standalone CLI generates types from the installed component compilers', async ({
   onTestFinished,
 }) => {

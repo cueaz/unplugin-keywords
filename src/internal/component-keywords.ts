@@ -226,8 +226,8 @@ const astroSources = async (
     file,
     'Astro 7 or @astrojs/compiler-rs',
     (require) =>
-      resolveCompiler(require, '@astrojs/compiler-rs') ??
-      compilerFrom(require, 'astro/package.json', '@astrojs/compiler-rs'),
+      compilerFrom(require, 'astro/package.json', '@astrojs/compiler-rs') ??
+      resolveCompiler(require, '@astrojs/compiler-rs'),
   );
   const { ast, diagnostics } = compiler.parse(source);
   const errors = diagnostics.filter(({ severity }) => severity === 'error');
