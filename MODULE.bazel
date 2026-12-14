@@ -1,5 +1,6 @@
 module(name = "unplugin_keywords")
 
+include("//bazel:rules.MODULE.bazel")
 include("//bazel:deps.MODULE.bazel")
 
 local_path_override(
