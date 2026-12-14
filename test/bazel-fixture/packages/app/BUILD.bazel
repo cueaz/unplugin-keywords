@@ -4,9 +4,15 @@ load(":generated_types.bzl", "generated_types")
 
 generated_types(name = "generated_surface")
 
+filegroup(
+    name = "ui_declarations",
+    srcs = ["//packages/ui"],
+    output_group = "types",
+)
+
 js_library(
     name = "facade",
-    srcs = ["//packages/ui"],
+    srcs = [":ui_declarations"],
     types = [":generated_surface"],
     deps = ["//packages/sibling"],
 )

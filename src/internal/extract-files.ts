@@ -5,6 +5,7 @@
  */
 
 import { extractComponentKeywords } from './component-keywords.js';
+import { KeywordError } from './diagnostics.js';
 import { forEachInput, readText } from './io.js';
 import { KeywordInventory, type KeywordSet } from './model.js';
 import { componentFile, declarationFile, sourceFile } from './source-id.js';
@@ -17,7 +18,9 @@ export const readKeywordSource = async (file: string): Promise<KeywordSet> => {
       await readText(file, { skipUnmarkedLargeSource: true }),
     );
   if (!sourceFile.test(file)) {
-    throw new Error(`Unsupported keyword source: ${file}`);
+    throw new KeywordError('INVALID_MODULE', 'Unsupported keyword source.', {
+      location: { file },
+    });
   }
   const published = declarationFile.test(file);
   return extractSourceKeywords(

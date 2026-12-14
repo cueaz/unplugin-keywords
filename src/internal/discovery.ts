@@ -3,12 +3,15 @@
  * Copyright 2026-present cueaz
  * SPDX-License-Identifier: MIT
  */
-import { realpath, stat } from 'node:fs/promises';
+import { realpath } from 'node:fs';
+import { stat } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { promisify } from 'node:util';
 import { KeywordError } from './diagnostics.js';
 import { forEachInput, isMissing, readText } from './io.js';
 
 const packageName = /^(?:@[A-Za-z0-9_.-]+\/)?[A-Za-z0-9_.-]+$/;
+const canonicalDirectory = promisify(realpath.native);
 const record = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
 
@@ -79,7 +82,9 @@ const dependencyRoot = async (
     let pending = manifests.get(file);
     if (!pending) {
       pending = stat(file)
-        .then((info) => (info.isFile() ? realpath(dirname(file)) : undefined))
+        .then((info) =>
+          info.isFile() ? canonicalDirectory(dirname(file)) : undefined,
+        )
         .catch((error: unknown) => {
           if (
             isMissing(error) ||
@@ -113,16 +118,18 @@ export interface KeywordifiedDependency {
 export const getKeywordifiedDependencies = async (
   root: string,
 ): Promise<KeywordifiedDependency[]> => {
-  const project = await realpath(resolve(root)).catch((cause: unknown) => {
-    throw new KeywordError(
-      'DISCOVERY_ERROR',
-      'Cannot locate the project root.',
-      {
-        cause,
-        location: { file: resolve(root) },
-      },
-    );
-  });
+  const project = await canonicalDirectory(resolve(root)).catch(
+    (cause: unknown) => {
+      throw new KeywordError(
+        'DISCOVERY_ERROR',
+        'Cannot locate the project root.',
+        {
+          cause,
+          location: { file: resolve(root) },
+        },
+      );
+    },
+  );
   const projectBoundary = await workspaceRoot(project);
   const boundaries = new Map<string, Promise<string>>();
   const boundaryFor = (directory: string): string | Promise<string> => {
