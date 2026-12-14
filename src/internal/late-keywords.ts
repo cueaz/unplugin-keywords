@@ -13,10 +13,11 @@ import {
   type ChunkImports,
   rewriteKeywordBranches,
 } from './keyword-branches.js';
+import { pendingKeyword } from './model.js';
 import { bundleParserOptions } from './transform.js';
 
 const prefix = 'unplugin-keywords:pending:';
-const pendingKeyword = /unplugin-keywords:pending:[a-f0-9]{64}/;
+
 const isMarker = (value: string): boolean =>
   value.startsWith(prefix) &&
   value.length === prefix.length + 64 &&

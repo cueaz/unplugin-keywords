@@ -11,6 +11,16 @@ import {
   tokenInitialAlphabet,
   VIRTUAL_MODULE_ID,
 } from './constants.js';
+import { KeywordError } from './diagnostics.js';
+import { validSecret } from './options.js';
+
+const checkSeed = (secret: string) => {
+  if (!validSecret(secret))
+    throw new KeywordError(
+      'INVALID_OPTIONS',
+      'Expected a well-formed string secret without NUL characters.',
+    );
+};
 
 const BASE62_CHARS = `${tokenInitialAlphabet}0123456789`;
 
@@ -65,15 +75,16 @@ export const publicTokenFromDigest = (digest: string): string => {
   return token;
 };
 
-export const createHasher =
-  (secret: string): Hasher =>
-  (input) => {
+export const createHasher = (secret: string): Hasher => {
+  checkSeed(secret);
+  return (input) => {
     const digest = createHmac('sha256', secret)
       .update('unplugin-keywords/public/v3\0')
       .update(input)
       .digest('hex');
     return publicTokenFromDigest(digest);
   };
+};
 
 // Fisher-Yates based deterministic shuffle
 const shuffle = (str: string, secret: string, salt: string): string => {
@@ -141,6 +152,7 @@ export const createCounter = (
   secret: string,
   occupied?: (token: string) => boolean,
 ): Hasher => {
+  checkSeed(secret);
   const next = createTokenSequence(secret, occupied);
   const values = new Map<string, string>();
   return (input) => {

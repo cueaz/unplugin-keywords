@@ -30,6 +30,7 @@ const debugSuffix = (key: string): string =>
   );
 
 interface PendingPropertyCheck extends ObjectKeyword {
+  readonly constraint: number;
   readonly id: string;
   readonly graph: ObjectPropertyGraph;
   readonly fixed: ReadonlyMap<string, readonly number[]>;
@@ -86,6 +87,8 @@ export class KeywordAllocation {
   readonly #baseTokens = new Set<string>();
   readonly #debugTokens = new Set<string>();
   readonly #skipped = new Set<string>();
+  #nextConstraint = 0;
+  #skippedRevision = 0;
   readonly #values = {
     local: new Map<string, string>(),
     public: new Map<string, string>(),
@@ -125,9 +128,16 @@ export class KeywordAllocation {
       for (const { namespace, key } of object.keywords)
         addIndex(keywords[namespace], key, index);
     }
+    const constraints = new Map<string, number>();
     for (const namespace of ['local', 'public'] as const) {
       for (const [key, objects] of keywords[namespace]) {
-        const check = { id, namespace, key, graph, fixed, objects };
+        const signature = objects.join(',');
+        let constraint = constraints.get(signature);
+        if (constraint === undefined) {
+          constraint = this.#nextConstraint++;
+          constraints.set(signature, constraint);
+        }
+        const check = { constraint, id, namespace, key, graph, fixed, objects };
         const value = this.#values[namespace].get(key);
         if (value !== undefined) {
           verifyProperty(check, value);
@@ -229,7 +239,12 @@ export class KeywordAllocation {
     for (const key of [...keys.raw].sort()) this.value('raw', key);
     for (const key of [...keys.public].sort()) this.value('public', key);
     if (strategy === 'prefix') this.#assignPrefixes(keys.local);
-    else for (const key of [...keys.local].sort()) this.addLocal(key);
+    else {
+      // Proofs belong to this finalized graph only. Removing a skipped token
+      // preserves a proof, adding one invalidates it for every other group.
+      const exclusions = new Map<string, number>();
+      for (const key of [...keys.local].sort()) this.#allocate(key, exclusions);
+    }
     this.#complete = true;
     this.#modules.clear();
     this.#properties.local.clear();
@@ -238,20 +253,56 @@ export class KeywordAllocation {
   }
 
   addLocal(key: string): string {
+    return this.#allocate(key);
+  }
+
+  #allocate(key: string, exclusions?: Map<string, number>): string {
     const current = this.#values.local.get(key);
     if (current !== undefined) return this.#emitted('local', key, current);
-    for (const candidate of this.#skipped) {
-      if (this.#baseTokens.has(candidate)) this.#skipped.delete(candidate);
-      else if (this.#canAssign(key, candidate)) {
-        this.#skipped.delete(candidate);
-        return this.#save('local', key, candidate);
+    if (this.#complete)
+      throw new KeywordError(
+        'INVALID_MODULE',
+        'Cannot extend a finalized allocation.',
+      );
+    const checks = this.#properties.local.get(key);
+    const group =
+      exclusions && checks
+        ? Array.from(checks, (check) => check.constraint).join(',')
+        : undefined;
+    let reusable = group !== undefined;
+    const rejectedByShape = (candidate: string) => {
+      if (checks)
+        for (const check of checks)
+          if (propertyCollision(check, candidate)) return true;
+      return false;
+    };
+    if (
+      group === undefined ||
+      exclusions?.get(group) !== this.#skippedRevision
+    ) {
+      for (const candidate of this.#skipped) {
+        if (this.#baseTokens.has(candidate)) this.#skipped.delete(candidate);
+        else if (this.#canAssign(key, candidate)) {
+          this.#skipped.delete(candidate);
+          return this.#save('local', key, candidate);
+        } else if (reusable && !rejectedByShape(candidate)) {
+          // A debug suffix depends on the individual keyword.
+          reusable = false;
+        }
       }
     }
     for (;;) {
       const candidate = this.#local();
-      if (this.#canAssign(key, candidate))
+      if (this.#canAssign(key, candidate)) {
+        if (reusable && group !== undefined)
+          exclusions?.set(group, this.#skippedRevision);
         return this.#save('local', key, candidate);
-      if (!this.#baseTokens.has(candidate)) this.#skipped.add(candidate);
+      }
+      if (!this.#baseTokens.has(candidate)) {
+        this.#skipped.add(candidate);
+        this.#skippedRevision++;
+        if (reusable && !rejectedByShape(candidate)) reusable = false;
+      }
     }
   }
 

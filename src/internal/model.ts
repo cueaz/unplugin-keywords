@@ -22,11 +22,11 @@ export interface ObjectKeyword {
   readonly key: string;
 }
 
-export interface ObjectPropertyGraph {
+export interface ObjectPropertyGraph<Key = ObjectKeyword> {
   readonly file: string;
   readonly objects: readonly {
     readonly fixed: readonly string[];
-    readonly keywords: readonly ObjectKeyword[];
+    readonly keywords: readonly Key[];
     readonly spreadInto: readonly number[];
     readonly file?: string;
     readonly line?: number;
@@ -34,17 +34,19 @@ export interface ObjectPropertyGraph {
   }[];
 }
 
+export const pendingKeyword = /unplugin-keywords:pending:[a-f0-9]{64}/;
 export const producerMarker = '\0unplugin-keywords/';
 
 export function assertKeyword(key: unknown): asserts key is string {
   if (
     typeof key !== 'string' ||
     !key.isWellFormed() ||
+    pendingKeyword.test(key) ||
     key.includes(producerMarker)
   ) {
     throw new KeywordError(
       'INVALID_KEYWORD',
-      'Expected well-formed keyword text without a reserved declaration marker.',
+      'Expected well-formed keyword text without a reserved internal marker.',
     );
   }
 }

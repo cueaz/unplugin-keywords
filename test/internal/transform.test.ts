@@ -13,6 +13,20 @@ import {
 } from '../../src/internal/transform.js';
 
 describe('internal/transform', () => {
+  it('invalidates mutable copy proofs on direct eval and keeps CommonJS validation', () => {
+    const source =
+      "import * as K from '~keywords';const a={q:1};eval('void 0');export default {...a,[K.x]:2}";
+    expect(
+      transformWithBindings(source, 'entry.js')?.objectChecks,
+    ).toBeUndefined();
+    expect(
+      transformWithBindings(source.replace('eval', 'log'), 'entry.js')
+        ?.objectChecks,
+    ).toBeDefined();
+    expect(() =>
+      transformWithBindings(`${source};require('~keywords')`, 'entry.js'),
+    ).toThrow(/CommonJS/);
+  });
   it('uses the same runtime bindings in both modes and keeps type-only keys in declarations', () => {
     const source = `
       import * as K from '~keywords';

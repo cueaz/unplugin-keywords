@@ -36,6 +36,7 @@ import {
   parseKeywordModule,
 } from './modules.js';
 import {
+  collectLocalExports,
   collectObjectPropertyChecks,
   isExpressionWrapper,
 } from './object-properties.js';
@@ -44,6 +45,7 @@ import {
   jsxSourceFile,
   typedSourceFile,
 } from './source-id.js';
+import { staticString } from './static-string.js';
 import { prepareVueBindings } from './vue-keyword-bindings.js';
 
 export type { KeywordSet } from './model.js';
@@ -59,6 +61,7 @@ export interface TransformResult {
   readonly keywords: KeywordSet;
 }
 interface BindingTransformResult extends TransformResult {
+  readonly forwarded: readonly [string, ObjectKeyword][];
   readonly objectChecks: ObjectPropertyGraph | undefined;
   readonly runtimeKeywords: KeywordSet;
 }
@@ -97,23 +100,6 @@ function fail(
     frame: path.buildCodeFrameError(message).message,
   });
 }
-
-const staticString = (node: t.Node): string | undefined => {
-  const expressions = [node];
-  const parts: string[] = [];
-  while (expressions.length) {
-    const part = expressions.pop()!;
-    if (t.isStringLiteral(part)) parts.push(part.value);
-    else if (t.isTemplateLiteral(part) && !part.expressions.length) {
-      const value = part.quasis[0]?.value.cooked;
-      if (value == null) return undefined;
-      parts.push(value);
-    } else if (t.isBinaryExpression(part, { operator: '+' }))
-      expressions.push(part.right, part.left);
-    else return undefined;
-  }
-  return parts.join('');
-};
 
 const indexedTypeKeys = (query: NodePath<t.TSTypeQuery>) => {
   const index = query.parentPath;
@@ -221,6 +207,7 @@ const analyze = (
       keyword?: string;
     }[] = [],
     seen = new Set<t.Node>();
+  const forwarded: [string, ObjectKeyword][] = [];
   const objectKeywords = new Map<t.Node, ObjectKeyword>();
   const objects: NodePath<t.ObjectExpression>[] = [];
   let hasDirectEval = false;
@@ -243,8 +230,25 @@ const analyze = (
     if (!imported.typeOnly && !imported.ambient && !seen.has(path.node)) {
       seen.add(path.node);
       occurrences.push({ path, imported, key, kind });
-      if (collectProperties && kind === 'value' && imported.namespace !== 'raw')
-        objectKeywords.set(path.node, { namespace: imported.namespace, key });
+      if (
+        kind === 'export' &&
+        imported.namespace !== 'raw' &&
+        path.parentPath?.isExportSpecifier()
+      ) {
+        const name = path.parentPath.node.exported;
+        forwarded.push([
+          t.isIdentifier(name) ? name.name : name.value,
+          { namespace: imported.namespace, key },
+        ]);
+      }
+      if (
+        collectProperties &&
+        kind === 'value' &&
+        imported.namespace !== 'raw'
+      ) {
+        const binding: ObjectKeyword = { namespace: imported.namespace, key };
+        objectKeywords.set(path.node, binding);
+      }
     }
   };
   const statements = program.get('body');
@@ -357,6 +361,18 @@ const analyze = (
             'A deferred route exports only its default value.',
           );
         inventory.add(route.namespace, route.keyword ?? key);
+        if (
+          !ambient &&
+          route.namespace !== 'raw' &&
+          statement.node.exportKind !== 'type' &&
+          specifier.exportKind !== 'type'
+        ) {
+          const name = specifier.exported;
+          forwarded.push([
+            t.isIdentifier(name) ? name.name : name.value,
+            { namespace: route.namespace, key: route.keyword ?? key },
+          ]);
+        }
       }
       if (!ambient)
         exports.push({
@@ -502,10 +518,6 @@ const analyze = (
       checkTarget(path.get('expression'));
     },
     ...(objectKeywords.size && {
-      CallExpression(path: NodePath<t.CallExpression>) {
-        const callee = path.get('callee');
-        if (callee.isIdentifier({ name: 'eval' })) hasDirectEval = true;
-      },
       ObjectExpression(path: NodePath<t.ObjectExpression>) {
         objects.push(path);
       },
@@ -617,6 +629,11 @@ const analyze = (
     },
     CallExpression(path) {
       if (
+        t.isIdentifier(path.node.callee, { name: 'eval' }) &&
+        !path.scope.getBinding('eval')
+      )
+        hasDirectEval = true;
+      if (
         !t.isIdentifier(path.node.callee, { name: 'require' }) ||
         path.scope.getBinding('require')
       )
@@ -633,8 +650,13 @@ const analyze = (
         );
     },
   });
+  if (objectKeywords.size)
+    collectLocalExports(program, objectKeywords, (name, key) =>
+      forwarded.push([name, key]),
+    );
   return {
     keywords: inventory.keywords,
+    forwarded,
     relevant,
     imports,
     exports,
@@ -1088,6 +1110,7 @@ const compile = (
           code: result.code ?? '',
           map: result.map ? JSON.stringify(result.map) : null,
           keywords: analysis.keywords,
+          forwarded: analysis.forwarded,
           runtimeKeywords: runtime,
           objectChecks: analysis.objectChecks,
         }

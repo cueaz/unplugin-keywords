@@ -6,6 +6,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { KeywordAllocation } from '../../src/internal/allocation.js';
+import { checkForwardedProperties } from '../../src/internal/forwarded-properties.js';
 import { createCounter, createHasher } from '../../src/internal/hash.js';
 import { emptyKeywords } from '../../src/internal/model.js';
 import {
@@ -14,6 +15,149 @@ import {
 } from '../../src/internal/transform.js';
 
 describe('allocation and semantic boundaries', () => {
+  it('links each importer once when a second path through a cycle supplies a late binding', async () => {
+    const plan = new KeywordAllocation('cycle', false);
+    const fixed = createCounter('cycle')('field');
+    const reads = new Map<string, number>();
+    const modules = new Map([
+      ['origin', { code: '', importers: ['entry', 'bridge'], importedIds: [] }],
+      [
+        'bridge',
+        {
+          code: "export {x as late} from 'origin'; export * from 'entry';",
+          importers: ['entry'],
+          importedIds: ['origin', 'entry'],
+        },
+      ],
+      [
+        'entry',
+        {
+          code: `import 'origin'; import {late} from 'bridge'; export const result = {[late]:1, ${fixed}:2};`,
+          importers: ['bridge'],
+          importedIds: ['origin', 'bridge'],
+        },
+      ],
+    ]);
+    await checkForwardedProperties(
+      plan,
+      new Map([['origin', [['x', { namespace: 'local', key: 'field' }]]]]),
+      (id) => {
+        const module = modules.get(id);
+        if (!module) return null;
+        return {
+          ...module,
+          get code() {
+            reads.set(id, (reads.get(id) ?? 0) + 1);
+            return module.code;
+          },
+        };
+      },
+      async (source) => source,
+    );
+    expect(Object.fromEntries(reads)).toEqual({ entry: 1, bridge: 1 });
+    expect(plan.addLocal('field')).not.toBe(fixed);
+  });
+
+  it('bounds candidate retries for keywords sharing multiple objects and modules', () => {
+    const keys = emptyKeywords();
+    const counter = createCounter('retry');
+    const fixed = Array.from({ length: 128 }, (_, i) => counter(String(i)));
+    const keywords = fixed.map((_, i) => ({
+      namespace: 'local' as const,
+      key: `field${i}`,
+    }));
+    for (const { key } of keywords) keys.local.add(key);
+    let visits = 0;
+    const plan = new KeywordAllocation('retry', false);
+    plan.setObjectChecks('b', {
+      file: 'b',
+      objects: [{ fixed: [], keywords, spreadInto: [] }],
+    });
+    plan.setObjectChecks('a', {
+      file: 'a',
+      objects: [
+        { fixed: [], keywords, spreadInto: [] },
+        {
+          fixed,
+          keywords,
+          get spreadInto() {
+            visits++;
+            return [];
+          },
+        },
+      ],
+    });
+    plan.complete(keys, 'counter');
+    expect(visits).toBeLessThan(8 * fixed.length);
+    for (const { key } of keywords)
+      expect(fixed).not.toContain(plan.value('local', key));
+  });
+
+  it.each([true, false])(
+    'matches uncached allocation across overlapping constraints (debug %s)',
+    (debug) => {
+      for (let trial = 0; trial < 20; trial++) {
+        const seed = `constraints-${trial}`;
+        const next = createCounter(seed);
+        const keys = emptyKeywords();
+        const names = Array.from({ length: 48 }, (_, i) => `k${i}`).sort();
+        const tokens = names.map((name) => next(name));
+        const cached = new KeywordAllocation(seed, debug);
+        const reference = new KeywordAllocation(seed, debug);
+        for (const name of names) keys.local.add(name);
+        for (let index = 0; index < 4; index++) {
+          const file = `module${index}`;
+          const graph = {
+            file,
+            objects: [0, 1, 2].map((slot) => ({
+              fixed: tokens
+                .filter((_, i) => (i + slot + trial) % (index + 2) === 0)
+                .concat(`${tokens[slot]}.${names[trial]}`),
+              keywords: names
+                .filter((_, i) => (i + index) % 4 !== slot)
+                .map((key) => ({ namespace: 'local' as const, key })),
+              spreadInto: slot === 0 ? [1] : [],
+            })),
+          };
+          cached.setObjectChecks(file, graph);
+          reference.setObjectChecks(file, graph);
+        }
+        cached.complete(keys, 'counter');
+        for (const name of names) reference.addLocal(name);
+        expect(cached.serialize()).toBe(reference.serialize());
+      }
+    },
+  );
+
+  it('retries debug-only exclusions for other members of the same object', () => {
+    const keys = emptyKeywords();
+    keys.local.add('a');
+    keys.local.add('b');
+    const first = createCounter('retry')('a');
+    const plan = new KeywordAllocation('retry', false);
+    plan.setObjectChecks('a', {
+      file: 'a',
+      objects: [
+        {
+          fixed: [`${first}.a`],
+          keywords: [...keys.local].map((key) => ({ namespace: 'local', key })),
+          spreadInto: [],
+        },
+      ],
+    });
+    plan.complete(keys, 'counter');
+    expect(plan.value('local', 'b')).toBe(first);
+  });
+
+  it('rejects reserved late markers during collection', () => {
+    const name = `unplugin-keywords:pending:${'0'.repeat(64)}`;
+    expect(() =>
+      extractKeywords(
+        `import * as R from '~keywords/raw'; console.log(R['${name}']);`,
+        'file.js',
+      ),
+    ).toThrow(/INVALID_KEYWORD/);
+  });
   it.each(['counter', 'prefix'] as const)(
     'finalizes %s keys independently of load order and skips same-object fixed keys',
     (strategy) => {
