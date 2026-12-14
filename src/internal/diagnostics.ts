@@ -28,6 +28,13 @@ export interface SourceLocation {
   readonly column?: number;
 }
 
+const printable = (text: string, multiline = false) =>
+  text.replace(/[\p{Cc}\p{Bidi_Control}\u2028\u2029]/gu, (character) =>
+    multiline && (character === '\n' || character === '\t')
+      ? character
+      : `\\u${character.charCodeAt(0).toString(16).padStart(4, '0')}`,
+  );
+
 export class KeywordError extends Error {
   readonly category: (typeof diagnosticDefinitions)[DiagnosticCode];
   readonly location: SourceLocation | undefined;
@@ -43,14 +50,16 @@ export class KeywordError extends Error {
   ) {
     const location = details.location;
     const label = location
-      ? `${location.file}${location.line === undefined ? '' : `:${location.line}:${(location.column ?? 0) + 1}`}`
+      ? `${printable(location.file)}${location.line === undefined ? '' : `:${location.line}:${(location.column ?? 0) + 1}`}`
       : '';
     const maximumFrameCharacters = 8192;
-    const frame = details.frame
-      ?.slice(0, maximumFrameCharacters)
-      .toWellFormed();
+    const frame =
+      details.frame &&
+      printable(details.frame.slice(0, maximumFrameCharacters), true)
+        .slice(0, maximumFrameCharacters)
+        .toWellFormed();
     super(
-      `[${code}] ${detail}${label ? ` (${label})` : ''}${frame ? `\n${frame}` : ''}`,
+      `[${code}] ${printable(detail)}${label ? ` (${label})` : ''}${frame ? `\n${frame}` : ''}`,
       { cause: details.cause },
     );
     this.name = 'KeywordError';

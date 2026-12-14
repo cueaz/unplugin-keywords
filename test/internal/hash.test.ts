@@ -13,6 +13,13 @@ import {
 } from '../../src/internal/hash.js';
 
 describe('internal/hash', () => {
+  it.each(['a\0', '\uD800'])(
+    'rejects ambiguous seeds at both API entry points',
+    (secret) => {
+      expect(() => createHasher(secret)).toThrow(/INVALID_OPTIONS/);
+      expect(() => createCounter(secret)).toThrow(/INVALID_OPTIONS/);
+    },
+  );
   it('matches independent vectors for UTF-8 inputs and nine base62 digits', () => {
     // Vectors calculated independently with Python hmac and integer divmod.
     expect(createHasher('fixture-key')('field')).toBe('b4XjqtKvT');

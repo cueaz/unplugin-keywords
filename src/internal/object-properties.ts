@@ -5,7 +5,7 @@
  */
 
 import { type NodePath, types as t } from '@babel/core';
-import type { ObjectKeyword, ObjectPropertyGraph } from './model.js';
+import type { ObjectPropertyGraph } from './model.js';
 
 export const isExpressionWrapper = (path: NodePath): boolean =>
   path.isParenthesizedExpression() ||
@@ -134,13 +134,133 @@ const constantExpression = (path: NodePath): NodePath => {
   return expression;
 };
 
-interface ObjectShape {
+// Use the same binding and wrapper rules for property keys and module boundaries.
+export function collectLocalExports<Key>(
+  program: NodePath<t.Program>,
+  keys: ReadonlyMap<t.Node, Key>,
+  publish: (name: string, key: Key) => void,
+) {
+  const forward = (name: string, value: NodePath) => {
+    const key = keys.get(constantExpression(value).node);
+    if (key) publish(name, key);
+  };
+  for (const statement of program.get('body')) {
+    if (statement.isExportDefaultDeclaration()) {
+      forward('default', statement.get('declaration'));
+      continue;
+    }
+    if (
+      !statement.isExportNamedDeclaration() ||
+      statement.node.source ||
+      statement.node.exportKind === 'type'
+    )
+      continue;
+    const declaration = statement.get('declaration');
+    if (declaration.isVariableDeclaration({ kind: 'const' })) {
+      for (const item of declaration.get('declarations')) {
+        const id = item.get('id');
+        if (id.isIdentifier()) forward(id.node.name, id);
+      }
+    }
+    for (const item of statement.get('specifiers')) {
+      if (!item.isExportSpecifier() || item.node.exportKind === 'type')
+        continue;
+      const name = item.node.exported;
+      forward(t.isIdentifier(name) ? name.name : name.value, item.get('local'));
+    }
+  }
+}
+
+// A data read cannot invalidate the source. Calls, writes, accessors and
+// unknown descriptors must still terminate the snapshot proof.
+const readsOwnData = (
+  reference: NodePath,
+  object: t.ObjectExpression,
+): boolean => {
+  const member = reference.parentPath;
+  if (
+    !member?.isMemberExpression() ||
+    reference.key !== 'object' ||
+    member.node.computed ||
+    !t.isIdentifier(member.node.property)
+  )
+    return false;
+  const use = wrappedReference(member);
+  if (!use.parentPath?.isVariableDeclarator() || use.key !== 'init')
+    return false;
+  const name = member.node.property.name;
+  for (let index = object.properties.length - 1; index >= 0; index--) {
+    const property = object.properties[index]!;
+    if (t.isSpreadElement(property) || property.computed) return false;
+    if (
+      t.isIdentifier(property.key, { name }) ||
+      t.isStringLiteral(property.key, { value: name })
+    )
+      return t.isObjectProperty(property) && name !== '__proto__';
+  }
+  return false;
+};
+
+// Deliberately avoid evaluating arbitrary code or expanding alias DAGs.
+const literalProperty = (input: NodePath): string | undefined => {
+  let budget = 256;
+  const visit = (
+    path: NodePath,
+  ): string | number | bigint | boolean | null | undefined => {
+    if (--budget < 0) return;
+    const key = constantExpression(path);
+    if (
+      key.isStringLiteral() ||
+      key.isBooleanLiteral() ||
+      key.isNumericLiteral()
+    )
+      return key.node.value;
+    if (key.isNullLiteral()) return null;
+    if (key.isBigIntLiteral()) return BigInt(key.node.value);
+    if (key.isConditionalExpression()) {
+      const test = visit(key.get('test'));
+      if (test !== undefined)
+        return visit(key.get(test ? 'consequent' : 'alternate'));
+    }
+    if (key.isBinaryExpression({ operator: '+' })) {
+      const left = visit(key.get('left'));
+      const right = visit(key.get('right'));
+      if (left === undefined || right === undefined) return;
+      if (typeof left === 'string' || typeof right === 'string')
+        return String(left) + String(right);
+      if (typeof left === 'bigint' || typeof right === 'bigint')
+        return typeof left === 'bigint' && typeof right === 'bigint'
+          ? left + right
+          : undefined;
+      return Number(left) + Number(right);
+    }
+    if (key.isTemplateLiteral()) {
+      const expressions = key.get('expressions');
+      let value = '';
+      for (const [index, quasi] of key.node.quasis.entries()) {
+        if (quasi.value.cooked == null) return;
+        value += quasi.value.cooked;
+        if (index < expressions.length) {
+          const part = visit(expressions[index]!);
+          if (part === undefined) return;
+          value += String(part);
+        }
+      }
+      return value;
+    }
+    return undefined;
+  };
+  const value = visit(input);
+  return value === undefined ? undefined : String(value);
+};
+
+interface ObjectShape<Key> {
   node: t.ObjectExpression | t.ClassBody;
   hasEffectfulGetter: boolean;
   fixed: Set<string>;
-  keywords: Set<ObjectKeyword>;
-  spreads: Set<ObjectShape>;
-  spreadInto: Set<ObjectShape>;
+  keywords: Set<Key>;
+  spreads: Set<ObjectShape<Key>>;
+  spreadInto: Set<ObjectShape<Key>>;
 }
 
 const effectfulGetter = (member: t.ObjectMember | t.SpreadElement): boolean => {
@@ -160,7 +280,9 @@ const effectfulGetter = (member: t.ObjectMember | t.SpreadElement): boolean => {
   );
 };
 
-const propertyShape = (node: ObjectShape['node']): ObjectShape => ({
+const propertyShape = <Key>(
+  node: ObjectShape<Key>['node'],
+): ObjectShape<Key> => ({
   node,
   hasEffectfulGetter:
     t.isObjectExpression(node) && node.properties.some(effectfulGetter),
@@ -170,14 +292,14 @@ const propertyShape = (node: ObjectShape['node']): ObjectShape => ({
   spreadInto: new Set(),
 });
 
-export const collectObjectPropertyChecks = (
+export const collectObjectPropertyChecks = <Key>(
   objects: readonly NodePath<t.ObjectExpression>[],
   classes: readonly NodePath<t.ClassBody>[],
-  keywordKeys: ReadonlyMap<t.Node, ObjectKeyword>,
+  keywordKeys: ReadonlyMap<t.Node, Key>,
   staticString: (node: t.Node) => string | undefined,
   file: string,
   hasDirectEval: boolean,
-): ObjectPropertyGraph | undefined => {
+): ObjectPropertyGraph<Key> | undefined => {
   if (!keywordKeys.size) return undefined;
 
   const objectMethod = (
@@ -202,8 +324,8 @@ export const collectObjectPropertyChecks = (
     return literal.isObjectExpression() ? literal : undefined;
   };
 
-  const assignments = new WeakMap<t.CallExpression, ObjectShape>();
-  const spreadSnapshots = new WeakMap<t.Node, ObjectShape>();
+  const assignments = new WeakMap<t.CallExpression, ObjectShape<Key>>();
+  const spreadSnapshots = new WeakMap<t.Node, ObjectShape<Key>>();
   const spreadBindings = new Map<t.Identifier, boolean>();
   const canOnlySpread = (root: ConstBinding): boolean => {
     const visited = new Set([root]);
@@ -239,7 +361,7 @@ export const collectObjectPropertyChecks = (
         reference.isExportNamedDeclaration() ||
         reference.parentPath?.isExportSpecifier(),
     );
-  const spreadObject = (argument: NodePath): ObjectShape | undefined => {
+  const spreadObject = (argument: NodePath): ObjectShape<Key> | undefined => {
     let source = unwrap(argument);
     const visited = new Set<t.Identifier>();
     for (;;) {
@@ -276,30 +398,29 @@ export const collectObjectPropertyChecks = (
     }
     return undefined;
   };
-  const shapes = new Map<t.ObjectExpression, ObjectShape>();
-  const shapeOf = (node: t.ObjectExpression): ObjectShape => {
+  const shapes = new Map<t.ObjectExpression, ObjectShape<Key>>();
+  const shapeOf = (node: t.ObjectExpression): ObjectShape<Key> => {
     const known = shapes.get(node);
     if (known) return known;
-    const shape = propertyShape(node);
+    const shape = propertyShape<Key>(node);
     shapes.set(node, shape);
     return shape;
   };
 
-  const candidates = new Set<ObjectShape>();
-  const linkCopy = (source: ObjectShape, destination: ObjectShape): void => {
+  const candidates = new Set<ObjectShape<Key>>();
+  const linkCopy = (
+    source: ObjectShape<Key>,
+    destination: ObjectShape<Key>,
+  ): void => {
     destination.spreads.add(source);
     source.spreadInto.add(destination);
   };
   const fixedName = (key: NodePath, computed: boolean): string | undefined => {
     if (!computed && key.isIdentifier()) return key.node.name;
-    if (!key.isBinaryExpression({ operator: '+' }))
-      return staticString(key.node);
-    const left = staticString(constantExpression(key.get('left')).node);
-    const right = staticString(constantExpression(key.get('right')).node);
-    return left === undefined || right === undefined ? undefined : left + right;
+    return staticString(key.node) ?? literalProperty(key);
   };
   const propertyKey = (
-    shape: ObjectShape,
+    shape: ObjectShape<Key>,
     keyPath: NodePath,
     computed: boolean,
   ) => {
@@ -319,22 +440,25 @@ export const collectObjectPropertyChecks = (
     target: boolean,
   ): boolean =>
     object.get('properties').every((member) => {
-      if (member.isSpreadElement()) return false;
-      if (member.isObjectMethod() && member.node.kind !== 'method') {
-        if (target || effectfulGetter(member.node)) return false;
-      }
-      const computed = member.node.computed ?? false;
-      const key = member.get('key');
-      const expression = computed ? constantExpression(key) : key;
-      if (keywordKeys.has(expression.node)) return true;
-      const name = fixedName(expression, computed);
-      return name !== undefined && name !== '__proto__';
+      // A spread has already materialized own data properties by the time
+      // assign runs. Its known copy edges are linked in the object pass.
+      if (member.isSpreadElement()) return true;
+      if (member.isObjectMethod())
+        return (
+          member.node.kind === 'method' ||
+          (!target && !effectfulGetter(member.node))
+        );
+      // Unknown computed names cannot erase the other known copy edges.
+      return (
+        member.node.computed ||
+        fixedName(member.get('key'), false) !== '__proto__'
+      );
     });
 
   const copyAssignment = (
     target: NodePath,
-    previous: ObjectShape,
-  ): ObjectShape | undefined => {
+    previous: ObjectShape<Key>,
+  ): ObjectShape<Key> | undefined => {
     const call = target.parentPath;
     if (
       !call?.isCallExpression() ||
@@ -351,7 +475,7 @@ export const collectObjectPropertyChecks = (
       )
     )
       return;
-    const shape = propertyShape(previous.node);
+    const shape = propertyShape<Key>(previous.node);
     assignments.set(call.node, shape);
     linkCopy(previous, shape);
     for (const source of sources) linkCopy(shapeOf(source.node), shape);
@@ -388,6 +512,8 @@ export const collectObjectPropertyChecks = (
         spreadSnapshots.set(reference.node, shape);
         continue;
       }
+      if (shape.node === object.node && readsOwnData(reference, object.node))
+        continue;
       const call = reference.parentPath;
       if (!call?.isCallExpression() || !startsStatement(call)) break;
       canAssign ??= staticAssignProperties(object, true);
@@ -411,9 +537,36 @@ export const collectObjectPropertyChecks = (
       propertyKey(shape, property.get('key'), property.node.computed ?? false);
     }
   }
+  // Inherited static and instance properties travel along disjoint edges.
+  // Allocate shapes before linking so declaration order is irrelevant.
+  const classShapes = new Map(
+    classes.map(({ node }) => [
+      node,
+      {
+        instance: propertyShape<Key>(node),
+        statics: propertyShape<Key>(node),
+      },
+    ]),
+  );
   for (const body of classes) {
-    const instance = propertyShape(body.node);
-    const statics = propertyShape(body.node);
+    const { instance, statics } = classShapes.get(body.node)!;
+    const owner = body.parentPath;
+    if (owner.isClass() && owner.node.superClass) {
+      const parent = constantExpression(owner.get('superClass') as NodePath);
+      const binding = parent.isIdentifier()
+        ? parent.scope.getBinding(parent.node.name)
+        : undefined;
+      const base = parent.isClassExpression()
+        ? parent
+        : binding?.constant
+          ? binding.path
+          : undefined;
+      const inherited = base?.isClass() && classShapes.get(base.node.body);
+      if (inherited) {
+        linkCopy(inherited.instance, instance);
+        linkCopy(inherited.statics, statics);
+      }
+    }
     for (const member of body.get('body')) {
       if (
         !member.isClassMethod() &&

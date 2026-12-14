@@ -15,6 +15,9 @@ export interface Options {
   exportMap?: boolean | string;
 }
 
+export const validSecret = (secret: unknown): secret is string =>
+  typeof secret === 'string' && secret.isWellFormed() && !secret.includes('\0');
+
 export function validateOptions(options: unknown): asserts options is Options {
   if (
     typeof options !== 'object' ||
@@ -25,12 +28,11 @@ export function validateOptions(options: unknown): asserts options is Options {
     typeof options.isDev !== 'boolean' ||
     !('secret' in options) ||
     !Object.hasOwn(options, 'secret') ||
-    typeof options.secret !== 'string' ||
-    !options.secret.isWellFormed()
+    !validSecret(options.secret)
   ) {
     throw new KeywordError(
       'INVALID_OPTIONS',
-      'Expected a boolean isDev and a well-formed string secret.',
+      'Expected a boolean isDev and a well-formed string secret without NUL characters.',
     );
   }
   if ('exportMap' in options && !Object.hasOwn(options, 'exportMap'))
