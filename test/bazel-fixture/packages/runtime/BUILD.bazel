@@ -1,11 +1,15 @@
 load("@aspect_rules_js//js:defs.bzl", "js_run_binary")
+load("@npm//:defs.bzl", "npm_link_all_packages")
 load("@unplugin_keywords//bazel:defs.bzl", "keyword_ts_project")
+
+npm_link_all_packages(name = "node_modules")
 
 keyword_ts_project(
     name = "lib",
     srcs = ["lib.mts"],
     declaration_map = True,
     tsconfig = "//config:shared",
+    deps = [":node_modules/fixture-facade"],
 )
 
 keyword_ts_project(
@@ -15,7 +19,7 @@ keyword_ts_project(
     tsconfig = "//config:shared",
     deps = [
         ":lib",
-        "//:node_modules/fixture-facade",
+        ":node_modules/fixture-facade",
     ],
 )
 

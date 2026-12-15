@@ -20,7 +20,6 @@ _KeywordDependenciesInfo = provider(
     doc = "Public keyword interfaces reachable through rule dependencies.",
     fields = {
         "sources": "First-party sources for the editor only.",
-        "npm": "Store files not yet covered by a project summary.",
         "editor_npm": "Transitive npm summaries independent of TypeScript compilation.",
         "manifests": "A depset of public keyword manifests.",
         "declaration_trees": "A depset of declared directories with TypeScript declaration inputs.",
@@ -30,7 +29,7 @@ _KeywordDependenciesInfo = provider(
 _KeywordInputsInfo = provider(
     doc = "Shared dependency inputs for type generation, declaration validation and the editor.",
     fields = {
-        "manifests": "Dependency manifests including the local npm batch.",
+        "manifests": "Public manifests and shared npm summaries.",
         "declaration_trees": "Generated declaration directories.",
         "editor_npm": "Only npm summaries, including those behind project boundaries.",
     },
@@ -41,29 +40,48 @@ def _declaration_path(file):
 
 _EDGES = ["deps", "srcs", "types", "library"]
 
-def _npm_files(target, ctx):
-    # A rules_js link points at a store, even for dev dependencies. Its public
-    # closure already accounts for cycles, aliases and platform selection.
-    # Do not propagate the aspect into the store's private dependency graph.
-    if NpmPackageStoreInfo in target:
-        return target[NpmPackageStoreInfo].transitive_files
-    src = getattr(ctx.rule.attr, "src", None) if ctx.rule else None
-    if type(src) == "Target" and NpmPackageStoreInfo in src:
-        return src[NpmPackageStoreInfo].transitive_files
-    return None
+_NpmSummaryInfo = provider(
+    doc = "Shared keyword summary for a configured rules_js package store.",
+    fields = {"manifests": "Zero or one summary for the installed closure."},
+)
 
-def _package_trees(edges):
-    # Filter once at the consuming boundary, after deduplication. Only declared
-    # package directories are inputs, never the node_modules symlinks.
-    files = depset(transitive = [edge.npm for edge in edges])
-    return depset([file for file in files.to_list() if file.is_directory])
+def _npm_summary_impl(target, ctx):
+    # Different workspace links can point at the same store. Only follow src
+    # to that owner. rules_js already resolves cycles and platform selection.
+    if NpmPackageStoreInfo not in target:
+        src = getattr(ctx.rule.attr, "src", None)
+        if type(src) == "Target" and NpmPackageStoreInfo in src and _NpmSummaryInfo in src:
+            return [src[_NpmSummaryInfo]]
+        return []
+
+    files = target[NpmPackageStoreInfo].transitive_files
+    trees = depset([file for file in files.to_list() if file.is_directory])
+    if not trees:
+        return [_NpmSummaryInfo(manifests = depset())]
+    summary = ctx.actions.declare_file("_keywords/" + target.label.name + "/npm.keywords.jsonl")
+    _run(ctx, ctx.attr._extract[DefaultInfo].files_to_run, summary, depset(), [summary], "KeywordNpm", npm_trees = trees)
+    return [_NpmSummaryInfo(manifests = depset([summary]))]
+
+_npm_summary = aspect(
+    implementation = _npm_summary_impl,
+    attr_aspects = ["src"],
+    required_providers = [[JsInfo], [NpmPackageStoreInfo]],
+    attrs = {"_extract": attr.label(executable = True, cfg = "exec", default = Label("//:keyword_extract"))},
+)
 
 def _keyword_dependencies_impl(target, ctx):
     edges = []
     sources = []
     trees = []
-    store = _npm_files(target, ctx)
-    if ctx.rule and store == None:
+    if _NpmSummaryInfo in target:
+        summary = target[_NpmSummaryInfo].manifests
+        return [_KeywordDependenciesInfo(
+            sources = depset(),
+            editor_npm = summary,
+            manifests = summary,
+            declaration_trees = depset(),
+        )]
+    if ctx.rule:
         for name in _EDGES:
             inputs = getattr(ctx.rule.attr, name, [])
             for dep in inputs if type(inputs) == "list" else [inputs]:
@@ -82,7 +100,6 @@ def _keyword_dependencies_impl(target, ctx):
     # Type checking stops at each project's validated public interface.
     if _KeywordInputsInfo in target:
         inputs = target[_KeywordInputsInfo]
-        packages = depset()
         editor_npm = inputs.editor_npm
         manifests = inputs.manifests
         declaration_trees = inputs.declaration_trees
@@ -90,13 +107,11 @@ def _keyword_dependencies_impl(target, ctx):
             manifests = depset([target[_KeywordPublicInfo].manifest])
             declaration_trees = depset()
     else:
-        packages = store if store != None else depset(transitive = [edge.npm for edge in edges])
         editor_npm = depset(transitive = [edge.editor_npm for edge in edges])
         manifests = depset(transitive = [edge.manifests for edge in edges])
         declaration_trees = depset(trees, transitive = [edge.declaration_trees for edge in edges])
     return [_KeywordDependenciesInfo(
         sources = depset(sources, transitive = [edge.sources for edge in edges]),
-        npm = packages,
         editor_npm = editor_npm,
         manifests = manifests,
         declaration_trees = declaration_trees,
@@ -105,6 +120,7 @@ def _keyword_dependencies_impl(target, ctx):
 _keyword_dependencies = aspect(
     implementation = _keyword_dependencies_impl,
     attr_aspects = _EDGES,
+    requires = [_npm_summary],
 )
 
 def _run(ctx, executable, output, files, outputs, mnemonic, extra_inputs = depset(), values = [], config_inputs = depset(), tools = [], declaration_trees = depset(), npm_trees = depset()):
@@ -132,19 +148,11 @@ def _run(ctx, executable, output, files, outputs, mnemonic, extra_inputs = depse
     )
 
 def _project_inputs(ctx):
-    # A source edit must not invalidate npm discovery. Consume the deduplicated
-    # trees once, before handing the summary to both sides of the tsc boundary.
     edges = [dep[_KeywordDependenciesInfo] for dep in ctx.attr.deps if _KeywordDependenciesInfo in dep]
-    packages = _package_trees(edges)
-    direct = []
-    if packages:
-        summary = ctx.actions.declare_file(ctx.label.name + ".npm.keywords.jsonl")
-        _run(ctx, ctx.attr._extract[DefaultInfo].files_to_run, summary, depset(), [summary], "KeywordNpm", npm_trees = packages)
-        direct.append(summary)
     return _KeywordInputsInfo(
-        manifests = depset(direct, transitive = [edge.manifests for edge in edges]),
+        manifests = depset(transitive = [edge.manifests for edge in edges]),
         declaration_trees = depset(transitive = [edge.declaration_trees for edge in edges]),
-        editor_npm = depset(direct, transitive = [edge.editor_npm for edge in edges]),
+        editor_npm = depset(transitive = [edge.editor_npm for edge in edges]),
     )
 
 def _context_impl(ctx):
@@ -393,11 +401,10 @@ def _editor_manifest_impl(ctx):
     args.set_param_file_format("multiline")
     args.add_all(files)
     ctx.actions.write(ctx.outputs.sources, args)
-    packages = _package_trees(inputs)
     summaries = depset(transitive = [info.editor_npm for info in inputs])
     summary = ctx.outputs.packages
-    if packages or summaries:
-        _run(ctx, ctx.attr._extract[DefaultInfo].files_to_run, summary, summaries, [summary], "KeywordEditorNpm", npm_trees = packages)
+    if summaries:
+        _run(ctx, ctx.attr._extract[DefaultInfo].files_to_run, summary, summaries, [summary], "KeywordEditorNpm")
     else:
         ctx.actions.write(summary, "")
 
