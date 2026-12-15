@@ -22,9 +22,12 @@ import {
   mkdir,
   mkdtemp,
   open,
+  readdir,
   rename,
   rm,
+  rmdir,
   stat,
+  unlink,
   writeFile,
 } from 'node:fs/promises';
 import { availableParallelism } from 'node:os';
@@ -338,6 +341,47 @@ const linkUnavailable = (error: unknown): boolean =>
     (error as NodeJS.ErrnoException).code ?? '',
   );
 
+// Only callers holding the package publication lock may use recoverable
+// staging. A process can die before writing even the first payload byte.
+const stagePrefix = '.keywords-stage-';
+const stageMarker = '.unplugin-keywords-stage-v1';
+
+async function packageStage(directory: string) {
+  const stage = await mkdtemp(join(directory, stagePrefix));
+  await writeFile(join(stage, stageMarker), '', { flag: 'wx' });
+  return stage;
+}
+
+export async function discardInterruptedStages(directory: string) {
+  for (const entry of await readdir(directory, { withFileTypes: true })) {
+    if (
+      !entry.isDirectory() ||
+      !/^\.keywords-stage-[a-zA-Z0-9]{6}$/.test(entry.name)
+    )
+      continue;
+    const path = join(directory, entry.name);
+    const files = await readdir(path, { withFileTypes: true });
+    if (files.length) {
+      if (
+        !files.some((item) => item.name === stageMarker && item.isFile()) ||
+        !files.every(
+          (item) =>
+            item.isFile() &&
+            (item.name === stageMarker ||
+              /^(?:output|[0-9]+\.(?:next|previous))$/.test(item.name)),
+        )
+      )
+        continue;
+      const marker = join(path, stageMarker);
+      if ((await lstat(marker)).size !== 0) continue;
+      for (const item of files)
+        if (item.name !== stageMarker) await unlink(join(path, item.name));
+      await unlink(marker);
+    }
+    await rmdir(path);
+  }
+}
+
 /** A reader may keep referring to this content after the package is updated. */
 export const writeTextVersion = async (
   directory: string,
@@ -346,7 +390,7 @@ export const writeTextVersion = async (
 ): Promise<string> => {
   try {
     await mkdir(directory, { recursive: true, mode: 0o755 });
-    const staging = await mkdtemp(join(directory, '.keywords-'));
+    const staging = await packageStage(dirname(directory));
     try {
       const temporary = join(staging, 'output');
       await stageText(temporary, text, 0o644);
@@ -381,10 +425,13 @@ export const writeTextVersion = async (
 export const writeTextSet = async (
   directory: string,
   entries: ReadonlyMap<string, Text>,
+  lockedPackage = false,
 ): Promise<void> => {
   try {
     await mkdir(directory, { recursive: true, mode: 0o755 });
-    const staging = await mkdtemp(join(directory, '.keywords-'));
+    const staging = lockedPackage
+      ? await packageStage(directory)
+      : await mkdtemp(join(directory, '.keywords-'));
     let keepBackups = false;
     try {
       const outputs: { file: string; staged: string; backup?: string }[] = [];

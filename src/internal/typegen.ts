@@ -7,11 +7,13 @@
 import { createHash } from 'node:crypto';
 import { lstat } from 'node:fs/promises';
 import { basename, join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { publishDeclarations } from './declaration-publication.js';
 import { KeywordError } from './diagnostics.js';
 import { encodeIdentifier, toSafeVarName } from './encode.js';
 import {
   chunks,
+  discardInterruptedStages,
   fileDigest,
   isMissing,
   readText,
@@ -27,7 +29,7 @@ import {
   namespaces,
   producerMarker,
 } from './model.js';
-import type { SnapshotRetention } from './snapshot-retention.js';
+import { sweepSnapshots } from './snapshot-retention.js';
 
 function* declarationText(
   keywords: KeywordSnapshot[Namespace],
@@ -106,12 +108,41 @@ export const writeDeclarations = (
   return writeTextSet(directory, files);
 };
 
+interface History {
+  current: Commit | undefined;
+  previous: Commit | undefined;
+  stableManifest: string | undefined;
+}
+interface Commit {
+  changedAtMs: number;
+  text: string;
+  paths: Record<Namespace, string>;
+  workspace: string | null;
+}
+
+const priorRecord = `${declarationSnapshots}/.previous`;
+
+const roots = (
+  commits: (Pick<Commit, 'paths' | 'workspace'> | undefined)[],
+) => {
+  const live = new Set<string>();
+  for (const commit of commits) {
+    if (!commit) continue;
+    for (const ns of namespaces) live.add(basename(commit.paths[ns]));
+    if (commit.workspace) live.add(basename(commit.workspace));
+  }
+  return live;
+};
+
+// Uncoordinated readers open exports after reading package.json. Give them
+// a short handoff window without storing one snapshot per event in a burst.
+const handoffMs = 100;
 const publishSnapshot = async (
   directory: string,
+  history: History,
   keys: KeywordSnapshot,
   workspace: string | null,
   inventory?: KeywordSnapshot,
-  retention?: SnapshotRetention,
 ): Promise<void> => {
   const store = join(directory, declarationSnapshots);
   const paths = { local: '', public: '', raw: '' };
@@ -133,15 +164,21 @@ const publishSnapshot = async (
     workspace = `./${declarationSnapshots}/${version}`;
     files.set(workspaceManifest, manifestText(inventory));
   }
-  // A resolver that has read package.json keeps a coherent set of immutable
-  // declarations while a later publication updates the package's exports.
-  files.set('package.json', packageMetadata(paths, workspace));
-  await writeTextSet(directory, files);
-  if (retention) {
-    const current = new Set(namespaces.map((ns) => basename(paths[ns])));
-    if (workspace) current.add(basename(workspace));
-    await retention.committed(store, current);
+  const text = packageMetadata(paths, workspace);
+  const { current, previous } = history;
+  // Replaying a publication (including a restart) must not rotate history.
+  const rotating = current?.text !== text;
+  const prior = rotating ? current : previous;
+  if (prior) files.set(priorRecord, prior.text);
+  if (rotating && current && previous) {
+    const remaining = handoffMs - Math.max(0, Date.now() - current.changedAtMs);
+    if (remaining > 0) await delay(Math.ceil(remaining));
   }
+  files.set('package.json', text);
+  await writeTextSet(directory, files, true);
+  const live = roots([{ paths, workspace }, prior]);
+  if (!inventory && history.stableManifest) live.add(history.stableManifest);
+  await sweepSnapshots(store, live);
 };
 
 const existing = async (file: string) =>
@@ -227,6 +264,7 @@ const checkStable = async (
   const snapshot = join(directory, declarationSnapshots, digest + extension);
   if (!(await existing(snapshot))) refuseOwnership(file);
   await checkFile(snapshot, digest);
+  return digest + extension;
 };
 
 const snapshotDigest = (
@@ -238,25 +276,9 @@ const snapshotDigest = (
   return match?.[2] === extension ? match[1] : undefined;
 };
 
-// Run under the publisher lock, before creating any content-addressed files.
-// The canonical package metadata is the commit record for the stable copies.
-const committedWorkspace = async (
-  directory: string,
-  replaceWorkspace: boolean,
-  retention?: SnapshotRetention,
-): Promise<string | null | undefined> => {
-  const store = join(directory, declarationSnapshots);
-  const storeInfo = await existing(store);
-  if (storeInfo && !storeInfo.isDirectory()) refuseOwnership(store);
-  const file = join(directory, 'package.json');
+const readCommit = async (file: string): Promise<Commit | undefined> => {
   const info = await existing(file);
-  retention?.observe(info);
-  if (!info) {
-    for (const entry of Object.values(declarationEntries))
-      await checkStable(directory, entry);
-    if (replaceWorkspace) await checkStable(directory, workspaceManifest);
-    return undefined;
-  }
+  if (!info) return undefined;
   if (!info.isFile() || info.size > 4096) refuseOwnership(file);
   const text = await readText(file);
   let record: {
@@ -280,18 +302,51 @@ const committedWorkspace = async (
     text !== packageMetadata(paths, workspace)
   )
     return refuseOwnership(file);
+  for (const ns of namespaces)
+    if (!snapshotDigest(paths[ns], 'd.ts')) refuseOwnership(file);
+  return { text, paths, workspace, changedAtMs: info.ctimeMs };
+};
+
+// Check all stable copies before creating or reclaiming any versions.
+const committedPackage = async (
+  directory: string,
+  replaceWorkspace: boolean,
+) => {
+  const store = join(directory, declarationSnapshots);
+  const info = await existing(store);
+  if (info && !info.isDirectory()) refuseOwnership(store);
+  const current = await readCommit(join(directory, 'package.json'));
+  const previous = await readCommit(join(directory, priorRecord));
+  const live = roots([current, previous]);
   for (const ns of namespaces) {
-    const digest = snapshotDigest(paths[ns], 'd.ts');
-    if (!digest) refuseOwnership(file);
-    await checkStable(directory, declarationEntries[ns], digest);
+    const pending = await checkStable(
+      directory,
+      declarationEntries[ns],
+      snapshotDigest(current?.paths[ns], 'd.ts'),
+    );
+    if (pending) live.add(pending);
   }
-  if (replaceWorkspace)
-    await checkStable(
+  let stableManifest: string | undefined;
+  if (replaceWorkspace || current?.workspace) {
+    stableManifest = await checkStable(
       directory,
       workspaceManifest,
-      snapshotDigest(workspace, 'jsonl'),
+      snapshotDigest(current?.workspace, 'jsonl'),
     );
-  return workspace;
+    if (stableManifest) live.add(stableManifest);
+  }
+  // A graph-only package may have been interrupted during its first CLI
+  // refresh. Keep the evidence needed to validate that stable copy later.
+  if (!replaceWorkspace && !current?.workspace) {
+    const file = join(directory, workspaceManifest);
+    if ((await existing(file))?.isFile()) {
+      stableManifest = `${await fileDigest(file)}.jsonl`;
+      live.add(stableManifest);
+    }
+  }
+  await discardInterruptedStages(directory);
+  if (info) await sweepSnapshots(store, live);
+  return { current, previous, stableManifest };
 };
 
 export const hasPublishedDeclarations = async (
@@ -304,21 +359,20 @@ export const hasPublishedDeclarations = async (
 export const writeWorkspaceDeclarations = (
   directory: string,
   keywords: KeywordSnapshot,
-  retention?: SnapshotRetention,
 ): Promise<void> =>
   publishDeclarations(directory, async () => {
-    await committedWorkspace(directory, true, retention);
-    await publishSnapshot(directory, keywords, null, keywords, retention);
+    const history = await committedPackage(directory, true);
+    await publishSnapshot(directory, history, keywords, null, keywords);
   });
 
 export const writeGraphDeclarations = (
   directory: string,
   keywords: KeywordSnapshot,
-  retention?: SnapshotRetention,
 ): Promise<void> =>
   publishDeclarations(directory, async () => {
     let inventory = new KeywordInventory();
-    let workspace = await committedWorkspace(directory, false, retention);
+    const history = await committedPackage(directory, false);
+    let workspace = history.current?.workspace;
     if (workspace) {
       const file = join(directory, workspace);
       if (!(await existing(file)))
@@ -363,9 +417,9 @@ export const writeGraphDeclarations = (
     inventory.merge(keywords);
     await publishSnapshot(
       directory,
+      history,
       inventory.keywords,
       workspace ?? null,
       migrated,
-      retention,
     );
   });

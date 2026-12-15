@@ -5,6 +5,7 @@
  */
 
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
   link,
   mkdir,
@@ -31,10 +32,6 @@ import {
   type KeywordSnapshot,
   namespaces,
 } from '../../src/internal/model.js';
-import {
-  readerGraceMs,
-  SnapshotRetention,
-} from '../../src/internal/snapshot-retention.js';
 import {
   generateTypeDeclaration,
   writeDeclarations,
@@ -141,52 +138,71 @@ describe('internal/typegen', () => {
     });
   });
 
-  it('retires only expired, unmodified snapshots from the same publisher', async ({
+  it('retains exactly the active and previous generations across fresh publishers and no-op retries', async ({
     onTestFinished,
   }) => {
     const root = await mkdtemp(join(tmpdir(), 'keyword-retention-'));
     onTestFinished(() => rm(root, { recursive: true, force: true }));
-    let now = 0;
-    const retention = new SnapshotRetention(() => now);
     async function save(name: string) {
       const keys = emptyKeywords();
       keys.local.add(name);
-      await writeWorkspaceDeclarations(root, keys, retention);
+      await writeWorkspaceDeclarations(root, keys);
       const pkg = JSON.parse(
         await readFile(join(root, 'package.json'), 'utf8'),
       );
       return {
         local: join(root, pkg.exports['.'].types),
-        shared: join(root, pkg.exports['./raw'].types),
         manifest: join(root, pkg.keywordWorkspace),
       };
     }
     const first = await save('first');
-    now += readerGraceMs * 2;
     const second = await save('second');
-    now += readerGraceMs - 1;
-    await save('third');
+    await save('second');
     expect(await readFile(first.local, 'utf8')).toContain('first');
     await writeFile(first.manifest, 'authored');
-    now += 1;
-    expect(await save('second')).toEqual(second);
+    await save('third');
     await expect(readFile(first.local)).rejects.toMatchObject({
       code: 'ENOENT',
     });
     expect(await readFile(first.manifest, 'utf8')).toBe('authored');
-    now += readerGraceMs;
-    await save('second');
-    expect(await readFile(second.local, 'utf8')).toContain('second');
-    expect(await readFile(second.manifest, 'utf8')).toContain('second');
-    expect(await readFile(first.shared, 'utf8')).toContain('export');
-    const other = emptyKeywords();
-    other.local.add('other');
-    await writeWorkspaceDeclarations(root, other);
-    now += readerGraceMs;
+    expect(await save('second')).toEqual(second);
     await save('fourth');
-    now += readerGraceMs;
-    await save('fifth');
     expect(await readFile(second.local, 'utf8')).toContain('second');
+    for (let i = 0; i < 10; i++) await save(`next${i}`);
+    expect(await readdir(join(root, '.snapshots'))).toHaveLength(7);
+  });
+
+  it('reclaims legacy orphans on a no-op restart without adopting unrelated files', async ({
+    onTestFinished,
+  }) => {
+    const dir = await mkdtemp(join(tmpdir(), 'kw-legacy-'));
+    onTestFinished(() => rm(dir, { recursive: true, force: true }));
+    const keys = emptyKeywords();
+    keys.local.add('live');
+    await writeWorkspaceDeclarations(dir, keys);
+    const store = join(dir, '.snapshots');
+    async function seed(text: string, ext: string) {
+      const name = createHash('sha256').update(text).digest('hex') + ext;
+      await writeFile(join(store, name), text);
+      return name;
+    }
+    const orphan = await seed(
+      generateTypeDeclaration(new Set(['retired'])),
+      '.d.ts',
+    );
+    const manifest = await seed('["local","retired"]\n', '.jsonl');
+    const foreign = await seed('export const unrelated = 1;', '.d.ts');
+    const stage = join(dir, '.keywords-stage-abcdef');
+    await mkdir(stage);
+    await writeFile(join(stage, '0.next'), 'not a transaction');
+    await writeWorkspaceDeclarations(dir, keys);
+    const remaining = await readdir(store);
+    expect(remaining).not.toContain(orphan);
+    expect(remaining).not.toContain(manifest);
+    expect(remaining).toContain(foreign);
+    expect(await readFile(join(stage, '0.next'), 'utf8')).toBe(
+      'not a transaction',
+    );
   });
 
   it('never follows a substituted file or removes a hard link during retirement', async ({
@@ -194,11 +210,9 @@ describe('internal/typegen', () => {
   }) => {
     const root = await mkdtemp(join(tmpdir(), 'keyword-links-'));
     onTestFinished(() => rm(root, { recursive: true, force: true }));
-    let now = 0;
-    const retention = new SnapshotRetention(() => now);
     const keys = emptyKeywords();
     keys.local.add('old');
-    await writeWorkspaceDeclarations(root, keys, retention);
+    await writeWorkspaceDeclarations(root, keys);
     const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
     const file = join(root, pkg.exports['.'].types);
     const manifest = join(root, pkg.keywordWorkspace);
@@ -207,9 +221,9 @@ describe('internal/typegen', () => {
     await symlink(original, file, 'file');
     await link(manifest, join(root, 'linked'));
     keys.local.add('newKey');
-    await writeWorkspaceDeclarations(root, keys, retention);
-    now += readerGraceMs;
-    await writeWorkspaceDeclarations(root, keys, retention);
+    await writeWorkspaceDeclarations(root, keys);
+    keys.local.add('third');
+    await writeWorkspaceDeclarations(root, keys);
     expect(await readlink(file)).toBe(original);
     expect(await readFile(manifest, 'utf8')).toContain('old');
   });
