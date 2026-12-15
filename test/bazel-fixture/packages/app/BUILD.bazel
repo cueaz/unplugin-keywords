@@ -14,7 +14,10 @@ js_library(
     name = "facade",
     srcs = [":ui_declarations"],
     types = [":generated_surface"],
-    deps = ["//packages/sibling"],
+    deps = [
+        "//packages/sibling",
+        "//packages/ui",
+    ],
 )
 
 keyword_ts_project(

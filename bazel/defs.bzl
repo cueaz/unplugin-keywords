@@ -3,6 +3,7 @@
 load("@aspect_rules_js//js:defs.bzl", "js_binary")
 load("@aspect_rules_js//js:libs.bzl", "js_binary_lib")
 load("@aspect_rules_js//js:providers.bzl", "JsInfo", "js_info")
+load("@aspect_rules_js//npm:providers.bzl", "NpmPackageInfo", "NpmPackageStoreInfo")
 load("@aspect_rules_ts//ts:defs.bzl", "TsConfigInfo", "ts_config", "ts_project")
 
 _TSC = Label("//:keyword_tsc")
@@ -18,6 +19,8 @@ _KeywordPublicInfo = provider(
 _KeywordDependenciesInfo = provider(
     doc = "Public keyword interfaces reachable through rule dependencies.",
     fields = {
+        "sources": "First-party sources for the editor only.",
+        "npm": "Package summaries, independent of first-party compilation.",
         "manifests": "A depset of public keyword manifests.",
         "declaration_trees": "A depset of declared directories with TypeScript declaration inputs.",
     },
@@ -32,41 +35,92 @@ def _dependency_trees(deps):
 def _declaration_path(file):
     return file.path if file.basename.endswith((".d.ts", ".d.mts", ".d.cts")) else None
 
-def _keyword_dependencies_impl(target, ctx):
-    if _KeywordPublicInfo in target:
-        return [_KeywordDependenciesInfo(manifests = depset([target[_KeywordPublicInfo].manifest]), declaration_trees = depset())]
+def _npm_declaration_path(file):
+    path = _declaration_path(file)
+    if not path or "node_modules" in file.tree_relative_path.split("/"):
+        return None
+    if "\n" in path or "\r" in path:
+        fail("A declaration path cannot contain a line break.")
+    return path
 
-    # Plain rules forward the nearest keyword summaries without running an action.
-    dependencies = []
-    transitive_trees = []
-    direct_trees = []
-    if ctx.rule:
-        for name in ["deps", "srcs", "types"]:
-            inputs = getattr(ctx.rule.attr, name, [])
-            if type(inputs) == "list":
-                dependencies.extend(_dependency_manifests(inputs))
-                transitive_trees.extend(_dependency_trees(inputs))
-        if JsInfo in target:
-            for name in ["srcs", "types"]:
-                direct_trees.extend([file for file in getattr(ctx.rule.files, name, []) if file.is_directory])
-            direct_trees.extend([file for file in target[DefaultInfo].files.to_list() if file.is_directory and file.owner == target.label])
+_EDGES = ["deps", "srcs", "types", "library", "src"]
+
+def _dependency_edges(ctx):
+    # rules_js links have a singular src. Store rules use label-keyed deps,
+    # including flattened closures for cyclic npm graphs.
+    edges = []
+    for name in _EDGES:
+        inputs = getattr(ctx.rule.attr, name, [])
+        if type(inputs) == "dict":
+            inputs = inputs.keys()
+        for dep in inputs if type(inputs) == "list" else [inputs]:
+            if type(dep) != "Target" or _KeywordDependenciesInfo not in dep:
+                continue
+            if name != "src" or NpmPackageStoreInfo in dep:
+                edges.append(dep[_KeywordDependenciesInfo])
+    return edges
+
+def _npm_manifests(target, ctx):
+    # Only the producing store owns the action. Terminal stores forward its
+    # tree, and first-party JsInfo links are not installed package trees.
+    src = getattr(ctx.rule.attr, "src", None)
+    directory = target[NpmPackageStoreInfo].package_store_directory
+    if not src or NpmPackageInfo not in src or not directory or not directory.is_directory:
+        return []
+    summary = ctx.actions.declare_file(target.label.name + ".npm.keywords.jsonl")
+    _run(ctx, ctx.attr._extract[DefaultInfo].files_to_run, summary, depset(), [summary], "KeywordNpm", npm_tree = directory)
+    return [summary]
+
+def _keyword_dependencies_impl(target, ctx):
+    edges = _dependency_edges(ctx) if ctx.rule else []
+    sources = []
+    trees = []
+    npm = []
+    if NpmPackageStoreInfo in target:
+        npm = _npm_manifests(target, ctx)
+    elif ctx.rule:
+        for name in ["srcs", "types"]:
+            for file in getattr(ctx.rule.files, name, []):
+                if file.is_source and not file.owner.workspace_name and not target.label.workspace_name:
+                    sources.append(file)
+                if JsInfo in target and file.is_directory:
+                    trees.append(file)
+        if JsInfo in target and _KeywordPublicInfo not in target:
+            trees.extend([file for file in target[DefaultInfo].files.to_list() if file.is_directory and file.owner == target.label])
+
+    # Editor sources cross project boundaries without requesting compilation.
+    # Type checking stops at each project's validated public interface.
+    packages = depset(npm, transitive = [edge.npm for edge in edges])
+    if _KeywordPublicInfo in target:
+        manifests = depset([target[_KeywordPublicInfo].manifest])
+        declaration_trees = depset()
+    else:
+        manifests = depset(npm, transitive = [edge.manifests for edge in edges])
+        declaration_trees = depset(trees, transitive = [edge.declaration_trees for edge in edges])
     return [_KeywordDependenciesInfo(
-        manifests = depset(transitive = dependencies),
-        declaration_trees = depset(direct_trees, transitive = transitive_trees),
+        sources = depset(sources, transitive = [edge.sources for edge in edges]),
+        npm = packages,
+        manifests = manifests,
+        declaration_trees = declaration_trees,
     )]
 
 _keyword_dependencies = aspect(
     implementation = _keyword_dependencies_impl,
-    attr_aspects = ["deps", "srcs", "types"],
+    attr_aspects = _EDGES,
+    attrs = {"_extract": attr.label(executable = True, cfg = "exec", default = Label("//:keyword_extract"))},
 )
 
-def _run(ctx, executable, output, files, outputs, mnemonic, extra_inputs = depset(), values = [], config_inputs = depset(), tools = [], declaration_trees = depset()):
+def _run(ctx, executable, output, files, outputs, mnemonic, extra_inputs = depset(), values = [], config_inputs = depset(), tools = [], declaration_trees = depset(), npm_tree = None):
     args = ctx.actions.args()
     args.use_param_file("@%s", use_always = True)
     args.set_param_file_format("multiline")
     args.add(output)
+    if npm_tree:
+        args.add("--npm")
+        args.add_all([npm_tree], expand_directories = False)
+        declaration_trees = depset([npm_tree])
     args.add_all(files)
-    args.add_all(declaration_trees, map_each = _declaration_path)
+    args.add_all(declaration_trees, map_each = _npm_declaration_path if npm_tree else _declaration_path)
     args.add_all(values, expand_directories = False)
     args.add_all(config_inputs)
     js_binary_lib.run_binary_action(
@@ -115,9 +169,9 @@ def _context_impl(ctx):
         depset([ctx.file.base]),
         [config],
         "KeywordConfig",
-        depset([ctx.file.typescript], transitive = [compiler_data]),
+        extra_inputs = depset([ctx.file.typescript], transitive = [compiler_data]),
         # The config references this path. Only tsc needs the generated files as inputs.
-        [metadata, "true" if ctx.attr.declaration else "false", ctx.file.typescript],
+        values = [metadata, "true" if ctx.attr.declaration else "false", ctx.file.typescript],
         config_inputs = base_inputs,
         tools = [compiler[DefaultInfo].files_to_run],
     )
@@ -316,45 +370,28 @@ def keyword_ts_project(
                 tags = tags,
             )
 
-_EditorSourcesInfo = provider(
-    doc = "Editor inputs reachable from a Bazel target.",
-    fields = {"files": "Transitive first-party editor source files."},
-)
-
-_EDITOR_EDGES = ["srcs", "types", "deps", "library"]
-
-def _editor_sources_impl(target, ctx):
-    direct = []
-    transitive = []
-    if ctx.rule and not target.label.workspace_name:
-        for name in _EDITOR_EDGES:
-            edges = getattr(ctx.rule.attr, name, [])
-            for edge in edges if type(edges) == "list" else [edges]:
-                if type(edge) == "Target" and _EditorSourcesInfo in edge:
-                    transitive.append(edge[_EditorSourcesInfo].files)
-            if name in ["srcs", "types"]:
-                for file in getattr(ctx.rule.files, name, []):
-                    if file.is_source and not file.owner.workspace_name:
-                        direct.append(file)
-    return [_EditorSourcesInfo(files = depset(direct, transitive = transitive))]
-
-_editor_sources = aspect(
-    implementation = _editor_sources_impl,
-    attr_aspects = _EDITOR_EDGES,
-)
-
 def _editor_manifest_impl(ctx):
-    manifest = ctx.actions.declare_file(ctx.label.name + ".txt")
-    files = depset(transitive = [dep[_EditorSourcesInfo].files for dep in ctx.attr.deps])
+    inputs = [dep[_KeywordDependenciesInfo] for dep in ctx.attr.deps]
+    files = depset(transitive = [info.sources for info in inputs])
     args = ctx.actions.args()
     args.set_param_file_format("multiline")
     args.add_all(files)
-    ctx.actions.write(manifest, args)
-    return [DefaultInfo(files = depset([manifest]))]
+    ctx.actions.write(ctx.outputs.sources, args)
+    packages = depset(transitive = [info.npm for info in inputs])
+    summary = ctx.outputs.packages
+    if packages:
+        _run(ctx, ctx.attr._extract[DefaultInfo].files_to_run, summary, packages, [summary], "KeywordEditorNpm")
+    else:
+        ctx.actions.write(summary, "")
 
 _editor_manifest = rule(
     implementation = _editor_manifest_impl,
-    attrs = {"deps": attr.label_list(aspects = [_editor_sources], allow_empty = False)},
+    attrs = {
+        "deps": attr.label_list(aspects = [_keyword_dependencies], allow_empty = False),
+        "sources": attr.output(mandatory = True),
+        "packages": attr.output(mandatory = True),
+        "_extract": _executable("keyword_extract"),
+    },
 )
 
 def keyword_ide(name, deps, **kwargs):
@@ -366,8 +403,12 @@ def keyword_ide(name, deps, **kwargs):
         **kwargs: Additional js_binary attributes, such as visibility.
     """
     manifest = name + "_sources"
+    sources = manifest + ".txt"
+    packages = manifest + ".keywords.jsonl"
     _editor_manifest(
         name = manifest,
+        sources = sources,
+        packages = packages,
         deps = deps,
         testonly = kwargs.get("testonly"),
         visibility = ["//visibility:private"],
@@ -375,7 +416,7 @@ def keyword_ide(name, deps, **kwargs):
     js_binary(
         name = name,
         entry_point = Label("//:keyword_cli"),
-        data = [":" + manifest, Label("//:adapters")],
-        args = ["--bazel-sources", "$(rootpath :%s)" % manifest],
+        data = [":" + sources, ":" + packages, Label("//:adapters")],
+        args = ["--bazel-sources", "$(rootpath :%s)" % sources, "$(rootpath :%s)" % packages],
         **kwargs
     )

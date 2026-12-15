@@ -34,6 +34,8 @@ keyword_ts_project(
 
 List each target's own sources in `srcs` and declare dependencies through `deps`. An ordinary `ts_project` or `js_library` can forward public keyword metadata to a downstream keyword-aware target. A project that type-checks declarations importing `~keywords` also needs keyword aliases in its own configuration, even when its source only re-exports a dependency. The macro preserves the base config's TypeScript aliases and adds the three keyword aliases for the current target. The `tsconfig` parameter takes a file label or a `ts_config` target. Use `ts_config` to supply an inheritance chain to the sandbox.
 
+For a published library with `"keywordified": true`, add its `rules_js` link to the importing target's `deps`, for example `"//:node_modules/@scope/library"`. Marked packages contribute keys from their published TypeScript declarations, including those of marked transitive dependencies. Forward the library through `js_library.deps` when wrapping it. A filegroup of declaration files alone loses the npm links needed to resolve imports.
+
 Use Bazel `deps` for dependencies between keyword-aware projects. TypeScript project references to ordinary composite targets are preserved. A TypeScript reference resolves declarations with the referenced project's own compiler options, so a referenced config must provide its own module resolution.
 
 To share the module's compiler with an ordinary `ts_project`, set `tsc = "@unplugin_keywords//:keyword_tsc"`, `validator = "@unplugin_keywords//:keyword_validator"`, and `supports_workers = 0`. This also lets ordinary targets use the lockfile compiler before `rules_ts` mirrors that version.
@@ -77,7 +79,7 @@ bazel run --norun_validations //:editor -- --watch
 
 Use `--norun_validations` only for this editor command so type errors in a dependency cannot block startup. Omit `-- --watch` for a single refresh. Saving an existing source updates declarations without another Bazel invocation. Restart the command when the set of Bazel inputs changes. On Linux, keep `.keywords/ide` in your editor’s file watch scope so it can notify the TypeScript language server.
 
-The editor sees keys from all selected sources, including implementation details. Bazel checks each target against its own inputs and dependencies. Avoid generating a workspace-wide `node_modules/~keywords` in the same checkout because it can mask undeclared dependencies. Generated outputs and external repositories are outside the editor target's source set.
+The editor sees keys from all selected sources, including implementation details. Bazel checks each target against its own inputs and dependencies. Avoid generating a workspace-wide `node_modules/~keywords` in the same checkout because it can mask undeclared dependencies. The editor includes keys from marked npm declarations. Restart the command after changing locked dependencies. Your editor still needs its usual package installation to resolve library imports.
 
 ## Application bundles
 
@@ -201,7 +203,9 @@ js_run_binary(
 
 The action passes paths relative to Bazel's execution root with `$(execpath ...)`. `JS_BINARY__NO_CD_BINDIR` keeps the tool's working directory at that root so it can open those paths directly.
 
-Build the final artifact with `bazel build //app:bundle`. The bundle is written to `bazel-bin/app/app.bundle.mjs`. Add application libraries to `keyword_ts_project.deps` so their emitted JavaScript is available to the action. Configure the bundler to resolve any application aliases that remain in the emitted JavaScript. Reusable libraries can ship the intermediate ESM and validated declarations with their keyword imports intact.
+Build the final artifact with `bazel build //app:bundle`. The bundle is written to `bazel-bin/app/app.bundle.mjs`. Add application libraries to `keyword_ts_project.deps` so their emitted JavaScript is available to the action. Bundle dependencies that still import `~keywords`. For Rollup, configure a package resolver and include it in the bundler tool’s data. Configure the bundler to resolve any application aliases that remain in the emitted JavaScript. For unminified releases with Rolldown 1.3, set `experimental: { attachDebugInfo: 'none' }` in the bundler input options to omit module paths from generated comments.
+
+Reusable libraries can ship the intermediate ESM and validated declarations with their keyword imports intact.
 
 `keyword_ts_project` owns declaration generation. When run through `rules_js`, the keyword plugin in the bundler uses the JavaScript graph directly and leaves declaration generation to the TypeScript targets.
 

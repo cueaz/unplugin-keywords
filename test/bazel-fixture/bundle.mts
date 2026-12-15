@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { rolldown } from 'rolldown';
 import { rollup } from 'rollup';
@@ -29,6 +30,8 @@ const writeBundle = async (
 await writeBundle(
   await rolldown({
     input,
+    // Keep execution-root paths out of the unminified release artifact.
+    experimental: { attachDebugInfo: 'none' },
     plugins: [rolldownKeywords({ ...options, exportMap: rolldownMap })],
   }),
   rolldownFile,
@@ -36,7 +39,17 @@ await writeBundle(
 await writeBundle(
   await rollup({
     input,
-    plugins: [rollupKeywords({ ...options, exportMap: rollupMap })],
+    plugins: [
+      {
+        name: 'fixture-resolution',
+        resolveId(id, importer) {
+          return importer && (id === 'fixture-facade' || id === 'fixture-core')
+            ? createRequire(importer).resolve(id)
+            : null;
+        },
+      },
+      rollupKeywords({ ...options, exportMap: rollupMap }),
+    ],
   }),
   rollupFile,
 );

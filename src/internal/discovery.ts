@@ -8,30 +8,12 @@ import { stat } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { KeywordError } from './diagnostics.js';
-import { forEachInput, isMissing, readText } from './io.js';
+import { forEachInput, isMissing } from './io.js';
+
+import { isRecord, readPackageMetadata } from './package-metadata.js';
 
 const packageName = /^(?:@[A-Za-z0-9_.-]+\/)?[A-Za-z0-9_.-]+$/;
 const canonicalDirectory = promisify(realpath.native);
-const record = (value: unknown): value is Record<string, unknown> =>
-  value !== null && typeof value === 'object' && !Array.isArray(value);
-
-const metadata = async (file: string): Promise<Record<string, unknown>> => {
-  try {
-    const text = await readText(file);
-    const value: unknown = JSON.parse(text.replace(/^\uFEFF/, ''));
-    if (!record(value)) throw new Error('Expected package metadata.');
-    return value;
-  } catch (cause) {
-    if (isMissing(cause)) throw cause;
-    if (cause instanceof KeywordError && cause.code === 'INPUT_LIMIT')
-      throw cause;
-    throw new KeywordError('DISCOVERY_ERROR', 'Cannot read package metadata.', {
-      cause,
-      location: { file },
-    });
-  }
-};
-
 const workspaceRoot = async (directory: string): Promise<string> => {
   let current = directory;
   for (;;) {
@@ -42,10 +24,10 @@ const workspaceRoot = async (directory: string): Promise<string> => {
       );
     if ((await exists('.git')) || (await exists('pnpm-workspace.yaml')))
       return current;
-    const pkg = await metadata(join(current, 'package.json')).catch(
+    const pkg = await readPackageMetadata(join(current, 'package.json')).catch(
       () => undefined,
     );
-    if (Array.isArray(pkg?.workspaces) || record(pkg?.workspaces))
+    if (Array.isArray(pkg?.workspaces) || isRecord(pkg?.workspaces))
       return current;
     const parent = dirname(current);
     if (parent === current) return directory;
@@ -150,20 +132,11 @@ export const getKeywordifiedDependencies = async (
       const file = join(dir, 'package.json');
       let pkg: Record<string, unknown>;
       try {
-        pkg = await metadata(file);
+        pkg = await readPackageMetadata(file);
       } catch (error) {
         if (dir === project && isMissing(error)) return;
         throw error;
       }
-      if (
-        pkg.keywordified !== undefined &&
-        typeof pkg.keywordified !== 'boolean'
-      )
-        throw new KeywordError(
-          'DISCOVERY_ERROR',
-          'keywordified must be a boolean.',
-          { location: { file } },
-        );
       if (dir !== project && pkg.keywordified === true) found.add(dir);
       const dependencies = new Set<string>();
       for (const field of [
@@ -174,7 +147,7 @@ export const getKeywordifiedDependencies = async (
       ]) {
         const values = pkg[field];
         if (values === undefined) continue;
-        if (!record(values))
+        if (!isRecord(values))
           throw new KeywordError(
             'DISCOVERY_ERROR',
             'Invalid dependency metadata.',

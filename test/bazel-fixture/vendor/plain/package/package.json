@@ -1,0 +1,8 @@
+{
+  "name": "fixture-plain",
+  "version": "1.0.0",
+  "type": "module",
+  "keywordified": false,
+  "types": "./index.d.ts",
+  "main": "./index.js"
+}
