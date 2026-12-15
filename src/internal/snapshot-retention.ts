@@ -4,77 +4,53 @@
  * SPDX-License-Identifier: MIT
  */
 
-import type { Stats } from 'node:fs';
-import { lstat, unlink } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { lstat, open, opendir, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
-import { fileDigest } from './io.js';
-import { namespaces } from './model.js';
+import { fileDigest, isMissing } from './io.js';
 
-// Readers can resolve package.json and open the referenced file separately.
-// Allow a full publisher wait interval after retirement, even for an old file.
-export const readerGraceMs = 60_000;
-
-// Owned by one running inventory. Never enumerate or adopt files found on disk.
-// Only called under the publication lock after a successful package commit.
-export class SnapshotRetention {
-  #active = new Set<string>();
-  readonly #retired = new Map<string, number>();
-  #directory?: string;
-  #last: Stats | undefined;
-
-  constructor(private readonly now: () => number = () => performance.now()) {}
-
-  // A different publisher may have reactivated any retired version.
-  observe(record?: Stats) {
-    if (
-      !record ||
-      !this.#last ||
-      record.dev !== this.#last.dev ||
-      record.ino !== this.#last.ino ||
-      record.ctimeMs !== this.#last.ctimeMs
-    ) {
-      this.#active.clear();
-      this.#retired.clear();
-    }
+// This directory predates the retention index. A hash-shaped name alone
+// does not establish ownership of an existing file.
+async function generated(file: string, manifest: boolean): Promise<boolean> {
+  const handle = await open(
+    file,
+    constants.O_RDONLY |
+      (process.platform === 'win32'
+        ? 0
+        : constants.O_NOFOLLOW | constants.O_NONBLOCK),
+  );
+  try {
+    const buffer = Buffer.alloc(32);
+    const { bytesRead } = await handle.read(buffer);
+    const prefix = buffer.toString('utf8', 0, bytesRead);
+    return manifest
+      ? bytesRead === 0 || /^\["(?:local|public|raw)","/.test(prefix)
+      : prefix === '\nexport {\n};\n' || prefix.startsWith('declare const _$');
+  } finally {
+    await handle.close();
   }
+}
 
-  async committed(directory: string, current: Set<string>) {
-    if (directory !== this.#directory) {
-      this.#directory = directory;
-      this.#active.clear();
-      this.#retired.clear();
-    }
-    this.#last = await lstat(join(directory, '..', 'package.json')).catch(
-      () => undefined,
-    );
-    const now = this.now();
-    for (const file of current) this.#retired.delete(file);
-    for (const file of this.#active)
-      if (!current.has(file)) this.#retired.set(file, now);
-    this.#active = current;
-
-    // A publication creates at most three declarations and one manifest.
-    // Drain at that rate even after a long idle period.
-    let remaining = namespaces.length + 1;
-    for (const [name, since] of this.#retired) {
-      if (now - since < readerGraceMs || remaining-- === 0) break;
-      this.#retired.delete(name);
-      const digest = /^([a-f0-9]{64})\.(?:d\.ts|jsonl)$/.exec(name)?.[1];
-      if (!digest) continue;
-      const file = join(directory, name);
-      try {
-        const info = await lstat(file);
-        if (
-          !info.isFile() ||
-          info.nlink !== 1 ||
-          (await fileDigest(file)) !== digest
-        )
-          continue;
-        await unlink(file);
-      } catch {
-        // Cleanup is best effort. An unavailable file must never turn a
-        // successful commit into a reported failure.
-      }
+// Run under the writer lock. Both roots are read from committed package
+// records, never from watcher-local state or filesystem timestamps.
+export async function sweepSnapshots(store: string, live: ReadonlySet<string>) {
+  for await (const entry of await opendir(store)) {
+    if (!entry.isFile() || live.has(entry.name)) continue;
+    const match = /^([a-f0-9]{64})\.(d\.ts|jsonl)$/.exec(entry.name);
+    if (!match) continue;
+    const file = join(store, entry.name);
+    try {
+      const info = await lstat(file);
+      if (
+        !info.isFile() ||
+        info.nlink !== 1 ||
+        !(await generated(file, match[2] === 'jsonl')) ||
+        (await fileDigest(file)) !== match[1]
+      )
+        continue;
+      await unlink(file);
+    } catch (error) {
+      if (!isMissing(error)) throw error;
     }
   }
 }
