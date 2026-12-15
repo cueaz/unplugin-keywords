@@ -6,7 +6,7 @@
 
 import { createHash } from 'node:crypto';
 import { lstat } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { publishDeclarations } from './declaration-publication.js';
 import { KeywordError } from './diagnostics.js';
 import { encodeIdentifier, toSafeVarName } from './encode.js';
@@ -27,6 +27,7 @@ import {
   namespaces,
   producerMarker,
 } from './model.js';
+import type { SnapshotRetention } from './snapshot-retention.js';
 
 function* declarationText(
   keywords: KeywordSnapshot[Namespace],
@@ -110,6 +111,7 @@ const publishSnapshot = async (
   keys: KeywordSnapshot,
   workspace: string | null,
   inventory?: KeywordSnapshot,
+  retention?: SnapshotRetention,
 ): Promise<void> => {
   const store = join(directory, declarationSnapshots);
   const paths = { local: '', public: '', raw: '' };
@@ -135,6 +137,11 @@ const publishSnapshot = async (
   // declarations while a later publication updates the package's exports.
   files.set('package.json', packageMetadata(paths, workspace));
   await writeTextSet(directory, files);
+  if (retention) {
+    const current = new Set(namespaces.map((ns) => basename(paths[ns])));
+    if (workspace) current.add(basename(workspace));
+    await retention.committed(store, current);
+  }
 };
 
 const existing = async (file: string) =>
@@ -236,12 +243,14 @@ const snapshotDigest = (
 const committedWorkspace = async (
   directory: string,
   replaceWorkspace: boolean,
+  retention?: SnapshotRetention,
 ): Promise<string | null | undefined> => {
   const store = join(directory, declarationSnapshots);
   const storeInfo = await existing(store);
   if (storeInfo && !storeInfo.isDirectory()) refuseOwnership(store);
   const file = join(directory, 'package.json');
   const info = await existing(file);
+  retention?.observe(info);
   if (!info) {
     for (const entry of Object.values(declarationEntries))
       await checkStable(directory, entry);
@@ -295,19 +304,21 @@ export const hasPublishedDeclarations = async (
 export const writeWorkspaceDeclarations = (
   directory: string,
   keywords: KeywordSnapshot,
+  retention?: SnapshotRetention,
 ): Promise<void> =>
   publishDeclarations(directory, async () => {
-    await committedWorkspace(directory, true);
-    await publishSnapshot(directory, keywords, null, keywords);
+    await committedWorkspace(directory, true, retention);
+    await publishSnapshot(directory, keywords, null, keywords, retention);
   });
 
 export const writeGraphDeclarations = (
   directory: string,
   keywords: KeywordSnapshot,
+  retention?: SnapshotRetention,
 ): Promise<void> =>
   publishDeclarations(directory, async () => {
     let inventory = new KeywordInventory();
-    let workspace = await committedWorkspace(directory, false);
+    let workspace = await committedWorkspace(directory, false, retention);
     if (workspace) {
       const file = join(directory, workspace);
       if (!(await existing(file)))
@@ -355,5 +366,6 @@ export const writeGraphDeclarations = (
       inventory.keywords,
       workspace ?? null,
       migrated,
+      retention,
     );
   });
