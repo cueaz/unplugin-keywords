@@ -138,7 +138,7 @@ describe('internal/typegen', () => {
     });
   });
 
-  it('retains exactly the active and previous generations across fresh publishers and no-op retries', async ({
+  it('retains the active and two preceding generations across fresh publishers and no-op retries', async ({
     onTestFinished,
   }) => {
     const root = await mkdtemp(join(tmpdir(), 'keyword-retention-'));
@@ -161,15 +161,17 @@ describe('internal/typegen', () => {
     expect(await readFile(first.local, 'utf8')).toContain('first');
     await writeFile(first.manifest, 'authored');
     await save('third');
+    expect(await readFile(first.local, 'utf8')).toContain('first');
+    await save('fourth');
     await expect(readFile(first.local)).rejects.toMatchObject({
       code: 'ENOENT',
     });
     expect(await readFile(first.manifest, 'utf8')).toBe('authored');
     expect(await save('second')).toEqual(second);
-    await save('fourth');
+    await save('fifth');
     expect(await readFile(second.local, 'utf8')).toContain('second');
     for (let i = 0; i < 10; i++) await save(`next${i}`);
-    expect(await readdir(join(root, '.snapshots'))).toHaveLength(7);
+    expect(await readdir(join(root, '.snapshots'))).toHaveLength(9);
   });
 
   it('reclaims legacy orphans on a no-op restart without adopting unrelated files', async ({
@@ -223,6 +225,8 @@ describe('internal/typegen', () => {
     keys.local.add('newKey');
     await writeWorkspaceDeclarations(root, keys);
     keys.local.add('third');
+    await writeWorkspaceDeclarations(root, keys);
+    keys.local.add('fourth');
     await writeWorkspaceDeclarations(root, keys);
     expect(await readlink(file)).toBe(original);
     expect(await readFile(manifest, 'utf8')).toContain('old');

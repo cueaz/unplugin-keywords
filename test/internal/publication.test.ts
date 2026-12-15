@@ -61,7 +61,7 @@ async function workspace({ onTestFinished }: TestContext) {
         name.startsWith('.keywords-'),
       ),
     ).toEqual([]);
-    expect(await readdir(join(destination, '.snapshots'))).toHaveLength(9);
+    expect(await readdir(join(destination, '.snapshots'))).toHaveLength(13);
   }
   return { publish, read, checkStore };
 }

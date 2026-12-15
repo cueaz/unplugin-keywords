@@ -110,7 +110,7 @@ export const writeDeclarations = (
 
 interface History {
   current: Commit | undefined;
-  previous: Commit | undefined;
+  previous: Commit[];
   stableManifest: string | undefined;
 }
 interface Commit {
@@ -120,6 +120,9 @@ interface Commit {
   workspace: string | null;
 }
 
+// A reader may span a publisher in progress and a second one already
+// queued behind it. Keep both predecessors, including across restarts.
+const predecessors = 2;
 const priorRecord = `${declarationSnapshots}/.previous`;
 
 const roots = (
@@ -166,17 +169,27 @@ const publishSnapshot = async (
   }
   const text = packageMetadata(paths, workspace);
   const { current, previous } = history;
-  // Replaying a publication (including a restart) must not rotate history.
-  const rotating = current?.text !== text;
-  const prior = rotating ? current : previous;
-  if (prior) files.set(priorRecord, prior.text);
-  if (rotating && current && previous) {
-    const remaining = handoffMs - Math.max(0, Date.now() - current.changedAtMs);
+  // Idempotent on restart and after interruption between the two renames.
+  const prior = [current, ...previous].filter(
+    (entry): entry is Commit => !!entry && entry.text !== text,
+  );
+  const unique = [
+    ...new Map(prior.map((entry) => [entry.text, entry])).values(),
+  ];
+  const retained = unique.slice(0, predecessors);
+  if (retained.length)
+    files.set(
+      priorRecord,
+      retained.map((record) => record.text),
+    );
+  if (current && unique.length > predecessors) {
+    const remaining =
+      handoffMs / predecessors - Math.max(0, Date.now() - current.changedAtMs);
     if (remaining > 0) await delay(Math.ceil(remaining));
   }
   files.set('package.json', text);
   await writeTextSet(directory, files, true);
-  const live = roots([{ paths, workspace }, prior]);
+  const live = roots([{ paths, workspace }, ...retained]);
   if (!inventory && history.stableManifest) live.add(history.stableManifest);
   await sweepSnapshots(store, live);
 };
@@ -276,11 +289,21 @@ const snapshotDigest = (
   return match?.[2] === extension ? match[1] : undefined;
 };
 
-const readCommit = async (file: string): Promise<Commit | undefined> => {
+const readCommits = async (file: string, limit: number): Promise<Commit[]> => {
   const info = await existing(file);
-  if (!info) return undefined;
-  if (!info.isFile() || info.size > 4096) refuseOwnership(file);
-  const text = await readText(file);
+  if (!info) return [];
+  if (!info.isFile() || info.size > 4096 * limit) refuseOwnership(file);
+  const lines = (await readText(file)).split('\n');
+  if (lines.pop() !== '' || !lines.length || lines.length > limit)
+    refuseOwnership(file);
+  return lines.map((line) => parseCommit(file, `${line}\n`, info.ctimeMs));
+};
+
+const parseCommit = (
+  file: string,
+  text: string,
+  changedAtMs: number,
+): Commit => {
   let record: {
     exports?: Record<string, { types?: string }>;
     keywordWorkspace?: string | null;
@@ -304,7 +327,7 @@ const readCommit = async (file: string): Promise<Commit | undefined> => {
     return refuseOwnership(file);
   for (const ns of namespaces)
     if (!snapshotDigest(paths[ns], 'd.ts')) refuseOwnership(file);
-  return { text, paths, workspace, changedAtMs: info.ctimeMs };
+  return { text, paths, workspace, changedAtMs };
 };
 
 // Check all stable copies before creating or reclaiming any versions.
@@ -315,9 +338,12 @@ const committedPackage = async (
   const store = join(directory, declarationSnapshots);
   const info = await existing(store);
   if (info && !info.isDirectory()) refuseOwnership(store);
-  const current = await readCommit(join(directory, 'package.json'));
-  const previous = await readCommit(join(directory, priorRecord));
-  const live = roots([current, previous]);
+  const [current] = await readCommits(join(directory, 'package.json'), 1);
+  const previous = await readCommits(
+    join(directory, priorRecord),
+    predecessors,
+  );
+  const live = roots([current, ...previous]);
   for (const ns of namespaces) {
     const pending = await checkStable(
       directory,
