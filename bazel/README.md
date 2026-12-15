@@ -75,7 +75,7 @@ Add these entries to the existing `paths` in the editor's root `tsconfig.json`. 
 bazel run --norun_validations //:editor -- --watch
 ```
 
-Use `--norun_validations` only for this editor command so type errors in a dependency cannot block startup. Omit `-- --watch` for a single refresh. Saving an existing source updates declarations without another Bazel invocation. Restart the command when the set of Bazel inputs changes.
+Use `--norun_validations` only for this editor command so type errors in a dependency cannot block startup. Omit `-- --watch` for a single refresh. Saving an existing source updates declarations without another Bazel invocation. Restart the command when the set of Bazel inputs changes. On Linux, keep `.keywords/ide` in your editor’s file watch scope so it can notify the TypeScript language server.
 
 The editor sees keys from all selected sources, including implementation details. Bazel checks each target against its own inputs and dependencies. Avoid generating a workspace-wide `node_modules/~keywords` in the same checkout because it can mask undeclared dependencies. Generated outputs and external repositories are outside the editor target's source set.
 

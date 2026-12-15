@@ -128,7 +128,7 @@ npx keywords
 ```
 
 > [!TIP]
-> During development, the plugin generates declarations for the files it processes. Run the CLI before standalone type checking or declaration emit on a clean checkout, or to include files outside the bundle. For automatic updates on save, run `npx keywords --watch` at the project root. It works without a running bundler. Restart it after changing installed dependencies. For Bazel workspaces, use [the IDE target](bazel/README.md#editor-support) to keep editor types separate from build inputs.
+> During development, the plugin generates declarations for the files it processes. Run the CLI before standalone type checking or declaration emit on a clean checkout, or to include files outside the bundle. For automatic updates on save, run `npx keywords --watch` at the project root. It works without a running bundler. Restart it after changing installed dependencies. On Linux, make sure your editor forwards file changes to the TypeScript language server, including changes under `node_modules/~keywords`. For Bazel workspaces, use [the IDE target](bazel/README.md#editor-support) to keep editor types separate from build inputs.
 
 For Vue 3, Astro 7, MDX, or Svelte 5, run `npx keywords --components` in a trusted workspace. Add `--watch` to follow saved changes. This loads the project’s compilers. External Vue templates must use HTML and stay inside the project.
 
