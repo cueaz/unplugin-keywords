@@ -139,8 +139,10 @@ describe('internal/cli', () => {
     const dependency = path.join(directory, 'library');
     const modules = path.join(root, 'node_modules');
     const ordinary = path.join(modules, 'ordinary');
+    const nested = path.join(dependency, 'node_modules', 'nested');
     const transitive = path.join(ordinary, 'node_modules', 'transitive');
     await Promise.all([
+      mkdir(nested, { recursive: true }),
       mkdir(transitive, { recursive: true }),
       mkdir(path.join(dependency, 'dist'), { recursive: true }),
     ]);
@@ -165,9 +167,18 @@ describe('internal/cli', () => {
         path.join(dependency, 'package.json'),
         JSON.stringify({
           name: 'keywordified',
+          dependencies: { nested: '1.0.0' },
           keywordified: true,
           exports: { types: './dist/index.d.ts' },
         }),
+      ),
+      writeFile(
+        path.join(nested, 'package.json'),
+        '{"name":"nested","keywordified":true,"types":"index.d.mts"}',
+      ),
+      writeFile(
+        path.join(nested, 'index.d.mts'),
+        "import * as K from '~keywords'; export type Nested = typeof K.nestedField;",
       ),
       writeFile(path.join(dependency, '.gitignore'), 'dist/\n'),
       writeFile(
@@ -195,7 +206,7 @@ describe('internal/cli', () => {
 
     const { collect, run } = createRunner({ root, silent: true });
     expect((await collect()).local).toStrictEqual(
-      new Set(['appField', 'libraryField', 'transitiveField']),
+      new Set(['appField', 'libraryField', 'nestedField', 'transitiveField']),
     );
     await run();
     const types = await readFile(
@@ -204,6 +215,7 @@ describe('internal/cli', () => {
     );
     expect(types).toContain('libraryField');
     expect(types).toContain('transitiveField');
+    expect(types).toContain('nestedField');
     expect(types).not.toMatch(/ignoredField|ordinaryField/);
   });
 });
