@@ -6,10 +6,12 @@
 
 import { spawnSync } from 'node:child_process';
 import {
+  link,
   mkdir,
   mkdtemp,
   readdir,
   readFile,
+  readlink,
   rename,
   rm,
   symlink,
@@ -29,6 +31,10 @@ import {
   type KeywordSnapshot,
   namespaces,
 } from '../../src/internal/model.js';
+import {
+  readerGraceMs,
+  SnapshotRetention,
+} from '../../src/internal/snapshot-retention.js';
 import {
   generateTypeDeclaration,
   writeDeclarations,
@@ -133,6 +139,79 @@ describe('internal/typegen', () => {
       public: [],
       raw: ['same'],
     });
+  });
+
+  it('retires only expired, unmodified snapshots from the same publisher', async ({
+    onTestFinished,
+  }) => {
+    const root = await mkdtemp(join(tmpdir(), 'keyword-retention-'));
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    let now = 0;
+    const retention = new SnapshotRetention(() => now);
+    async function save(name: string) {
+      const keys = emptyKeywords();
+      keys.local.add(name);
+      await writeWorkspaceDeclarations(root, keys, retention);
+      const pkg = JSON.parse(
+        await readFile(join(root, 'package.json'), 'utf8'),
+      );
+      return {
+        local: join(root, pkg.exports['.'].types),
+        shared: join(root, pkg.exports['./raw'].types),
+        manifest: join(root, pkg.keywordWorkspace),
+      };
+    }
+    const first = await save('first');
+    now += readerGraceMs * 2;
+    const second = await save('second');
+    now += readerGraceMs - 1;
+    await save('third');
+    expect(await readFile(first.local, 'utf8')).toContain('first');
+    await writeFile(first.manifest, 'authored');
+    now += 1;
+    expect(await save('second')).toEqual(second);
+    await expect(readFile(first.local)).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+    expect(await readFile(first.manifest, 'utf8')).toBe('authored');
+    now += readerGraceMs;
+    await save('second');
+    expect(await readFile(second.local, 'utf8')).toContain('second');
+    expect(await readFile(second.manifest, 'utf8')).toContain('second');
+    expect(await readFile(first.shared, 'utf8')).toContain('export');
+    const other = emptyKeywords();
+    other.local.add('other');
+    await writeWorkspaceDeclarations(root, other);
+    now += readerGraceMs;
+    await save('fourth');
+    now += readerGraceMs;
+    await save('fifth');
+    expect(await readFile(second.local, 'utf8')).toContain('second');
+  });
+
+  it('never follows a substituted file or removes a hard link during retirement', async ({
+    onTestFinished,
+  }) => {
+    const root = await mkdtemp(join(tmpdir(), 'keyword-links-'));
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    let now = 0;
+    const retention = new SnapshotRetention(() => now);
+    const keys = emptyKeywords();
+    keys.local.add('old');
+    await writeWorkspaceDeclarations(root, keys, retention);
+    const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
+    const file = join(root, pkg.exports['.'].types);
+    const manifest = join(root, pkg.keywordWorkspace);
+    const original = join(root, 'original');
+    await rename(file, original);
+    await symlink(original, file, 'file');
+    await link(manifest, join(root, 'linked'));
+    keys.local.add('newKey');
+    await writeWorkspaceDeclarations(root, keys, retention);
+    now += readerGraceMs;
+    await writeWorkspaceDeclarations(root, keys, retention);
+    expect(await readlink(file)).toBe(original);
+    expect(await readFile(manifest, 'utf8')).toContain('old');
   });
 
   it('bounds editor output, preserves Unicode and refuses changes to owned files', async ({

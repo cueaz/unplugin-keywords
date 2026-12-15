@@ -10,6 +10,7 @@ import {
   type Namespace,
   namespaces,
 } from './model.js';
+import { SnapshotRetention } from './snapshot-retention.js';
 import { hasPublishedDeclarations, writeGraphDeclarations } from './typegen.js';
 
 // Each distinct (namespace, key) owns one string and counter. A module
@@ -27,6 +28,7 @@ export class DeclarationInventory {
     public: new Map<string, Reference>(),
     raw: new Map<string, Reference>(),
   };
+  readonly #retention = new SnapshotRetention();
   #dirty = false;
   #initial = true;
   #pending: Promise<void> = Promise.resolve();
@@ -37,6 +39,7 @@ export class DeclarationInventory {
     private readonly publish?: (
       directory: string,
       keys: KeywordSnapshot,
+      retention: SnapshotRetention,
     ) => Promise<void>,
   ) {}
 
@@ -113,9 +116,10 @@ export class DeclarationInventory {
     this.#dirty = false;
     const directory = this.output();
     const write = async () => {
-      if (this.publish) return this.publish(directory, keywords);
+      if (this.publish)
+        return this.publish(directory, keywords, this.#retention);
       if (reconcile && !(await hasPublishedDeclarations(directory))) return;
-      await writeGraphDeclarations(directory, keywords);
+      await writeGraphDeclarations(directory, keywords, this.#retention);
     };
     this.#pending = this.#pending.then(write, write).catch((error: unknown) => {
       this.#dirty = true;
