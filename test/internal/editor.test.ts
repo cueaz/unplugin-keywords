@@ -6,6 +6,7 @@
 
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { watch } from 'node:fs';
 import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -28,7 +29,17 @@ async function* messages(stream: Readable) {
       const end = split + 4 + length;
       if (data.length < end) break;
       yield JSON.parse(data.toString('utf8', split + 4, end)) as {
-        id?: number;
+        id?: number | string;
+        params?: {
+          registrations?: {
+            id: string;
+            method: string;
+            registerOptions?: {
+              watchers?: { globPattern: string; kind?: number }[];
+            };
+          }[];
+          unregisterations?: { id: string }[];
+        };
         method?: string;
         error?: unknown;
         result?: unknown;
@@ -38,8 +49,13 @@ async function* messages(stream: Readable) {
   }
 }
 
-for (const mode of ['package', 'bazel'] as const)
-  it(`${mode} clears TS2339 in an open project on save without a synthetic file notification`, async ({
+// TypeScript enables its built-in recursive watcher only on FSEvents and Windows.
+const builtin = process.platform === 'darwin' || process.platform === 'win32';
+const cases = (['package', 'bazel'] as const).flatMap((mode) =>
+  (builtin ? [true, false] : [true]).map((client) => ({ mode, client })),
+);
+for (const { mode, client } of cases)
+  it(`${mode} clears TS2339 on save with ${client ? 'client' : 'server'} file watching`, async ({
     onTestFinished,
   }) => {
     const root = await realpath(
@@ -114,6 +130,30 @@ for (const mode of ['package', 'bazel'] as const)
         `Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`,
       );
     }
+    // Only forward real changes to existing declaration entry points covered
+    // by the server's workspace subscription. Never notify from didSave.
+    const subscriptions = new Set<string>();
+    const changed = new Set<string>();
+    if (client) {
+      const directory = join(root, output);
+      const events = watch(directory, (_, name) => {
+        if (
+          !subscriptions.size ||
+          (name !== 'index.d.ts' && name !== 'package.json')
+        )
+          return;
+        changed.add(name);
+        send({
+          method: 'workspace/didChangeWatchedFiles',
+          params: {
+            changes: [
+              { uri: pathToFileURL(join(directory, name)).href, type: 2 },
+            ],
+          },
+        });
+      });
+      onTestFinished(() => events.close());
+    }
     async function request(method: string, params: object) {
       const id = ++sequence;
       send({ id, method, params });
@@ -121,9 +161,26 @@ for (const mode of ['package', 'bazel'] as const)
         const response = await replies.next();
         if (response.done) throw new Error('Language server exited');
         const message = response.value;
-        if (message.method && message.id !== undefined)
+        if (message.method && message.id !== undefined) {
+          if (message.method === 'client/registerCapability') {
+            for (const registration of message.params?.registrations ?? []) {
+              if (registration.method !== 'workspace/didChangeWatchedFiles')
+                continue;
+              for (const { globPattern, kind = 7 } of registration
+                .registerOptions?.watchers ?? []) {
+                if (
+                  kind & 2 &&
+                  globPattern === `${root.replaceAll('\\', '/')}/**/*`
+                )
+                  subscriptions.add(registration.id);
+              }
+            }
+          } else if (message.method === 'client/unregisterCapability') {
+            for (const entry of message.params?.unregisterations ?? [])
+              subscriptions.delete(entry.id);
+          }
           send({ id: message.id, result: null });
-        else if (message.id === id) {
+        } else if (message.id === id) {
           if (message.error) throw new Error(JSON.stringify(message.error));
           return message.result;
         }
@@ -136,7 +193,13 @@ for (const mode of ['package', 'bazel'] as const)
     await request('initialize', {
       processId: process.pid,
       rootUri,
-      capabilities: {},
+      capabilities: client
+        ? {
+            workspace: {
+              didChangeWatchedFiles: { dynamicRegistration: true },
+            },
+          }
+        : {},
       workspaceFolders: [{ uri: rootUri, name: 'app' }],
     });
     send({ method: 'initialized', params: {} });
@@ -160,11 +223,13 @@ for (const mode of ['package', 'bazel'] as const)
       },
     });
     expect(await diagnostics()).toMatchObject({ items: [{ code: 2339 }] });
+    if (client) expect(subscriptions.size).toBeGreaterThan(0);
     await writeFile(file, edited);
     send({ method: 'textDocument/didSave', params: { textDocument } });
     await expect
       .poll(diagnostics, { timeout: 8000 })
       .toMatchObject({ items: [] });
+    if (client) expect(changed.has('index.d.ts')).toBe(true);
     const completion = await request('textDocument/completion', {
       textDocument,
       position: { line: 1, character: 'export const key = K.'.length },
