@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: MIT
  */
 
+import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { readKeywordSource } from '../extract-files.js';
 import { forEachInput, writeText } from '../io.js';
@@ -14,29 +15,43 @@ import {
 } from '../keyword-manifest.js';
 import { KeywordInventory } from '../model.js';
 import { readPackageMetadata } from '../package-metadata.js';
+import { declarationFile } from '../source-id.js';
 import { runAction } from './args.js';
 
-// Bazel expands declared tree artifacts. Sandbox symlinks and remote
-// materialization must yield exactly the same set of declaration inputs.
-async function* inputs(files: AsyncIterable<string>) {
-  const iter = files[Symbol.asyncIterator]();
-  const first = await iter.next();
-  if (first.done) return;
-  if (first.value === '--npm') {
-    const root = await iter.next();
-    if (root.done) throw new Error('Expected an npm package tree.');
-    const pkg = await readPackageMetadata(join(root.value, 'package.json'));
-    if (!pkg.keywordified) return;
-  } else {
-    yield first.value;
+// Only inspect the declared store tree. Bazel may materialize individual
+// files as symlinks in a sandbox. Never descend into linked directories.
+async function collectPackage(root: string, inventory: KeywordInventory) {
+  const pkg = await readPackageMetadata(join(root, 'package.json'));
+  if (pkg.keywordified !== true) return;
+  const pending = [root];
+  while (pending.length) {
+    const directory = pending.pop()!;
+    for (const entry of await readdir(directory, { withFileTypes: true })) {
+      if (entry.name === 'node_modules') continue;
+      const path = join(directory, entry.name);
+      if (entry.isDirectory()) pending.push(path);
+      else if (declarationFile.test(entry.name))
+        inventory.merge(await readKeywordSource(path));
+    }
   }
-  yield* files;
+}
+
+// A single queue bounds concurrency across all packages, including packages
+// with many declarations. Tag inputs before handing them to concurrent readers.
+async function* inputs(files: AsyncIterable<string>) {
+  let npm = false;
+  for await (const file of files) {
+    if (file === '--npm') npm = true;
+    else yield { file, npm };
+  }
 }
 
 await runAction(async (output, files) => {
   const inventory = new KeywordInventory();
-  await forEachInput(inputs(files), async (file) => {
-    if (file.endsWith(manifestSuffix)) await mergeManifest(file, inventory);
+  await forEachInput(inputs(files), async ({ file, npm }) => {
+    if (npm) await collectPackage(file, inventory);
+    else if (file.endsWith(manifestSuffix))
+      await mergeManifest(file, inventory);
     else inventory.merge(await readKeywordSource(file));
   });
   await writeText(output, manifestText(inventory.keywords));

@@ -3,7 +3,7 @@
 load("@aspect_rules_js//js:defs.bzl", "js_binary")
 load("@aspect_rules_js//js:libs.bzl", "js_binary_lib")
 load("@aspect_rules_js//js:providers.bzl", "JsInfo", "js_info")
-load("@aspect_rules_js//npm:providers.bzl", "NpmPackageInfo", "NpmPackageStoreInfo")
+load("@aspect_rules_js//npm:providers.bzl", "NpmPackageStoreInfo")
 load("@aspect_rules_ts//ts:defs.bzl", "TsConfigInfo", "ts_config", "ts_project")
 
 _TSC = Label("//:keyword_tsc")
@@ -20,86 +20,84 @@ _KeywordDependenciesInfo = provider(
     doc = "Public keyword interfaces reachable through rule dependencies.",
     fields = {
         "sources": "First-party sources for the editor only.",
-        "npm": "Package summaries, independent of first-party compilation.",
+        "npm": "Store files not yet covered by a project summary.",
+        "editor_npm": "Transitive npm summaries independent of TypeScript compilation.",
         "manifests": "A depset of public keyword manifests.",
         "declaration_trees": "A depset of declared directories with TypeScript declaration inputs.",
     },
 )
 
-def _dependency_manifests(deps):
-    return [dep[_KeywordDependenciesInfo].manifests for dep in deps if _KeywordDependenciesInfo in dep]
-
-def _dependency_trees(deps):
-    return [dep[_KeywordDependenciesInfo].declaration_trees for dep in deps if _KeywordDependenciesInfo in dep]
+_KeywordInputsInfo = provider(
+    doc = "Shared dependency inputs for type generation, declaration validation and the editor.",
+    fields = {
+        "manifests": "Dependency manifests including the local npm batch.",
+        "declaration_trees": "Generated declaration directories.",
+        "editor_npm": "Only npm summaries, including those behind project boundaries.",
+    },
+)
 
 def _declaration_path(file):
     return file.path if file.basename.endswith((".d.ts", ".d.mts", ".d.cts")) else None
 
-def _npm_declaration_path(file):
-    path = _declaration_path(file)
-    if not path or "node_modules" in file.tree_relative_path.split("/"):
-        return None
-    if "\n" in path or "\r" in path:
-        fail("A declaration path cannot contain a line break.")
-    return path
+_EDGES = ["deps", "srcs", "types", "library"]
 
-_EDGES = ["deps", "srcs", "types", "library", "src"]
+def _npm_files(target, ctx):
+    # A rules_js link points at a store, even for dev dependencies. Its public
+    # closure already accounts for cycles, aliases and platform selection.
+    # Do not propagate the aspect into the store's private dependency graph.
+    if NpmPackageStoreInfo in target:
+        return target[NpmPackageStoreInfo].transitive_files
+    src = getattr(ctx.rule.attr, "src", None) if ctx.rule else None
+    if type(src) == "Target" and NpmPackageStoreInfo in src:
+        return src[NpmPackageStoreInfo].transitive_files
+    return None
 
-def _dependency_edges(ctx):
-    # rules_js links have a singular src. Store rules use label-keyed deps,
-    # including flattened closures for cyclic npm graphs.
-    edges = []
-    for name in _EDGES:
-        inputs = getattr(ctx.rule.attr, name, [])
-        if type(inputs) == "dict":
-            inputs = inputs.keys()
-        for dep in inputs if type(inputs) == "list" else [inputs]:
-            if type(dep) != "Target" or _KeywordDependenciesInfo not in dep:
-                continue
-            if name != "src" or NpmPackageStoreInfo in dep:
-                edges.append(dep[_KeywordDependenciesInfo])
-    return edges
-
-def _npm_manifests(target, ctx):
-    # Only the producing store owns the action. Terminal stores forward its
-    # tree, and first-party JsInfo links are not installed package trees.
-    src = getattr(ctx.rule.attr, "src", None)
-    directory = target[NpmPackageStoreInfo].package_store_directory
-    if not src or NpmPackageInfo not in src or not directory or not directory.is_directory:
-        return []
-    summary = ctx.actions.declare_file(target.label.name + ".npm.keywords.jsonl")
-    _run(ctx, ctx.attr._extract[DefaultInfo].files_to_run, summary, depset(), [summary], "KeywordNpm", npm_tree = directory)
-    return [summary]
+def _package_trees(edges):
+    # Filter once at the consuming boundary, after deduplication. Only declared
+    # package directories are inputs, never the node_modules symlinks.
+    files = depset(transitive = [edge.npm for edge in edges])
+    return depset([file for file in files.to_list() if file.is_directory])
 
 def _keyword_dependencies_impl(target, ctx):
-    edges = _dependency_edges(ctx) if ctx.rule else []
+    edges = []
     sources = []
     trees = []
-    npm = []
-    if NpmPackageStoreInfo in target:
-        npm = _npm_manifests(target, ctx)
-    elif ctx.rule:
+    store = _npm_files(target, ctx)
+    if ctx.rule and store == None:
+        for name in _EDGES:
+            inputs = getattr(ctx.rule.attr, name, [])
+            for dep in inputs if type(inputs) == "list" else [inputs]:
+                if type(dep) == "Target" and _KeywordDependenciesInfo in dep:
+                    edges.append(dep[_KeywordDependenciesInfo])
         for name in ["srcs", "types"]:
             for file in getattr(ctx.rule.files, name, []):
                 if file.is_source and not file.owner.workspace_name and not target.label.workspace_name:
                     sources.append(file)
                 if JsInfo in target and file.is_directory:
                     trees.append(file)
-        if JsInfo in target and _KeywordPublicInfo not in target:
+        if JsInfo in target and _KeywordInputsInfo not in target:
             trees.extend([file for file in target[DefaultInfo].files.to_list() if file.is_directory and file.owner == target.label])
 
     # Editor sources cross project boundaries without requesting compilation.
     # Type checking stops at each project's validated public interface.
-    packages = depset(npm, transitive = [edge.npm for edge in edges])
-    if _KeywordPublicInfo in target:
-        manifests = depset([target[_KeywordPublicInfo].manifest])
-        declaration_trees = depset()
+    if _KeywordInputsInfo in target:
+        inputs = target[_KeywordInputsInfo]
+        packages = depset()
+        editor_npm = inputs.editor_npm
+        manifests = inputs.manifests
+        declaration_trees = inputs.declaration_trees
+        if _KeywordPublicInfo in target:
+            manifests = depset([target[_KeywordPublicInfo].manifest])
+            declaration_trees = depset()
     else:
-        manifests = depset(npm, transitive = [edge.manifests for edge in edges])
+        packages = store if store != None else depset(transitive = [edge.npm for edge in edges])
+        editor_npm = depset(transitive = [edge.editor_npm for edge in edges])
+        manifests = depset(transitive = [edge.manifests for edge in edges])
         declaration_trees = depset(trees, transitive = [edge.declaration_trees for edge in edges])
     return [_KeywordDependenciesInfo(
         sources = depset(sources, transitive = [edge.sources for edge in edges]),
         npm = packages,
+        editor_npm = editor_npm,
         manifests = manifests,
         declaration_trees = declaration_trees,
     )]
@@ -107,27 +105,25 @@ def _keyword_dependencies_impl(target, ctx):
 _keyword_dependencies = aspect(
     implementation = _keyword_dependencies_impl,
     attr_aspects = _EDGES,
-    attrs = {"_extract": attr.label(executable = True, cfg = "exec", default = Label("//:keyword_extract"))},
 )
 
-def _run(ctx, executable, output, files, outputs, mnemonic, extra_inputs = depset(), values = [], config_inputs = depset(), tools = [], declaration_trees = depset(), npm_tree = None):
+def _run(ctx, executable, output, files, outputs, mnemonic, extra_inputs = depset(), values = [], config_inputs = depset(), tools = [], declaration_trees = depset(), npm_trees = depset()):
     args = ctx.actions.args()
     args.use_param_file("@%s", use_always = True)
     args.set_param_file_format("multiline")
     args.add(output)
-    if npm_tree:
-        args.add("--npm")
-        args.add_all([npm_tree], expand_directories = False)
-        declaration_trees = depset([npm_tree])
     args.add_all(files)
-    args.add_all(declaration_trees, map_each = _npm_declaration_path if npm_tree else _declaration_path)
+    args.add_all(declaration_trees, map_each = _declaration_path)
+    if npm_trees:
+        args.add("--npm")
+        args.add_all(npm_trees, expand_directories = False)
     args.add_all(values, expand_directories = False)
     args.add_all(config_inputs)
     js_binary_lib.run_binary_action(
         ctx,
         executable = executable,
         arguments = [args],
-        inputs = depset(transitive = [files, extra_inputs, config_inputs, declaration_trees]),
+        inputs = depset(transitive = [files, extra_inputs, config_inputs, declaration_trees, npm_trees]),
         outputs = outputs,
         tools = tools,
         env = {"JS_BINARY__NO_CD_BINDIR": "1"},
@@ -135,14 +131,31 @@ def _run(ctx, executable, output, files, outputs, mnemonic, extra_inputs = depse
         mnemonic = mnemonic,
     )
 
+def _project_inputs(ctx):
+    # A source edit must not invalidate npm discovery. Consume the deduplicated
+    # trees once, before handing the summary to both sides of the tsc boundary.
+    edges = [dep[_KeywordDependenciesInfo] for dep in ctx.attr.deps if _KeywordDependenciesInfo in dep]
+    packages = _package_trees(edges)
+    direct = []
+    if packages:
+        summary = ctx.actions.declare_file(ctx.label.name + ".npm.keywords.jsonl")
+        _run(ctx, ctx.attr._extract[DefaultInfo].files_to_run, summary, depset(), [summary], "KeywordNpm", npm_trees = packages)
+        direct.append(summary)
+    return _KeywordInputsInfo(
+        manifests = depset(direct, transitive = [edge.manifests for edge in edges]),
+        declaration_trees = depset(transitive = [edge.declaration_trees for edge in edges]),
+        editor_npm = depset(direct, transitive = [edge.editor_npm for edge in edges]),
+    )
+
 def _context_impl(ctx):
+    inputs = _project_inputs(ctx)
     source_manifest = ctx.actions.declare_file(ctx.label.name + ".source.keywords.jsonl")
     srcs = [
         f
         for f in ctx.files.srcs
         if f.extension in ("ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs")
     ]
-    _run(ctx, ctx.attr._extract[DefaultInfo].files_to_run, source_manifest, depset(srcs), [source_manifest], "KeywordSource", declaration_trees = depset(transitive = _dependency_trees(ctx.attr.deps)))
+    _run(ctx, ctx.attr._extract[DefaultInfo].files_to_run, source_manifest, depset(srcs), [source_manifest], "KeywordSource", declaration_trees = inputs.declaration_trees)
 
     directory = ctx.label.name
     types = [
@@ -150,7 +163,7 @@ def _context_impl(ctx):
         for filename in ["index.d.ts", "public.d.ts", "raw.d.ts"]
     ]
     metadata = ctx.actions.declare_file(directory + "/package.json")
-    manifests = depset([source_manifest], transitive = _dependency_manifests(ctx.attr.deps))
+    manifests = depset([source_manifest], transitive = [inputs.manifests])
     _run(ctx, ctx.attr._types[DefaultInfo].files_to_run, metadata, manifests, types + [metadata], "KeywordTypes")
 
     config = ctx.actions.declare_file(ctx.label.name + ".json")
@@ -176,6 +189,7 @@ def _context_impl(ctx):
         tools = [compiler[DefaultInfo].files_to_run],
     )
     return [
+        inputs,
         DefaultInfo(files = depset([config])),
         TsConfigInfo(deps = depset([config], transitive = [base_inputs])),
         js_info(target = ctx.label, types = depset(types), transitive_types = depset(types + [metadata])),
@@ -200,11 +214,13 @@ _context = rule(
 )
 
 def _library_impl(ctx):
+    dependencies = ctx.attr.context[_KeywordInputsInfo]
     library = ctx.attr.library
     types = library[JsInfo].types.to_list()
     declared_types = [file for file in types if _declaration_path(file) != None]
-    declaration_trees = depset([file for file in types if file.is_directory], transitive = _dependency_trees(ctx.attr.deps))
+    declaration_trees = depset([file for file in types if file.is_directory], transitive = [dependencies.declaration_trees])
     providers = [
+        dependencies,
         library[DefaultInfo],
         library[JsInfo],
         library[TsConfigInfo],
@@ -214,7 +230,7 @@ def _library_impl(ctx):
         return providers + [library[OutputGroupInfo]]
 
     manifest = ctx.actions.declare_file(ctx.label.name + ".public.keywords.jsonl")
-    inputs = depset(declared_types, transitive = _dependency_manifests(ctx.attr.deps))
+    inputs = depset(declared_types, transitive = [dependencies.manifests])
     _run(ctx, ctx.attr._extract[DefaultInfo].files_to_run, manifest, inputs, [manifest], "KeywordPublic", declaration_trees = declaration_trees)
 
     # Validate emitted declarations even when the producer is built on its own.
@@ -226,7 +242,7 @@ _library = rule(
     implementation = _library_impl,
     attrs = {
         "library": attr.label(mandatory = True, providers = [JsInfo, TsConfigInfo]),
-        "deps": attr.label_list(aspects = [_keyword_dependencies]),
+        "context": attr.label(mandatory = True, providers = [_KeywordInputsInfo]),
         "_extract": _executable("keyword_extract"),
     },
 )
@@ -333,7 +349,7 @@ def keyword_ts_project(
     _library(
         name = name,
         library = ":" + name + "_ts",
-        deps = deps,
+        context = ":" + name + "_keyword_config",
         visibility = visibility,
         **common
     )
@@ -377,10 +393,11 @@ def _editor_manifest_impl(ctx):
     args.set_param_file_format("multiline")
     args.add_all(files)
     ctx.actions.write(ctx.outputs.sources, args)
-    packages = depset(transitive = [info.npm for info in inputs])
+    packages = _package_trees(inputs)
+    summaries = depset(transitive = [info.editor_npm for info in inputs])
     summary = ctx.outputs.packages
-    if packages:
-        _run(ctx, ctx.attr._extract[DefaultInfo].files_to_run, summary, packages, [summary], "KeywordEditorNpm")
+    if packages or summaries:
+        _run(ctx, ctx.attr._extract[DefaultInfo].files_to_run, summary, summaries, [summary], "KeywordEditorNpm", npm_trees = packages)
     else:
         ctx.actions.write(summary, "")
 

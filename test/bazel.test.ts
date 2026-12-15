@@ -245,7 +245,7 @@ typescript.deps(version_from = "@npm//:typescript/resolved.json")
 use_repo(typescript, "npm_typescript")
 `,
   );
-  for (const name of ['core', 'facade', 'plain']) {
+  for (const name of ['core', 'facade', 'plain', 'leaf']) {
     execFileSync(
       'tar',
       ['-czf', `${name}.tgz`, '-C', `vendor/${name}`, 'package'],
@@ -282,6 +282,7 @@ use_repo(typescript, "npm_typescript")
     stat(join(root, 'bazel-bin/packages/core/core.public.keywords.jsonl')),
   ).rejects.toMatchObject({ code: 'ENOENT' });
   expect(editorTypes).toContain('const npmOnly:');
+  expect(editorTypes).toContain('const throughUnmarked:');
   expect(editorTypes).not.toMatch(/npmHidden|unmarked/);
   expect(
     await readFile(join(root, '.keywords/ide/editor/public.d.ts'), 'utf8'),
@@ -338,11 +339,16 @@ use_repo(typescript, "npm_typescript")
   const keywordActions = actions.filter(
     ({ targetId }) => labels.get(targetId) !== '//packages/reference:reference',
   );
-  // Both consumers share the facade and its transitive core package.
-  // Only the UI also depends on the unmarked package.
+  // Each direct consumer owns one batch. The downstream app uses only public summaries.
   expect(
-    keywordActions.filter(({ mnemonic }) => mnemonic === 'KeywordNpm'),
-  ).toHaveLength(3);
+    keywordActions
+      .filter(({ mnemonic }) => mnemonic === 'KeywordNpm')
+      .map(({ targetId }) => labels.get(targetId))
+      .sort(),
+  ).toEqual([
+    '//packages/runtime:app_keyword_config',
+    '//packages/ui:ui_keyword_config',
+  ]);
   for (const mnemonic of [
     'KeywordPublic',
     'TsProjectEmit',
@@ -409,6 +415,16 @@ use_repo(typescript, "npm_typescript")
   const types = await readFile(typesPath, 'utf8');
   expect(types).toMatch(/appField/);
   expect(types).toContain('as "npmOnly"');
+  expect(types).toContain('as "throughUnmarked"');
+  const runtimeInputs = await readFile(
+    join(
+      root,
+      'bazel-bin/packages/runtime/app_keyword_config.npm.keywords.jsonl',
+    ),
+    'utf8',
+  );
+  expect(runtimeInputs).toContain('npmOnly');
+  expect(runtimeInputs).not.toContain('throughUnmarked');
   expect(types).not.toMatch(/npmHidden|unmarked/);
   expect(types).toMatch(/coreWire/);
   expect(types).toContain('HTML');
