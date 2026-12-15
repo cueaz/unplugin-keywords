@@ -245,6 +245,16 @@ typescript.deps(version_from = "@npm//:typescript/resolved.json")
 use_repo(typescript, "npm_typescript")
 `,
   );
+  for (const name of ['core', 'facade', 'plain']) {
+    execFileSync(
+      'tar',
+      ['-czf', `${name}.tgz`, '-C', `vendor/${name}`, 'package'],
+      {
+        cwd: root,
+        env: { ...process.env, COPYFILE_DISABLE: '1' },
+      },
+    );
+  }
   const consumerManifest = join(root, 'package.json');
   const consumerPackage = JSON.parse(await readFile(consumerManifest, 'utf8'));
   consumerPackage.devDependencies = { typescript: compilerVersion };
@@ -271,12 +281,22 @@ use_repo(typescript, "npm_typescript")
   await expect(
     stat(join(root, 'bazel-bin/packages/core/core.public.keywords.jsonl')),
   ).rejects.toMatchObject({ code: 'ENOENT' });
+  expect(editorTypes).toContain('const npmOnly:');
+  expect(editorTypes).not.toMatch(/npmHidden|unmarked/);
+  expect(
+    await readFile(join(root, '.keywords/ide/editor/public.d.ts'), 'utf8'),
+  ).toContain('const npmWire:');
+  expect(
+    await readFile(join(root, '.keywords/ide/editor/raw.d.ts'), 'utf8'),
+  ).toContain('const npmRaw:');
   expect(editorTypes).not.toContain('appField');
   const expectBuildFailure = (target: string, diagnostic: RegExp) => {
     expectDiagnostic(() => bazel(['build', target], 'pipe'), diagnostic);
   };
   bazel([
     'build',
+    // Assertions below read intermediate declarations as well as final outputs.
+    '--remote_download_outputs=all',
     '//:telemetry_contract',
     '//packages/app:app',
     '//packages/app:app_types',
@@ -299,8 +319,10 @@ use_repo(typescript, "npm_typescript")
     bazel(
       [
         'aquery',
-        'mnemonic("^(Keyword.*|TsProject.*|TsValidateOptions)$", deps(//packages/app:app))',
+        'mnemonic("^(Keyword.*|TsProject.*|TsValidateOptions)$", deps(//packages/app:app + //packages/runtime:app))',
         '--output=jsonproto',
+        '--noinclude_artifacts',
+        '--noinclude_commandline',
       ],
       'pipe',
     ),
@@ -316,6 +338,11 @@ use_repo(typescript, "npm_typescript")
   const keywordActions = actions.filter(
     ({ targetId }) => labels.get(targetId) !== '//packages/reference:reference',
   );
+  // Both consumers share the facade and its transitive core package.
+  // Only the UI also depends on the unmarked package.
+  expect(
+    keywordActions.filter(({ mnemonic }) => mnemonic === 'KeywordNpm'),
+  ).toHaveLength(3);
   for (const mnemonic of [
     'KeywordPublic',
     'TsProjectEmit',
@@ -353,6 +380,7 @@ use_repo(typescript, "npm_typescript")
   );
   expect(appInputs).toContain('ui.public.keywords.jsonl');
   expect(appInputs).toContain('sibling.public.keywords.jsonl');
+  expect(appInputs).not.toContain('.npm.keywords.jsonl');
   expect(appInputs).not.toContain('core.public.keywords.jsonl');
   const adapterDeps = bazel(
     ['cquery', 'deps(@unplugin_keywords//:adapters)', '--output=label'],
@@ -370,21 +398,30 @@ use_repo(typescript, "npm_typescript")
       ),
     ),
   ).toStrictEqual({});
+  const unrelated = join(root, 'bazel-bin/packages/core/core_keyword_config');
+  for (const entry of ['index.d.ts', 'public.d.ts', 'raw.d.ts']) {
+    expect(await readFile(join(unrelated, entry), 'utf8')).not.toMatch(
+      /npmOnly|npmWire|npmRaw|npmHidden|unmarked/,
+    );
+  }
   const generated = join(root, 'bazel-bin/packages/app/app_keyword_config');
   const typesPath = join(generated, 'index.d.ts');
   const types = await readFile(typesPath, 'utf8');
   expect(types).toMatch(/appField/);
+  expect(types).toContain('as "npmOnly"');
+  expect(types).not.toMatch(/npmHidden|unmarked/);
   expect(types).toMatch(/coreWire/);
   expect(types).toContain('HTML');
   expect(types).toContain('treeField');
   expect(types).not.toContain('ignoredTreeAsset');
   expect(types).not.toMatch(/corePrivate/);
   const publicTypes = await readFile(join(generated, 'public.d.ts'), 'utf8');
+  expect(publicTypes).toContain('npmWire');
   expect(publicTypes).toContain('uiWire');
   expect(publicTypes).toContain('tableWire');
-  expect(await readFile(join(generated, 'raw.d.ts'), 'utf8')).toContain(
-    'status',
-  );
+  const rawTypes = await readFile(join(generated, 'raw.d.ts'), 'utf8');
+  expect(rawTypes).toContain('status');
+  expect(rawTypes).toContain('npmRaw');
   expect(
     await readFile(join(root, 'bazel-bin/packages/app/index.d.ts'), 'utf8'),
   ).toMatch(/\[K\.appField\][\s\S]*forwarded: typeof table/);
@@ -423,7 +460,7 @@ use_repo(typescript, "npm_typescript")
     const file = join(runtime, `${backend}.bundle.mjs`);
     const code = await readFile(file, 'utf8');
     expect(code, backend).not.toMatch(
-      /privateRuntimeField|secondPrivateRuntimeField|runtimeWireField|~keywords|bazel-fixture-seed|_keyword|keywords-virtual|unplugin-keywords/,
+      /bazel-out|execroot|node_modules|fixture-facade|fixture-core|npmHidden|privateRuntimeField|secondPrivateRuntimeField|runtimeWireField|~keywords|bazel-fixture-seed|_keyword|keywords-virtual|unplugin-keywords/,
     );
     expect(code, backend).toMatch(/explicitRuntimeField/);
     const result = (await import(
@@ -434,7 +471,7 @@ use_repo(typescript, "npm_typescript")
       secondLocalToken: string;
       wireToken: string;
     };
-    expect(result.values, backend).toStrictEqual([17, 31, 23, 29]);
+    expect(result.values, backend).toStrictEqual([41, 17, 31, 23, 29]);
     expect(result.localToken, backend).toMatch(/^[A-Za-z][A-Za-z0-9]*$/);
     expect(result.secondLocalToken, backend).toMatch(/^[A-Za-z][A-Za-z0-9]*$/);
     expect(result.localToken, backend).not.toBe(result.secondLocalToken);
@@ -447,6 +484,7 @@ use_repo(typescript, "npm_typescript")
     ).toStrictEqual({
       format: 'unplugin-keywords/key-map',
       local: {
+        npmHidden: expect.any(String),
         privateRuntimeField: result.localToken,
         secondPrivateRuntimeField: result.secondLocalToken,
       },

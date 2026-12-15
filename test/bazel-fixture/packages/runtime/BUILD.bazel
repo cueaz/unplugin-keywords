@@ -13,7 +13,10 @@ keyword_ts_project(
     srcs = ["app.mts"],
     declaration_map = True,
     tsconfig = "//config:shared",
-    deps = [":lib"],
+    deps = [
+        ":lib",
+        "//:node_modules/fixture-facade",
+    ],
 )
 
 js_run_binary(

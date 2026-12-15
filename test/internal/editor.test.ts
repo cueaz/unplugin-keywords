@@ -90,7 +90,9 @@ for (const { mode, client } of cases)
         join(root, 'unused.ts'),
         original.replace('K.first', 'K.unrelated'),
       );
-      args.push('--bazel-sources', 'editor_sources.txt');
+      const summary = 'editor_sources.keywords.jsonl';
+      await writeFile(join(root, summary), '["local","npmOnly"]\n');
+      args.push('--bazel-sources', 'editor_sources.txt', summary);
     }
     const watcher = spawn(process.execPath, [...args, '--watch'], {
       cwd: root,
@@ -240,6 +242,12 @@ for (const { mode, client } of cases)
         expect.objectContaining({ label: 'www' }),
       ]),
     });
+    if (bazel)
+      expect(completion).toMatchObject({
+        items: expect.arrayContaining([
+          expect.objectContaining({ label: 'npmOnly' }),
+        ]),
+      });
     expect(completion).not.toMatchObject({
       items: expect.arrayContaining([
         expect.objectContaining({ label: 'first' }),

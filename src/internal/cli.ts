@@ -84,10 +84,14 @@ export const createRunner = (options?: Partial<RunnerOptions>) =>
   runnerFor(options);
 
 const runnerFor = (
-  options?: Partial<RunnerOptions> & { files?: ReadonlySet<string> },
+  options?: Partial<RunnerOptions> & {
+    files?: ReadonlySet<string>;
+    packages?: KeywordSet;
+  },
 ) => {
   const {
     files,
+    packages,
     root = process.cwd(),
     silent = false,
     components: trusted = false,
@@ -106,23 +110,27 @@ const runnerFor = (
       ? extractFiles([...files], components ? project : undefined)
       : collectKeywordsFromRoot(project, silent, components, generated);
   const publish = files ? writeEditorDeclarations : writeWorkspaceDeclarations;
-  const save = (keywords: KeywordSet) => publish(output, keywords);
+  const save = (keywords: KeywordSet) =>
+    publish(output, packages ? mergeKeywords([packages, keywords]) : keywords);
   return {
     collect,
     watch: (
       signal: AbortSignal,
       onError: (error: unknown) => void = console.error,
-    ) =>
-      watchWorkspace({
+    ) => {
+      const inventory = new DeclarationInventory(() => output, publish);
+      if (packages) inventory.update('\0npm', packages);
+      return watchWorkspace({
         selected: files,
         project,
-        inventory: new DeclarationInventory(() => output, publish),
+        inventory,
         generated,
         components,
         silent,
         signal,
         onError,
-      }),
+      });
+    },
     save: async (keywords: KeywordSet) => save(mergeKeywords([keywords])),
     async run(): Promise<void> {
       await save(await collect());
@@ -142,8 +150,10 @@ export const writeTypesFromFiles = async (
 
 export const runCli = async (input: readonly string[]): Promise<void> => {
   const editor =
-    input[0] === '--bazel-sources' ? await editorInputs(input[1]) : undefined;
-  if (editor) input = input.slice(2);
+    input[0] === '--bazel-sources'
+      ? await editorInputs(input[1], input[2])
+      : undefined;
+  if (editor) input = input.slice(3);
   if (
     new Set(input).size === input.length &&
     input.every((arg) => arg === '--components' || arg === '--watch')

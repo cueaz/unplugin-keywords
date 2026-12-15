@@ -6,3 +6,4 @@ export interface UI extends Core {
 }
 
 export { table } from '@fixture/core';
+export type { External } from 'fixture-facade';

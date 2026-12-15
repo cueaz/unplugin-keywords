@@ -7,5 +7,9 @@ keyword_ts_project(
     isolated_typecheck = True,
     tsconfig = "//config:isolated",
     visibility = ["//visibility:public"],
-    deps = ["//packages/core"],
+    deps = [
+        "//:node_modules/fixture-facade",
+        "//:node_modules/fixture-plain",
+        "//packages/core",
+    ],
 )

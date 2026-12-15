@@ -3,6 +3,8 @@
   "private": true,
   "type": "module",
   "dependencies": {
+    "fixture-facade": "file:facade.tgz",
+    "fixture-plain": "file:plain.tgz",
     "rolldown": "1.3.4",
     "rollup": "4.62.2"
   }

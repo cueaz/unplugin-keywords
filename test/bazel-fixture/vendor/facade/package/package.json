@@ -1,0 +1,11 @@
+{
+  "name": "fixture-facade",
+  "version": "1.0.0",
+  "type": "module",
+  "keywordified": true,
+  "types": "./index.d.ts",
+  "main": "./index.js",
+  "dependencies": {
+    "fixture-core": "file:core.tgz"
+  }
+}
