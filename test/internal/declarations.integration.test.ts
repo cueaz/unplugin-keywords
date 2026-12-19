@@ -139,12 +139,7 @@ describe('declaration emit and bundling', () => {
     },
   );
 
-  it.each([
-    '\0K.',
-    '\0PK.',
-    '\0unplugin-keywords/local/',
-    '\0unplugin-keywords/public/',
-  ])(
+  it.each(['\0K.', '\0PK.'])(
     'rejects embedded declaration markers %j in keywords and published types',
     async (marker) => {
       const value = `prefix-${marker}field`;

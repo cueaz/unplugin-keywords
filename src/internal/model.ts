@@ -49,9 +49,7 @@ export const declarationPrefixes = {
 export function containsDeclarationMarker(value: string): boolean {
   return (
     value.includes(declarationPrefixes.local) ||
-    value.includes(declarationPrefixes.public) ||
-    // Also detect flattened declarations from earlier 3.x builds.
-    value.includes('\0unplugin-keywords/')
+    value.includes(declarationPrefixes.public)
   );
 }
 

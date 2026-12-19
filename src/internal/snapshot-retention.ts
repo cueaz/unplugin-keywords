@@ -9,8 +9,7 @@ import { lstat, open, opendir, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileDigest, isMissing } from './io.js';
 
-// This directory predates the retention index. A hash-shaped name alone
-// does not establish ownership of an existing file.
+// A hash-shaped name alone does not establish ownership of a file.
 async function generated(file: string, manifest: boolean): Promise<boolean> {
   const handle = await open(
     file,

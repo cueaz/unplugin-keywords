@@ -92,13 +92,13 @@ test.for(['normal completion', 'terminated publisher'])(
     };
     await writeTypesFromFiles([await source('committed')], directory);
     const manifest = join(directory, 'package.json');
-    const readExports = async () =>
-      (
-        JSON.parse(await readFile(manifest, 'utf8')) as {
-          exports: Record<string, { types: string }>;
-        }
-      ).exports;
-    const originalExports = await readExports();
+    const readPackage = async () =>
+      JSON.parse(await readFile(manifest, 'utf8')) as {
+        exports: Record<string, { types: string }>;
+        keywordWorkspace: string;
+      };
+    const original = await readPackage();
+    const originalExports = original.exports;
     const entry = join(root, 'consumer.mts');
     await writeFile(
       entry,
@@ -117,7 +117,7 @@ test.for(['normal completion', 'terminated publisher'])(
     expect(await readFile(join(directory, 'index.d.ts'), 'utf8')).toContain(
       'first',
     );
-    expect(await readExports()).toEqual(originalExports);
+    expect(await readPackage()).toEqual(original);
     execFileSync(
       process.execPath,
       [compiler, '--module', 'NodeNext', '--noEmit', entry],
@@ -140,7 +140,7 @@ test.for(['normal completion', 'terminated publisher'])(
       expect((await first.exited)[0]).toBe(0);
     }
     expect((await second.exited)[0]).toBe(0);
-    const newExports = await readExports();
+    const { exports: newExports, keywordWorkspace } = await readPackage();
     expect(newExports).not.toEqual(originalExports);
     for (const [specifier, { types }] of Object.entries(originalExports)) {
       expect(await readFile(join(directory, types), 'utf8')).toContain(
@@ -154,7 +154,7 @@ test.for(['normal completion', 'terminated publisher'])(
       'index.d.ts',
       'public.d.ts',
       'raw.d.ts',
-      '.workspace.keywords.jsonl',
+      keywordWorkspace,
     ]) {
       const path = join(directory, file);
       const contents = await readFile(path, 'utf8');

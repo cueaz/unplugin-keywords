@@ -75,7 +75,7 @@ describe('package publication across processes', () => {
       'output',
       '0.next',
       'index.d.ts',
-      '.workspace.keywords.jsonl',
+      'raw.d.ts',
       '.previous',
       'package.json',
     ]) {

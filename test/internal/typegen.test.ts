@@ -26,6 +26,7 @@ import { writeEditorDeclarations } from '../../src/internal/bazel/editor.js';
 import { DeclarationInventory } from '../../src/internal/declaration-inventory.js';
 import { publishDeclarations } from '../../src/internal/declaration-publication.js';
 import * as io from '../../src/internal/io.js';
+import { mergeManifest } from '../../src/internal/keyword-manifest.js';
 import {
   emptyKeywords,
   KeywordInventory,
@@ -174,10 +175,10 @@ describe('internal/typegen', () => {
     expect(await readdir(join(root, '.snapshots'))).toHaveLength(9);
   });
 
-  it('reclaims legacy orphans on a no-op restart without adopting unrelated files', async ({
+  it('reclaims orphaned snapshots on a no-op restart without adopting unrelated files', async ({
     onTestFinished,
   }) => {
-    const dir = await mkdtemp(join(tmpdir(), 'kw-legacy-'));
+    const dir = await mkdtemp(join(tmpdir(), 'kw-orphans-'));
     onTestFinished(() => rm(dir, { recursive: true, force: true }));
     const keys = emptyKeywords();
     keys.local.add('live');
@@ -340,6 +341,32 @@ describe('internal/typegen', () => {
     expect(text).not.toContain('retired');
     expect(text).toContain('workspace');
   });
+  it('keeps the last publication when its workspace is missing until the CLI refreshes it', async ({
+    onTestFinished,
+  }) => {
+    const dir = await mkdtemp(join(tmpdir(), 'keywords-missing-'));
+    onTestFinished(() => rm(dir, { recursive: true, force: true }));
+    const keys = emptyKeywords();
+    keys.local.add('workspace');
+    await writeWorkspaceDeclarations(dir, keys);
+    const record = join(dir, 'package.json');
+    const before = await readFile(record, 'utf8');
+    await rm(join(dir, JSON.parse(before).keywordWorkspace));
+    await expect(
+      writeGraphDeclarations(dir, emptyKeywords()),
+    ).rejects.toMatchObject({
+      code: 'INVALID_MANIFEST',
+    });
+    expect(await readFile(record, 'utf8')).toBe(before);
+    expect(await readFile(join(dir, 'index.d.ts'), 'utf8')).toContain(
+      'workspace',
+    );
+    await writeWorkspaceDeclarations(dir, keys);
+    await writeGraphDeclarations(dir, emptyKeywords());
+    expect(await readFile(join(dir, 'index.d.ts'), 'utf8')).toContain(
+      'workspace',
+    );
+  });
   it('rejects a changed committed manifest even when its JSONL is valid', async ({
     onTestFinished,
   }) => {
@@ -370,19 +397,37 @@ describe('internal/typegen', () => {
     });
     await publishDeclarations(dir, async () => {});
   });
-  it('keeps declarations collected from a BOM-prefixed workspace inventory', async ({
+  it('reads a BOM-prefixed inventory with CRLF lines', async ({
     onTestFinished,
   }) => {
     const directory = await mkdtemp(join(tmpdir(), 'keyword-workspace-bom-'));
     onTestFinished(() => rm(directory, { recursive: true, force: true }));
-    await writeFile(
-      join(directory, '.workspace.keywords.jsonl'),
-      '\uFEFF["local","workspaceField"]\r\n',
-    );
-    await writeGraphDeclarations(directory, emptyKeywords());
-    expect(await readFile(join(directory, 'index.d.ts'), 'utf8')).toContain(
-      'workspaceField',
-    );
+    const file = join(directory, 'inventory.keywords.jsonl');
+    await writeFile(file, '\uFEFF["local","workspaceField"]\r\n');
+    const inventory = new KeywordInventory();
+    await mergeManifest(file, inventory);
+    expect(inventory.keywords.local.has('workspaceField')).toBe(true);
+  });
+  it('ignores uncommitted inventories even when their contents and digest are valid', async ({
+    onTestFinished,
+  }) => {
+    const directory = await mkdtemp(join(tmpdir(), 'keyword-uncommitted-'));
+    onTestFinished(() => rm(directory, { recursive: true, force: true }));
+    const store = join(directory, '.snapshots');
+    await mkdir(store);
+    const contents = '["local","uncommitted"]\n';
+    const digest = createHash('sha256').update(contents).digest('hex');
+    await writeFile(join(store, `${digest}.jsonl`), contents);
+    const keys = emptyKeywords();
+    keys.local.add('active');
+    await writeGraphDeclarations(directory, keys);
+    const output = await readFile(join(directory, 'index.d.ts'), 'utf8');
+    expect(output).toContain('active');
+    expect(output).not.toContain('uncommitted');
+    expect(
+      JSON.parse(await readFile(join(directory, 'package.json'), 'utf8'))
+        .keywordWorkspace,
+    ).toBeNull();
   });
   it.for([
     ['invalid JSON', Buffer.from('["local","stale"]\ninvalid\n')],
@@ -394,21 +439,20 @@ describe('internal/typegen', () => {
       ]),
     ],
   ] as const)(
-    'recovers graph declarations from a snapshot with %s',
-    async ([, corrupt], { onTestFinished }) => {
+    'rejects a manifest with %s',
+    async ([kind, corrupt], { onTestFinished }) => {
       const directory = await mkdtemp(
         join(tmpdir(), 'keyword-workspace-snapshot-'),
       );
       onTestFinished(() => rm(directory, { recursive: true, force: true }));
-      const manifest = join(directory, '.workspace.keywords.jsonl');
+      const manifest = join(directory, 'inventory.keywords.jsonl');
       await writeFile(manifest, corrupt);
-      const keys = emptyKeywords();
-      keys.local.add('active');
-      await writeGraphDeclarations(directory, keys);
-      const output = await readFile(join(directory, 'index.d.ts'), 'utf8');
-      expect(output).toContain('active');
-      expect(output).not.toContain('stale');
-      expect(await readFile(manifest)).toEqual(corrupt);
+      await expect(
+        mergeManifest(manifest, new KeywordInventory()),
+      ).rejects.toMatchObject({
+        code:
+          kind === 'invalid UTF-8' ? 'INVALID_ENCODING' : 'INVALID_MANIFEST',
+      });
     },
   );
   it('waits for a failed declaration publication before publishing the next snapshot', async ({
@@ -477,7 +521,10 @@ describe('internal/typegen', () => {
     await expect(
       writeWorkspaceDeclarations(directory, keywords('current')),
     ).rejects.toMatchObject({ code: 'IO_ERROR', location: { file: blocked } });
-    for (const file of ['index.d.ts', 'raw.d.ts', '.workspace.keywords.jsonl'])
+    const committedInventory = async (): Promise<string> =>
+      JSON.parse(await readFile(join(directory, 'package.json'), 'utf8'))
+        .keywordWorkspace;
+    for (const file of ['index.d.ts', 'raw.d.ts', await committedInventory()])
       expect(await readFile(join(directory, file), 'utf8')).toContain(
         'previous',
       );
@@ -493,7 +540,7 @@ describe('internal/typegen', () => {
       'index.d.ts',
       'public.d.ts',
       'raw.d.ts',
-      '.workspace.keywords.jsonl',
+      await committedInventory(),
     ])
       expect(await readFile(join(directory, file), 'utf8')).toContain(
         'current',

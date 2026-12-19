@@ -89,7 +89,6 @@ const declarationFiles = (keywords: KeywordSnapshot) => {
   return files;
 };
 
-const workspaceManifest = '.workspace.keywords.jsonl';
 export const declarationSnapshots = '.snapshots';
 
 export const writeDeclarations = (
@@ -111,7 +110,6 @@ export const writeDeclarations = (
 interface History {
   current: Commit | undefined;
   previous: Commit[];
-  stableManifest: string | undefined;
 }
 interface Commit {
   changedAtMs: number;
@@ -144,8 +142,7 @@ const publishSnapshot = async (
   directory: string,
   history: History,
   keys: KeywordSnapshot,
-  workspace: string | null,
-  inventory?: KeywordSnapshot,
+  source: 'workspace' | 'graph',
 ): Promise<void> => {
   const store = join(directory, declarationSnapshots);
   const paths = { local: '', public: '', raw: '' };
@@ -158,14 +155,10 @@ const publishSnapshot = async (
     paths[namespace] = `./${declarationSnapshots}/${version}`;
   }
   const files = declarationFiles(keys);
-  if (inventory) {
-    const version = await writeTextVersion(
-      store,
-      '.jsonl',
-      manifestText(inventory),
-    );
+  let workspace = history.current?.workspace ?? null;
+  if (source === 'workspace') {
+    const version = await writeTextVersion(store, '.jsonl', manifestText(keys));
     workspace = `./${declarationSnapshots}/${version}`;
-    files.set(workspaceManifest, manifestText(inventory));
   }
   const text = packageMetadata(paths, workspace);
   const { current, previous } = history;
@@ -190,7 +183,6 @@ const publishSnapshot = async (
   files.set('package.json', text);
   await writeTextSet(directory, files, true);
   const live = roots([{ paths, workspace }, ...retained]);
-  if (!inventory && history.stableManifest) live.add(history.stableManifest);
   await sweepSnapshots(store, live);
 };
 
@@ -273,11 +265,11 @@ const checkStable = async (
   if (!info.isFile()) refuseOwnership(file);
   const digest = await fileDigest(file);
   if (digest === expected) return;
-  const extension = name === workspaceManifest ? '.jsonl' : '.d.ts';
-  const snapshot = join(directory, declarationSnapshots, digest + extension);
+  const filename = `${digest}.d.ts`;
+  const snapshot = join(directory, declarationSnapshots, filename);
   if (!(await existing(snapshot))) refuseOwnership(file);
   await checkFile(snapshot, digest);
-  return digest + extension;
+  return filename;
 };
 
 const snapshotDigest = (
@@ -331,10 +323,7 @@ const parseCommit = (
 };
 
 // Check all stable copies before creating or reclaiming any versions.
-const committedPackage = async (
-  directory: string,
-  replaceWorkspace: boolean,
-) => {
+const committedPackage = async (directory: string): Promise<History> => {
   const store = join(directory, declarationSnapshots);
   const info = await existing(store);
   if (info && !info.isDirectory()) refuseOwnership(store);
@@ -352,27 +341,9 @@ const committedPackage = async (
     );
     if (pending) live.add(pending);
   }
-  let stableManifest: string | undefined;
-  if (replaceWorkspace || current?.workspace) {
-    stableManifest = await checkStable(
-      directory,
-      workspaceManifest,
-      snapshotDigest(current?.workspace, 'jsonl'),
-    );
-    if (stableManifest) live.add(stableManifest);
-  }
-  // A graph-only package may have been interrupted during its first CLI
-  // refresh. Keep the evidence needed to validate that stable copy later.
-  if (!replaceWorkspace && !current?.workspace) {
-    const file = join(directory, workspaceManifest);
-    if ((await existing(file))?.isFile()) {
-      stableManifest = `${await fileDigest(file)}.jsonl`;
-      live.add(stableManifest);
-    }
-  }
   await discardInterruptedStages(directory);
   if (info) await sweepSnapshots(store, live);
-  return { current, previous, stableManifest };
+  return { current, previous };
 };
 
 export const hasPublishedDeclarations = async (
@@ -387,8 +358,8 @@ export const writeWorkspaceDeclarations = (
   keywords: KeywordSnapshot,
 ): Promise<void> =>
   publishDeclarations(directory, async () => {
-    const history = await committedPackage(directory, true);
-    await publishSnapshot(directory, history, keywords, null, keywords);
+    const history = await committedPackage(directory);
+    await publishSnapshot(directory, history, keywords, 'workspace');
   });
 
 export const writeGraphDeclarations = (
@@ -396,56 +367,20 @@ export const writeGraphDeclarations = (
   keywords: KeywordSnapshot,
 ): Promise<void> =>
   publishDeclarations(directory, async () => {
-    let inventory = new KeywordInventory();
-    const history = await committedPackage(directory, false);
-    let workspace = history.current?.workspace;
-    if (workspace) {
-      const file = join(directory, workspace);
-      if (!(await existing(file)))
-        throw new KeywordError(
-          'INVALID_MANIFEST',
-          'Missing committed workspace. Run the keywords CLI to refresh it.',
-          { location: { file } },
-        );
-      await checkFile(file, snapshotDigest(workspace, 'jsonl'));
-    }
-    let migrated: KeywordSet | undefined;
-    try {
-      if (workspace !== null) {
-        if (workspace === undefined) {
-          const legacy = join(directory, workspaceManifest);
-          const info = await existing(legacy);
-          if (info && !info.isFile()) refuseOwnership(legacy);
-        }
-        await mergeManifest(
-          join(directory, workspace ?? workspaceManifest),
-          inventory,
-        );
-        if (workspace === undefined) {
-          migrated = inventory.keywords;
-          inventory = new KeywordInventory();
-          inventory.merge(migrated);
-        }
-      }
-    } catch (error) {
-      if (workspace) throw error;
-      if (
-        error instanceof KeywordError &&
-        (error.code === 'INVALID_MANIFEST' || error.code === 'INVALID_ENCODING')
-      ) {
-        // The workspace snapshot is optional. Do not preserve any partial
-        // entries from a malformed snapshot.
-        inventory = new KeywordInventory();
-        workspace = null;
-      } else if (isMissing(error)) workspace = null;
-      else throw error;
-    }
+    const history = await committedPackage(directory);
+    const workspace = history.current?.workspace;
+    if (!workspace)
+      return publishSnapshot(directory, history, keywords, 'graph');
+
+    const file = join(directory, workspace);
+    if (!(await existing(file)))
+      throw new KeywordError(
+        'INVALID_MANIFEST',
+        'Missing committed workspace. Run the keywords CLI to refresh it.',
+      );
+    await checkFile(file, snapshotDigest(workspace, 'jsonl'));
+    const inventory = new KeywordInventory();
+    await mergeManifest(file, inventory);
     inventory.merge(keywords);
-    await publishSnapshot(
-      directory,
-      history,
-      inventory.keywords,
-      workspace ?? null,
-      migrated,
-    );
+    await publishSnapshot(directory, history, inventory.keywords, 'graph');
   });
