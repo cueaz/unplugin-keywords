@@ -67,31 +67,49 @@ def _covered(trees, remaining):
             return False
     return True
 
-# Traverse store dependencies without registering an action for each leaf.
-# A leaf is batched by its parent unless it is also a direct dependency.
+# A flattened store has one package target per member. Its ref_deps still
+# identify direct edges. Count distinct parents, not aliases or self-edges.
+def _shared_keys(children):
+    parents = {}
+    shared = {}
+    for child in children:
+        info = child[NpmPackageStoreInfo]
+        for ref in info.ref_deps:
+            key = ref[NpmPackageStoreInfo].key
+            if key == info.key:
+                continue
+            if key in parents and parents[key] != info.key:
+                shared[key] = True
+            parents[key] = info.key
+    return shared
+
 _NpmBranchInfo = provider(
-    doc = "A non-leaf store whose summaries can be reused by parent stores.",
+    doc = "An installed branch or a package with outgoing references in a flattened store.",
     fields = ["trees", "manifests"],
 )
 
 def _npm_branch_impl(target, ctx):
-    # Store providers define the exact closure, including platform selection
-    # and cycle-breaking references. Never infer membership from labels.
-    files = target[NpmPackageStoreInfo].transitive_files
-    trees = [file for file in files.to_list() if file.is_directory]
-    if len(trees) <= 1:
+    info = target[NpmPackageStoreInfo]
+    trees = [file for file in info.transitive_files.to_list() if file.is_directory]
+
+    # Batch terminal leaves with their parent. For a flattened branch, only
+    # consumers that see multiple incoming edges request its separate output.
+    if not trees or (len(trees) == 1 and not info.ref_deps):
         return []
+
     remaining = {tree: True for tree in trees}
     shared = []
     deps = getattr(ctx.rule.attr, "deps", {})
     if type(deps) == "dict":
-        for dep in deps:
-            if type(dep) != "Target" or NpmPackageStoreInfo not in dep or _NpmBranchInfo not in dep:
-                continue
+        children = [dep for dep in deps if type(dep) == "Target" and NpmPackageStoreInfo in dep and _NpmBranchInfo in dep]
+        keys = _shared_keys(children) if not getattr(ctx.rule.attr, "src", None) else {}
+        for dep in children:
             child = dep[_NpmBranchInfo]
+            if len(child.trees) == 1 and dep[NpmPackageStoreInfo].key not in keys:
+                continue
 
-            # Batch leaves locally. Only reuse complete, disjoint subgraphs:
-            # a flattened store can reference a strict subset of another one.
+            # The provider's actual files remain authoritative for platform
+            # selection, lifecycle outputs and partial overlaps.
             if _covered(child.trees, remaining):
                 shared.append(child.manifests)
                 for tree in child.trees:

@@ -247,7 +247,8 @@ typescript.deps(version_from = "@npm//:typescript/resolved.json")
 use_repo(typescript, "npm_typescript")
 `,
   );
-  for (const name of ['core', 'facade', 'plain', 'leaf']) {
+  const vendor = await readdir(join(root, 'vendor'), { withFileTypes: true });
+  for (const { name } of vendor.filter((entry) => entry.isDirectory())) {
     execFileSync(
       'tar',
       ['-czf', `${name}.tgz`, '-C', `vendor/${name}`, 'package'],
@@ -272,21 +273,23 @@ use_repo(typescript, "npm_typescript")
     runBazel(root, args, stdio);
   bazel(['run', '--norun_validations', '//:npm_editor']);
   const groups = join(root, 'bazel-bin/_keywords');
+  const readSummaries = async (directory: string) => {
+    const entries = await readdir(directory, { recursive: true });
+    return Promise.all(
+      entries
+        .filter((entry) => entry.endsWith('.keywords.jsonl'))
+        .map((entry) => readFile(join(directory, entry), 'utf8')),
+    );
+  };
   const manifests = async (group: string) => {
     const directory = join(groups, group);
     // Each link group owns one summary tree, even when no package opts in.
     const outputs = await readdir(directory, { withFileTypes: true });
     expect(outputs.filter((entry) => entry.isDirectory())).toHaveLength(1);
-    const entries = await readdir(directory, { recursive: true });
-    return entries
-      .filter((entry) => entry.endsWith('.keywords.jsonl'))
-      .map((entry) => join(directory, entry));
+    return readSummaries(directory);
   };
   expect(await manifests('plain_packages')).toEqual([]);
-  const summaries = await manifests('shared_packages');
-  const shared = (
-    await Promise.all(summaries.map((file) => readFile(file, 'utf8')))
-  ).join('');
+  const shared = (await manifests('shared_packages')).join('');
   expect(shared).toContain('npmOnly');
   expect(shared).toContain('throughUnmarked');
   expect(shared).not.toMatch(/npmHidden|unmarked/);
@@ -328,6 +331,8 @@ use_repo(typescript, "npm_typescript")
     // Assertions below read intermediate declarations as well as final outputs.
     '--remote_download_outputs=all',
     '//:telemetry_contract',
+    '//:cycle_left_sources',
+    '//:cycle_right_sources',
     '//packages/app:app',
     '//packages/app:app_types',
     '//packages/app:app_typecheck',
@@ -339,6 +344,23 @@ use_repo(typescript, "npm_typescript")
     '//packages/modes:declarations_only_types',
     '//packages/modes:javascript_only',
   ]);
+  const cycleKeys = async (side: string) =>
+    readFile(
+      join(root, 'bazel-bin', `cycle_${side}_sources.keywords.jsonl`),
+      'utf8',
+    );
+  const left = await cycleKeys('left');
+  const right = await cycleKeys('right');
+  expect(left).toContain('cycleLeft');
+  expect(left).not.toContain('cycleRight');
+  expect(right).toContain('cycleRight');
+  expect(right).not.toContain('cycleLeft');
+  for (const keys of [left, right]) {
+    expect(keys).toContain('cycleHub');
+    expect(keys).toContain('cycleBack');
+  }
+  const outputs = await readSummaries(groups);
+  expect(outputs.filter((text) => text.includes('cycleHub'))).toHaveLength(1);
   expect(
     bazel(
       ['run', '@unplugin_keywords//:keyword_tsc', '--', '--version'],

@@ -64,3 +64,14 @@ keyword_ide(
         "//packages/reference",
     ],
 )
+
+# Both roots reach hub -> back -> hub. Each root has its own public key.
+keyword_ide(
+    name = "cycle_left",
+    deps = [":node_modules/fixture-left"],
+)
+
+keyword_ide(
+    name = "cycle_right",
+    deps = [":node_modules/fixture-right"],
+)
