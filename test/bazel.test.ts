@@ -17,10 +17,12 @@ import {
   symlink,
   writeFile,
 } from 'node:fs/promises';
+import { isBuiltin } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { gunzipSync } from 'node:zlib';
+import { parseSync } from '@babel/core';
 import { expect, test } from 'vitest';
 
 const expectDiagnostic = (
@@ -200,18 +202,27 @@ test('builds the released Bazel module and checks its application bundles', asyn
     env: { ...process.env, COPYFILE_DISABLE: '1' },
   });
   expect(bazelFiles).not.toMatch(/(?:^|\/)\._[^/]*$/m);
-  expect(bazelFiles).not.toMatch(
-    /json5\.LICENSE\.md|rules-ts-typescript-preview\.patch|telemetry_disabled\//,
+  const runtimeEntries = ['config', 'extract', 'types'];
+  const npmFiles = files
+    .trimEnd()
+    .split('\n')
+    .map((file) => file.replace(/^package\//, './'));
+  expect(bazelFiles.trimEnd().split('\n').sort()).toEqual(
+    [
+      ...npmFiles,
+      './BUILD.bazel',
+      './MODULE.bazel',
+      './REPO.bazel',
+      './bazel/BUILD.bazel',
+      './bazel/compiler.bzl',
+      './bazel/defs.bzl',
+      './bazel/npm.bzl',
+      './bazel/version.bzl',
+      ...runtimeEntries.map((name) => `./bazel-runtime/${name}.mjs`),
+      './pnpm-lock.yaml',
+      './pnpm-workspace.yaml',
+    ].sort(),
   );
-  expect(
-    bazelFiles
-      .split('\n')
-      .filter((file) => file.startsWith('./bazel-runtime/')),
-  ).toEqual([
-    './bazel-runtime/config.mjs',
-    './bazel-runtime/extract.mjs',
-    './bazel-runtime/types.mjs',
-  ]);
   const hash = createHash('sha256').update(archiveBytes).digest();
   const sha256 = hash.toString('hex');
   const integrity = `sha256-${hash.toString('base64')}`;
@@ -229,12 +240,28 @@ test('builds the released Bazel module and checks its application bundles', asyn
     /^module\(name = "unplugin_keywords", version = /,
   );
   expect(moduleContents).not.toMatch(/\b(?:include|local_path_override)\(/);
-  expect(archiveEntry('bazel-runtime/config.mjs')).not.toMatch(
-    /from "(?:ignore|json5|p-limit|unplugin|@babel\/core)/,
-  );
-  expect(archiveEntry('bazel-runtime/types.mjs')).not.toMatch(
-    /from "(?:ignore|unplugin|@babel\/core)/,
-  );
+  for (const name of runtimeEntries) {
+    const ast = parseSync(archiveEntry(`bazel-runtime/${name}.mjs`), {
+      configFile: false,
+      babelrc: false,
+      sourceType: 'module',
+    });
+    if (!ast) throw new Error(`Cannot parse Bazel runtime ${name}`);
+    const dependencies = new Set<string>();
+    for (const statement of ast.program.body) {
+      if (
+        statement.type !== 'ImportDeclaration' &&
+        statement.type !== 'ExportNamedDeclaration' &&
+        statement.type !== 'ExportAllDeclaration'
+      )
+        continue;
+      const specifier = statement.source?.value;
+      if (specifier && !isBuiltin(specifier)) dependencies.add(specifier);
+    }
+    expect([...dependencies], name).toEqual(
+      name === 'extract' ? ['@babel/core'] : [],
+    );
+  }
   await writeFile(
     join(root, 'plugin.MODULE.bazel'),
     `archive_override(

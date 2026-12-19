@@ -103,10 +103,14 @@ try {
   const npmArchive = join(scratch, 'npm.tgz');
   const stage = join(scratch, 'release');
   await mkdir(stage);
-  execFileSync('pnpm', ['pack', '--ignore-scripts', '--out', npmArchive], {
-    cwd: root,
-    stdio: 'inherit',
-  });
+  execFileSync(
+    'pnpm',
+    ['pack', '--config.ignore-scripts=true', '--out', npmArchive],
+    {
+      cwd: root,
+      stdio: 'inherit',
+    },
+  );
   execFileSync(
     'tar',
     ['-xf', npmArchive, '-C', stage, '--strip-components', '1'],
