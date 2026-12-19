@@ -15,6 +15,7 @@ import {
   readlink,
   rename,
   rm,
+  stat,
   symlink,
   writeFile,
 } from 'node:fs/promises';
@@ -79,9 +80,13 @@ describe('internal/typegen', () => {
       'type Equal<A,B> = [A,B] extends [B,A] ? true : false;',
       'type Check<T extends true> = T;',
     ];
-    for (const name of ['index', 'public', 'raw']) {
+    for (const [name, specifier] of [
+      ['index', '~keywords'],
+      ['public', '~keywords/public'],
+      ['raw', '~keywords/raw'],
+    ] as const) {
       assertions.push(
-        `type Editor_${name} = typeof import("./editor/${name}.js");`,
+        `type Editor_${name} = typeof import("${specifier}");`,
         `type Build_${name} = typeof import("./build/${name}.js");`,
         `type Keys_${name} = Check<Equal<keyof Editor_${name}, keyof Build_${name}>>;`,
         `type Values_${name} = Check<Equal<Editor_${name}, Build_${name}>>;`,
@@ -91,6 +96,7 @@ describe('internal/typegen', () => {
     await writeFile(
       join(root, 'tsconfig.json'),
       JSON.stringify({
+        extends: './editor/paths.json',
         compilerOptions: {
           module: 'ESNext',
           moduleResolution: 'Bundler',
@@ -233,6 +239,31 @@ describe('internal/typegen', () => {
     expect(await readFile(manifest, 'utf8')).toContain('old');
   });
 
+  it('keeps the editor config stable across saves and protects local edits', async ({
+    onTestFinished,
+  }) => {
+    const root = await mkdtemp(join(tmpdir(), 'keywords-ide-config-'));
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    const keys = emptyKeywords();
+    const config = join(root, 'paths.json');
+    await writeEditorDeclarations(root, keys);
+    const before = await stat(config, { bigint: true });
+    keys.public.add('wire');
+    await writeEditorDeclarations(root, keys);
+    const after = await stat(config, { bigint: true });
+    expect(after.ino).toBe(before.ino);
+    expect(after.mtimeNs).toBe(before.mtimeNs);
+    await writeFile(config, '{}');
+    keys.local.add('later');
+    await expect(writeEditorDeclarations(root, keys)).rejects.toThrow(
+      /ownership/,
+    );
+    expect(await readFile(config, 'utf8')).toBe('{}');
+    expect(await readFile(join(root, 'index.d.ts'), 'utf8')).not.toContain(
+      'later',
+    );
+  });
+
   it('bounds editor output, preserves Unicode and refuses changes to owned files', async ({
     onTestFinished,
   }) => {
@@ -246,6 +277,7 @@ describe('internal/typegen', () => {
     expect((await readdir(root)).sort()).toEqual([
       '.declarations.sha256',
       'index.d.ts',
+      'paths.json',
       'public.d.ts',
       'raw.d.ts',
     ]);

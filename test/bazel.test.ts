@@ -755,6 +755,21 @@ export const invalid = K[process.env.DYNAMIC!];
   expect(
     await readFile(join(standalone, '.keywords/ide/editor/index.d.ts'), 'utf8'),
   ).toContain('const declaredInput:');
+  await writeStandalone(
+    'tsconfig.editor.json',
+    JSON.stringify({
+      extends: ['./tsconfig.json', './.keywords/ide/editor/paths.json'],
+      files: ['library.mts'],
+    }),
+  );
+  execFileSync(
+    process.execPath,
+    [compiler, '--noEmit', '-p', 'tsconfig.editor.json'],
+    {
+      cwd: standalone,
+      stdio: 'inherit',
+    },
+  );
   standaloneBazel(['build', '//:lib_types']);
   expect(
     await readFile(join(standalone, 'bazel-bin/library.d.mts'), 'utf8'),

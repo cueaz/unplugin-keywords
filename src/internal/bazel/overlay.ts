@@ -7,8 +7,7 @@
 import * as path from 'node:path';
 import type { ParsedCommandLine, RawCompilerOptions } from 'typescript/proto';
 import { writeText } from '../io.js';
-import { namespaces } from '../model.js';
-import { declarationEntries } from '../typegen.js';
+import { declarationAliases } from '../typegen.js';
 
 const relativePath = (from: string, to: string): string => {
   const pathname = path.relative(from, to).split(path.sep).join('/');
@@ -45,13 +44,9 @@ export const writeBazelConfig = async (
       ),
     ]),
   );
-  for (const ns of namespaces) {
-    const name = ns === 'local' ? '~keywords' : `~keywords/${ns}`;
+  for (const [name, file] of declarationAliases) {
     paths.set(name, [
-      relativePath(
-        destination,
-        path.resolve(path.dirname(metadata), declarationEntries[ns]),
-      ),
+      relativePath(destination, path.resolve(path.dirname(metadata), file)),
     ]);
   }
   await writeText(

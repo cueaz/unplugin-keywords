@@ -59,7 +59,23 @@ keyword_ide(
 )
 ```
 
-Add these entries to the existing `paths` in the editor's root `tsconfig.json`. Keep the base config used by Bazel free of keyword aliases. Ignore `.keywords/` in version control.
+Run the editor target once to generate the declarations and `.keywords/ide/editor/paths.json`. Keep it running to refresh declarations on save. Ignore `.keywords/` in version control.
+
+```sh
+bazel run --norun_validations //:editor -- --watch
+```
+
+In the root `tsconfig.json` used by your editor, extend the generated file. For a target in a subpackage such as `//ui:editor`, use `./.keywords/ide/ui/editor/paths.json`. Keep the configuration used by Bazel separate so builds work on a clean checkout.
+
+```json
+{
+  "extends": "./.keywords/ide/editor/paths.json"
+}
+```
+
+If you already extend a shared config, use `"extends": ["./tsconfig.base.json", "./.keywords/ide/editor/paths.json"]`.
+
+**Already using `paths`?** TypeScript replaces the entire `paths` object when extending a config. If you define or inherit other aliases, skip the generated `extends` entry and add these mappings alongside your existing aliases in the editor config.
 
 ```json
 {
@@ -71,10 +87,6 @@ Add these entries to the existing `paths` in the editor's root `tsconfig.json`. 
     }
   }
 }
-```
-
-```sh
-bazel run --norun_validations //:editor -- --watch
 ```
 
 Use `--norun_validations` only for this editor command so type errors in a dependency cannot block startup. Omit `-- --watch` for a single refresh. Saving an existing source updates declarations without another Bazel invocation. Restart the command when the set of Bazel inputs changes. On Linux, keep `.keywords/ide` in your editor’s file watch scope so it can notify the TypeScript language server.

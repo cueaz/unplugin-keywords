@@ -67,17 +67,14 @@ for (const { mode, client } of cases)
     const edited = original.replace('K.first', 'K.www');
     const bazel = mode === 'bazel';
     const output = bazel ? '.keywords/ide/editor' : 'node_modules/~keywords';
-    const paths = bazel
-      ? { '~keywords': ['./.keywords/ide/editor/index.d.ts'] }
-      : undefined;
     await writeFile(
       join(root, 'tsconfig.json'),
       JSON.stringify({
+        extends: bazel ? `./${output}/paths.json` : undefined,
         compilerOptions: {
           module: 'NodeNext',
           strict: true,
           noEmit: true,
-          paths,
         },
         files: ['app.ts'],
       }),

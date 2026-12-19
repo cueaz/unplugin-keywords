@@ -67,6 +67,19 @@ export const declarationEntries = {
   raw: 'raw.d.ts',
 } as const;
 
+export const declarationAliases = namespaces.map(
+  (ns) =>
+    [
+      ns === 'local' ? '~keywords' : `~keywords/${ns}`,
+      declarationEntries[ns],
+    ] as const,
+);
+
+const editorPaths = Object.fromEntries(
+  declarationAliases.map(([name, file]) => [name, [`./${file}`]]),
+);
+const editorConfig = `${JSON.stringify({ compilerOptions: { paths: editorPaths } }, null, 2)}\n`;
+
 const packageMetadata = (
   paths: Record<Namespace, string>,
   workspace?: string | null,
@@ -247,8 +260,18 @@ export const publishEditorDeclarations = (
       );
     }
     // writeTextSet stages entries in insertion order, then replaces them
-    // together with rollback. The last iterable is populated during staging.
+    // together with rollback. Staging the declarations populates the digest list.
     files.set(record, digests);
+    // Publish the extends target last, once all three declarations exist.
+    const config = join(directory, 'paths.json');
+    const state = await existing(config);
+    if (!state) files.set('paths.json', [editorConfig]);
+    else if (
+      !state.isFile() ||
+      state.size !== Buffer.byteLength(editorConfig) ||
+      (await readText(config)) !== editorConfig
+    )
+      refuseOwnership(config);
     await writeTextSet(directory, files);
   });
 
