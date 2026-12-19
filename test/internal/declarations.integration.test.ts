@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { build } from 'tsdown';
 import { describe, expect, it } from 'vitest';
 import { runCli, writeTypesFromFiles } from '../../src/api.js';
-import { producerMarker } from '../../src/internal/model.js';
+import { assertKeyword } from '../../src/internal/model.js';
 import {
   extractSourceKeywords,
   transformCode,
@@ -139,22 +139,45 @@ describe('declaration emit and bundling', () => {
     },
   );
 
-  it('rejects producer markers embedded in emitted literal and template types', async () => {
-    const marker = JSON.stringify(producerMarker).slice(1, -1);
-    await expect(
-      extractSourceKeywords(
-        `export type Text = "prefix-${marker}local/field";`,
+  it.each([
+    '\0K.',
+    '\0PK.',
+    '\0unplugin-keywords/local/',
+    '\0unplugin-keywords/public/',
+  ])(
+    'rejects embedded declaration markers %j in keywords and published types',
+    async (marker) => {
+      const value = `prefix-${marker}field`;
+      expect(() => assertKeyword(value)).toThrow('reserved internal marker');
+      const escaped = JSON.stringify(value).slice(1, -1);
+      for (const quote of ['"', '`']) {
+        await expect(
+          extractSourceKeywords(
+            `export type Text = ${quote}${escaped}${quote};`,
+            'index.d.ts',
+            true,
+          ),
+        ).rejects.toThrow('producer placeholder');
+      }
+    },
+  );
+
+  it('allows ordinary keys and unrelated NUL-prefixed literals', async () => {
+    for (const key of [
+      'K.HTML',
+      'PK.HTML',
+      '\0K',
+      '\0PKX.',
+      '\0RK.HTML',
+      '\\0K.HTML',
+    ]) {
+      assertKeyword(key);
+      await extractSourceKeywords(
+        `export type Text = ${JSON.stringify(key)};`,
         'index.d.ts',
         true,
-      ),
-    ).rejects.toThrow('producer placeholder');
-    await expect(
-      extractSourceKeywords(
-        `export type Text = \`prefix-${marker}local/field\`;`,
-        'index.d.ts',
-        true,
-      ),
-    ).rejects.toThrow('producer placeholder');
+      );
+    }
   });
 
   it('preserves symbolic library types through declaration bundling and consumption', async () => {

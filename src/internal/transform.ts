@@ -18,6 +18,7 @@ import {
   sourceError,
 } from './diagnostics.js';
 import {
+  containsDeclarationMarker,
   emptyKeywords,
   type KeywordImportBinding,
   KeywordInventory,
@@ -25,7 +26,6 @@ import {
   type Namespace,
   type ObjectKeyword,
   type ObjectPropertyGraph,
-  producerMarker,
 } from './model.js';
 import {
   developmentRoute,
@@ -496,7 +496,7 @@ const analyze = (
     path: NodePath,
     value: string | null | undefined,
   ): void => {
-    if (value?.includes(producerMarker)) {
+    if (value != null && containsDeclarationMarker(value)) {
       fail(
         path,
         file,

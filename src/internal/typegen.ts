@@ -22,12 +22,12 @@ import {
 } from './io.js';
 import { manifestText, mergeManifest } from './keyword-manifest.js';
 import {
+  declarationPrefixes,
   KeywordInventory,
   type KeywordSet,
   type KeywordSnapshot,
   type Namespace,
   namespaces,
-  producerMarker,
 } from './model.js';
 import { sweepSnapshots } from './snapshot-retention.js';
 
@@ -40,7 +40,7 @@ function* declarationText(
   const aliases = direct ? [] : sorted;
   for (const keyword of sorted) {
     const literal = JSON.stringify(
-      mode === 'raw' ? keyword : `${producerMarker}${mode}/${keyword}`,
+      mode === 'raw' ? keyword : `${declarationPrefixes[mode]}${keyword}`,
     );
     if (direct?.(keyword)) {
       yield `export declare const ${keyword}: ${literal};\n`;

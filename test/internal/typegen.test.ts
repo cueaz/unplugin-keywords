@@ -528,11 +528,9 @@ describe('internal/typegen', () => {
       const output = generateTypeDeclaration(keywords);
 
       expect(output).toContain(
-        'declare const _$SET_USER: "\\u0000unplugin-keywords/local/SET_USER";',
+        'declare const _$SET_USER: "\\u0000K.SET_USER";',
       );
-      expect(output).toContain(
-        'declare const _$abc: "\\u0000unplugin-keywords/local/abc";',
-      );
+      expect(output).toContain('declare const _$abc: "\\u0000K.abc";');
       expect(output).toContain('_$SET_USER as "SET_USER",');
       expect(output).toContain('_$abc as "abc",');
     });
@@ -542,11 +540,9 @@ describe('internal/typegen', () => {
       const output = generateTypeDeclaration(keywords, 'public');
 
       expect(output).toContain(
-        'declare const _$SET_USER: "\\u0000unplugin-keywords/public/SET_USER";',
+        'declare const _$SET_USER: "\\u0000PK.SET_USER";',
       );
-      expect(output).toContain(
-        'declare const _$abc: "\\u0000unplugin-keywords/public/abc";',
-      );
+      expect(output).toContain('declare const _$abc: "\\u0000PK.abc";');
       expect(output).toContain('_$SET_USER as "SET_USER",');
       expect(output).toContain('_$abc as "abc",');
     });
@@ -566,10 +562,10 @@ describe('internal/typegen', () => {
       const output = generateTypeDeclaration(keywords);
 
       expect(output).toContain(
-        'declare const _$kebab$002dcase: "\\u0000unplugin-keywords/local/kebab-case";',
+        'declare const _$kebab$002dcase: "\\u0000K.kebab-case";',
       );
       expect(output).toContain(
-        'declare const _$$0040special: "\\u0000unplugin-keywords/local/@special";',
+        'declare const _$$0040special: "\\u0000K.@special";',
       );
       expect(output).toContain('_$kebab$002dcase as "kebab-case",');
       expect(output).toContain('_$$0040special as "@special",');

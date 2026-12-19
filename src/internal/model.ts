@@ -41,14 +41,26 @@ export interface ObjectPropertyGraph<Key = ObjectKeyword> {
 }
 
 export const pendingKeyword = /unplugin-keywords:pending:[a-f0-9]{64}/;
-export const producerMarker = '\0unplugin-keywords/';
+export const declarationPrefixes = {
+  local: '\0K.',
+  public: '\0PK.',
+} as const;
+
+export function containsDeclarationMarker(value: string): boolean {
+  return (
+    value.includes(declarationPrefixes.local) ||
+    value.includes(declarationPrefixes.public) ||
+    // Also detect flattened declarations from earlier 3.x builds.
+    value.includes('\0unplugin-keywords/')
+  );
+}
 
 export function assertKeyword(key: unknown): asserts key is string {
   if (
     typeof key !== 'string' ||
     !key.isWellFormed() ||
     pendingKeyword.test(key) ||
-    key.includes(producerMarker)
+    containsDeclarationMarker(key)
   ) {
     throw new KeywordError(
       'INVALID_KEYWORD',
