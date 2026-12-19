@@ -26,7 +26,7 @@ const buildBlacklist = (): Set<string> => {
   };
   collectKeys((bcd.javascript as { builtins: Identifier }).builtins);
 
-  // Host globals which can be present without an application dependency.
+  // 2. Global identifiers provided by supported runtimes
   for (const environment of [
     globals.builtin,
     globals.browser,

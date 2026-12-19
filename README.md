@@ -162,7 +162,7 @@ When you depend on keywordified libraries, the CLI includes installed direct and
   _Convention:_ `import * as PK from '~keywords/public';`
 
 - **`~keywords/raw` (Literal String):**
-  Yields the exact string and reserves it across the build. Use it when a known key must stay available even if the bundler cannot see where it is written, such as a key added to a keyword object at runtime. A reservation that conflicts with a public token fails the build.\
+  Yields the exact, unobfuscated string literal (e.g., `RK.click` returns `"click"`). The plugin reserves each raw string across the build. Local keys skip reserved strings. A collision with a public token fails the build.\
   _Convention:_ `import * as RK from '~keywords/raw';`
 
 Independent builds only check their own inputs. If deployments share public keys, check their combined set of public names and reserved literals for collisions before release.
@@ -172,19 +172,17 @@ Use `K` by default. The decision to reach for `PK` should be driven by a single 
 
 Use `PK` for message keys shared between an application and a separately bundled Web Worker.
 
-When an object literal mixes keyword properties with fixed keys, write the fixed keys as usual. The plugin skips local values already used by fixed properties on that object, including keys copied through statically resolvable spreads. A fixed public token that collides reports an error. Keep keyword properties in a dedicated object when spreading keys supplied at runtime.
+**Mixing fixed and keyword properties**
 
-The same checks apply to fields, methods, and accessors declared on a class. Static members and instance members are checked independently.
+Write fixed keys as usual in object literals (e.g., `{ click: onClick, [K.state]: 0 }`). The plugin skips conflicting local keys and reports collisions with public tokens. It also checks statically known keys in spreads, frozen objects, and object literals copied into a fresh object with `Object.assign`. For classes, it checks static and instance members separately.
 
-For portable collision checks, import keywords directly where you construct the object. Use `RK` for fixed names hidden behind dynamic imports, mutations, getters, or cross-module inheritance.
-
-The plugin also checks ordinary `Object.assign` calls that copy object literals into a fresh object, and object literals that spread frozen objects with known keys. Keep fixed keys explicit with `RK` when getter side effects or other runtime code can change which keys are copied.
+Import keywords directly where you construct the object. If you add a fixed key later, reserve it with `RK` (e.g., `handlers[RK.click] = onClick`). If the keys are unknown until runtime, keep keyword properties in a separate object.
 
 ## Library Integration
 
-When publishing libraries intended for consumers who also use `unplugin-keywords`, do not use the plugin during your library's build step. Instead, solely use the `keywords` CLI to generate types for development experience.
+When publishing a keywordified library, use the `keywords` CLI to generate types during development. Leave the plugin out of the library build so the consuming application can assign the final keyword values.
 
-Publish your JavaScript and `.d.ts` files with their keyword imports intact. If you bundle the library, keep the keyword modules external in both outputs. Add the `"keywordified": true` marker to your `package.json`.
+Publish your `.js` and `.d.ts` files with keyword imports such as `import * as K from '~keywords'` intact. If you bundle either output, keep the keyword modules external. Add `"keywordified": true` to your `package.json`.
 
 ```json
 {
@@ -193,10 +191,20 @@ Publish your JavaScript and `.d.ts` files with their keyword imports intact. If 
 }
 ```
 
-Include every keywordified library used at runtime in the final app bundle, including transitive dependencies. The app and its libraries share the local keyword values in that build. Vite uses the `keywordified` marker to keep these libraries available for the plugin. With other bundlers, keep them out of the externals list.
+In the consuming application, bundle all keywordified libraries, including transitive dependencies. Keep these libraries out of the externals list. The Vite adapter also excludes them from dependency pre-bundling.
 
 > [!NOTE]
-> **Declaration Emit.** Without an explicit annotation, TypeScript can emit a computed key such as `[K.HTML]` as a string literal. That literal carries the producer's placeholder value into the consumer's types. Give the exported object an explicit type annotation containing `[K.HTML]`, such as `{ readonly [K.HTML]: 1 }`. Run `npx keywords --check dist/index.d.ts` with the declaration files you publish. [See the annotation in keywordify](https://github.com/cueaz/keywordify/blob/72db77cd4f0dd6aa4e291a168e054b708aba1d30/keywordify/html/src/directive-helpers.ts#L57-L66).
+> **Declaration Emit**
+>
+> When TypeScript infers the type of an exported object, it can replace `[K.HTML]` with a literal key such as `"\0unplugin-keywords/local/HTML"` in the generated `.d.ts`. Even `as const` allows this. To preserve the keyword reference, give the object an [explicit type annotation](https://github.com/cueaz/keywordify/blob/72db77cd4f0dd6aa4e291a168e054b708aba1d30/keywordify/html/src/directive-helpers.ts#L57-L66).
+>
+> ```ts
+> import * as K from '~keywords';
+>
+> export const flags: { readonly [K.HTML]: 1 } = { [K.HTML]: 1 };
+> ```
+>
+> Check the declarations you publish with `npx keywords --check dist/index.d.ts`.
 
 _For a real-world example, see [keywordify](https://github.com/cueaz/keywordify)._
 
