@@ -214,7 +214,7 @@ In the consuming application, bundle all keywordified libraries, including trans
 > [!NOTE]
 > **Declaration Emit**
 >
-> When TypeScript infers the type of an exported object, it can replace `[K.HTML]` with a string literal in the generated `.d.ts`. Even `as const` allows this. To preserve the keyword reference, give the object an [explicit type annotation](https://github.com/cueaz/keywordify/blob/72db77cd4f0dd6aa4e291a168e054b708aba1d30/keywordify/html/src/directive-helpers.ts#L57-L66).
+> When TypeScript infers the type of an exported object, it can replace `[K.HTML]` with a literal key such as `"\0unplugin-keywords/local/HTML"` in the generated `.d.ts`. Even `as const` allows this. To preserve the keyword reference, give the object an [explicit type annotation](https://github.com/cueaz/keywordify/blob/72db77cd4f0dd6aa4e291a168e054b708aba1d30/keywordify/html/src/directive-helpers.ts#L57-L66).
 >
 > ```ts
 > import * as K from '~keywords';
