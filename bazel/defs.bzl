@@ -48,33 +48,16 @@ _NpmSummaryInfo = provider(
     },
 )
 
-def _summarize(ctx, target, trees):
+def _summarize(ctx, target, trees, shared = []):
     if not trees:
-        return []
+        return depset(transitive = shared)
 
-    # Balance action count and expected invalidation size near sqrt(n).
-    # Doubling only at powers of four keeps unrelated edits in their buckets.
-    count = 1
-    for _ in range(len(trees)):
-        if 4 * count * count > len(trees):
-            break
-        count *= 2
-
-    buckets = {}
-    for tree in trees:
-        # Mix high bits into the low bits for repetitive store paths.
-        code = hash(tree.short_path)
-        bucket = (code ^ (code >> 16)) % count
-        buckets.setdefault(bucket, []).append(tree)
-
-    # Consumers expand these trees through Args.add_all. Empty buckets add
-    # no manifest argument even for thousands of unmarked direct links.
-    summaries = []
-    for bucket, inputs in buckets.items():
-        summary = ctx.actions.declare_directory("_keywords/%s/npm-%s" % (target.label.name, bucket))
-        _run(ctx, ctx.attr._extract[DefaultInfo].files_to_run, summary, depset(), [summary], "KeywordNpm", npm_trees = depset(inputs))
-        summaries.append(summary)
-    return summaries
+    # Use the store or explicit link group as the cache boundary. Shared
+    # branches already have their own actions. An empty output directory
+    # contributes no manifest arguments when expanded by consumers.
+    summary = ctx.actions.declare_directory("_keywords/%s/npm" % target.label.name)
+    _run(ctx, ctx.attr._extract[DefaultInfo].files_to_run, summary, depset(), [summary], "KeywordNpm", npm_trees = trees)
+    return depset([summary], transitive = shared)
 
 def _covered(trees, remaining):
     if len(trees) > len(remaining):
@@ -113,8 +96,8 @@ def _npm_branch_impl(target, ctx):
                 shared.append(child.manifests)
                 for tree in child.trees:
                     remaining.pop(tree)
-    local = _summarize(ctx, target, remaining.keys())
-    return [_NpmBranchInfo(trees = trees, manifests = depset(local, transitive = shared))]
+    manifests = _summarize(ctx, target, depset(remaining.keys()), shared)
+    return [_NpmBranchInfo(trees = trees, manifests = manifests)]
 
 def _executable(name):
     return attr.label(executable = True, cfg = "exec", default = Label("//:" + name))
@@ -129,11 +112,11 @@ _npm_branch = aspect(
 def _npm_summary_impl(target, ctx):
     if _NpmBranchInfo in target:
         branch = target[_NpmBranchInfo]
-        return [_NpmSummaryInfo(trees = branch.trees, manifests = branch.manifests)]
+        return [_NpmSummaryInfo(trees = depset(branch.trees), manifests = branch.manifests)]
     if NpmPackageStoreInfo in target:
         files = target[NpmPackageStoreInfo].transitive_files
-        trees = [file for file in files.to_list() if file.is_directory]
-        return [_NpmSummaryInfo(trees = trees, manifests = depset(_summarize(ctx, target, trees)))]
+        trees = depset([file for file in files.to_list() if file.is_directory])
+        return [_NpmSummaryInfo(trees = trees, manifests = _summarize(ctx, target, trees))]
     src = getattr(ctx.rule.attr, "src", None)
     if type(src) == "Target" and NpmPackageStoreInfo in src and _NpmSummaryInfo in src:
         return [src[_NpmSummaryInfo]]
@@ -158,8 +141,8 @@ def _npm_inputs(target, ctx):
     deps = ctx.rule.attr.srcs + ctx.rule.attr.deps
     if len(deps) < 2 or not all([_NpmSummaryInfo in dep for dep in deps]):
         return None
-    trees = depset(transitive = [depset(dep[_NpmSummaryInfo].trees) for dep in deps])
-    return depset(_summarize(ctx, target, trees.to_list()))
+    trees = depset(transitive = [dep[_NpmSummaryInfo].trees for dep in deps])
+    return _summarize(ctx, target, trees)
 
 def _keyword_dependencies_impl(target, ctx):
     edges = []

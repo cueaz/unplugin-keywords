@@ -274,6 +274,9 @@ use_repo(typescript, "npm_typescript")
   const groups = join(root, 'bazel-bin/_keywords');
   const manifests = async (group: string) => {
     const directory = join(groups, group);
+    // Each link group owns one summary tree, even when no package opts in.
+    const outputs = await readdir(directory, { withFileTypes: true });
+    expect(outputs.filter((entry) => entry.isDirectory())).toHaveLength(1);
     const entries = await readdir(directory, { recursive: true });
     return entries
       .filter((entry) => entry.endsWith('.keywords.jsonl'))
