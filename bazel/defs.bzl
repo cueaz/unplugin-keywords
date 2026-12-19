@@ -41,40 +41,132 @@ def _declaration_path(file):
 _EDGES = ["deps", "srcs", "types", "library"]
 
 _NpmSummaryInfo = provider(
-    doc = "Shared keyword summary for a configured rules_js package store.",
-    fields = {"manifests": "Zero or one summary for the installed closure."},
+    doc = "The installed package trees and their reusable keyword summaries.",
+    fields = {
+        "trees": "Unique package directory artifacts in this store closure.",
+        "manifests": "Summaries covering exactly those trees.",
+    },
+)
+
+def _summarize(ctx, target, trees):
+    if not trees:
+        return []
+
+    # Balance action count and expected invalidation size near sqrt(n).
+    # Doubling only at powers of four keeps unrelated edits in their buckets.
+    count = 1
+    for _ in range(len(trees)):
+        if 4 * count * count > len(trees):
+            break
+        count *= 2
+
+    buckets = {}
+    for tree in trees:
+        # Mix high bits into the low bits for repetitive store paths.
+        code = hash(tree.short_path)
+        bucket = (code ^ (code >> 16)) % count
+        buckets.setdefault(bucket, []).append(tree)
+
+    # Consumers expand these trees through Args.add_all. Empty buckets add
+    # no manifest argument even for thousands of unmarked direct links.
+    summaries = []
+    for bucket, inputs in buckets.items():
+        summary = ctx.actions.declare_directory("_keywords/%s/npm-%s" % (target.label.name, bucket))
+        _run(ctx, ctx.attr._extract[DefaultInfo].files_to_run, summary, depset(), [summary], "KeywordNpm", npm_trees = depset(inputs))
+        summaries.append(summary)
+    return summaries
+
+def _covered(trees, remaining):
+    if len(trees) > len(remaining):
+        return False
+    for tree in trees:
+        if tree not in remaining:
+            return False
+    return True
+
+# Traverse store dependencies without registering an action for each leaf.
+# A leaf is batched by its parent unless it is also a direct dependency.
+_NpmBranchInfo = provider(
+    doc = "A non-leaf store whose summaries can be reused by parent stores.",
+    fields = ["trees", "manifests"],
+)
+
+def _npm_branch_impl(target, ctx):
+    # Store providers define the exact closure, including platform selection
+    # and cycle-breaking references. Never infer membership from labels.
+    files = target[NpmPackageStoreInfo].transitive_files
+    trees = [file for file in files.to_list() if file.is_directory]
+    if len(trees) <= 1:
+        return []
+    remaining = {tree: True for tree in trees}
+    shared = []
+    deps = getattr(ctx.rule.attr, "deps", {})
+    if type(deps) == "dict":
+        for dep in deps:
+            if type(dep) != "Target" or NpmPackageStoreInfo not in dep or _NpmBranchInfo not in dep:
+                continue
+            child = dep[_NpmBranchInfo]
+
+            # Batch leaves locally. Only reuse complete, disjoint subgraphs:
+            # a flattened store can reference a strict subset of another one.
+            if _covered(child.trees, remaining):
+                shared.append(child.manifests)
+                for tree in child.trees:
+                    remaining.pop(tree)
+    local = _summarize(ctx, target, remaining.keys())
+    return [_NpmBranchInfo(trees = trees, manifests = depset(local, transitive = shared))]
+
+def _executable(name):
+    return attr.label(executable = True, cfg = "exec", default = Label("//:" + name))
+
+_npm_branch = aspect(
+    implementation = _npm_branch_impl,
+    attr_aspects = ["deps"],
+    required_providers = [NpmPackageStoreInfo],
+    attrs = {"_extract": _executable("keyword_extract")},
 )
 
 def _npm_summary_impl(target, ctx):
-    # Different workspace links can point at the same store. Only follow src
-    # to that owner. rules_js already resolves cycles and platform selection.
-    if NpmPackageStoreInfo not in target:
-        src = getattr(ctx.rule.attr, "src", None)
-        if type(src) == "Target" and NpmPackageStoreInfo in src and _NpmSummaryInfo in src:
-            return [src[_NpmSummaryInfo]]
-        return []
-
-    files = target[NpmPackageStoreInfo].transitive_files
-    trees = depset([file for file in files.to_list() if file.is_directory])
-    if not trees:
-        return [_NpmSummaryInfo(manifests = depset())]
-    summary = ctx.actions.declare_file("_keywords/" + target.label.name + "/npm.keywords.jsonl")
-    _run(ctx, ctx.attr._extract[DefaultInfo].files_to_run, summary, depset(), [summary], "KeywordNpm", npm_trees = trees)
-    return [_NpmSummaryInfo(manifests = depset([summary]))]
+    if _NpmBranchInfo in target:
+        branch = target[_NpmBranchInfo]
+        return [_NpmSummaryInfo(trees = branch.trees, manifests = branch.manifests)]
+    if NpmPackageStoreInfo in target:
+        files = target[NpmPackageStoreInfo].transitive_files
+        trees = [file for file in files.to_list() if file.is_directory]
+        return [_NpmSummaryInfo(trees = trees, manifests = depset(_summarize(ctx, target, trees)))]
+    src = getattr(ctx.rule.attr, "src", None)
+    if type(src) == "Target" and NpmPackageStoreInfo in src and _NpmSummaryInfo in src:
+        return [src[_NpmSummaryInfo]]
+    return []
 
 _npm_summary = aspect(
     implementation = _npm_summary_impl,
     attr_aspects = ["src"],
+    requires = [_npm_branch],
     required_providers = [[JsInfo], [NpmPackageStoreInfo]],
-    attrs = {"_extract": attr.label(executable = True, cfg = "exec", default = Label("//:keyword_extract"))},
+    attrs = {"_extract": _executable("keyword_extract")},
 )
+
+def _npm_inputs(target, ctx):
+    if _NpmSummaryInfo in target:
+        return target[_NpmSummaryInfo].manifests
+    if not ctx.rule or ctx.rule.kind != "js_library" or ctx.rule.attr.types:
+        return None
+
+    # npm_link_all_packages uses srcs for scope targets. Only combine pure
+    # groups of links, never bypass a library's sources or public interface.
+    deps = ctx.rule.attr.srcs + ctx.rule.attr.deps
+    if len(deps) < 2 or not all([_NpmSummaryInfo in dep for dep in deps]):
+        return None
+    trees = depset(transitive = [depset(dep[_NpmSummaryInfo].trees) for dep in deps])
+    return depset(_summarize(ctx, target, trees.to_list()))
 
 def _keyword_dependencies_impl(target, ctx):
     edges = []
     sources = []
     trees = []
-    if _NpmSummaryInfo in target:
-        summary = target[_NpmSummaryInfo].manifests
+    summary = _npm_inputs(target, ctx)
+    if summary != None:
         return [_KeywordDependenciesInfo(
             sources = depset(),
             editor_npm = summary,
@@ -121,13 +213,14 @@ _keyword_dependencies = aspect(
     implementation = _keyword_dependencies_impl,
     attr_aspects = _EDGES,
     requires = [_npm_summary],
+    attrs = {"_extract": _executable("keyword_extract")},
 )
 
 def _run(ctx, executable, output, files, outputs, mnemonic, extra_inputs = depset(), values = [], config_inputs = depset(), tools = [], declaration_trees = depset(), npm_trees = depset()):
     args = ctx.actions.args()
     args.use_param_file("@%s", use_always = True)
     args.set_param_file_format("multiline")
-    args.add(output)
+    args.add_all([output], expand_directories = False)
     args.add_all(files)
     args.add_all(declaration_trees, map_each = _declaration_path)
     if npm_trees:
@@ -202,9 +295,6 @@ def _context_impl(ctx):
         TsConfigInfo(deps = depset([config], transitive = [base_inputs])),
         js_info(target = ctx.label, types = depset(types), transitive_types = depset(types + [metadata])),
     ]
-
-def _executable(name):
-    return attr.label(executable = True, cfg = "exec", default = Label("//:" + name))
 
 _context = rule(
     implementation = _context_impl,
