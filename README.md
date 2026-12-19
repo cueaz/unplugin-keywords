@@ -80,21 +80,17 @@ const _="b";const a={a:_,c:data};
 
 Use Node.js 22.18 or later in the 22.x series, or Node.js 24.11 or later.
 
+Upgrading an existing project? See the [2.x to 3.x migration guide](MIGRATION.md).
+
 Install the package:
 
 ```bash
 npm install -D unplugin-keywords
 ```
 
-The plugin handles keyword imports in JavaScript and TypeScript, including JSX and TSX. It is built on [unplugin](https://github.com/unjs/unplugin) and provides adapters for Vite, Rollup, Rolldown, webpack, Rspack, Rsbuild, and Bun. To migrate from the 2.x esbuild adapter, bundle with Rolldown and use `unplugin-keywords/rolldown`.
+The plugin handles keyword imports in JavaScript and TypeScript, including JSX and TSX. It is built on [unplugin](https://github.com/unjs/unplugin) and provides adapters for Vite, Rollup, Rolldown, webpack, Rspack, Rsbuild, and Bun.
 
-Place the keyword plugin first when Bun writes bundled output directly.
-
-Configure your bundler. The Vite adapter excludes keyword modules and keywordified dependencies from pre-bundling automatically.
-
-Register the Vite plugin once at the application level. It installs a worker adapter during builds. Each worker gets a separate local dictionary. Use public keys for messages crossing the worker boundary.
-
-Vite keeps existing keys during HMR. If a newly loaded or edited module requires a key that is already in use to change, Vite reloads the page. A collision in a lazy route is reported when the route loads.
+Configure your bundler. Example for Vite:
 
 ```ts
 import { defineConfig } from 'vite';
@@ -110,33 +106,55 @@ export default defineConfig(({ mode }) => ({
 }));
 ```
 
-**Plugin Options:**
+Register the plugin once at the application level. Vite automatically excludes keyword modules and keywordified dependencies from pre-bundling. The plugin also handles workers during builds. Each worker has its own local dictionary.
+
+Vite preserves existing keys during HMR. If an edit or a newly loaded module requires an existing key to change, Vite reloads the page. Collisions in lazy routes are reported when those routes load.
+
+For Bun, place the keyword plugin first when writing bundled output directly.
+
+### Plugin Options
 
 - **`isDev`** _(boolean)_: When `true`, adds a URL-safe suffix derived from the original keyword for debugging (e.g., `"b4XjqtKvT.SET_USER"`). Vite serve always emits debug suffixes, including when this option is false. Use the same effective mode across independent builds that share public keywords.
 - **`secret`** _(string)_: Seed for the hashing and counter algorithms. Use a well-formed Unicode string without NUL characters. Changing it can change both local and public identifiers. Coordinate changes across deployments that share public keywords or persisted data. Obfuscation does not protect secrets.
 - **`exportMap`** _(boolean | string)_: Exports a JSON file containing the generated keyword mappings for each namespace. When `true`, defaults to `keywords.json` in the project root. When a `string` is provided, it uses that as the file path. Default is `false`.
 
-Keep exported keyword maps and source maps with original sources outside the files you deploy. An existing keyword map can be refreshed at the same path. Use a new path if it is occupied by another file or an older map without the format marker.
-Vite writes separate maps for workers and non-client environments (e.g., `keywords.ssr.json`). Keep maps outside served directories and use a different path for each independent build. Keep only the map from a successful build.
+For example, with `exportMap: './private/mapping.json'`, Vite inserts a suffix before the extension for workers and non-client environments. The Vite dev server does not write maps.
 
-Bundlers can retain generated module IDs in unminified JavaScript or in output paths when preserving modules.
+| Build | Output |
+| --- | --- |
+| Client | `./private/mapping.json` |
+| SSR | `./private/mapping.ssr.json` |
+| Web Worker | `./private/mapping.worker-<hash>.json` |
 
-To enable type checking and IDE auto-completion, execute the CLI. It will automatically generate type declarations and a `package.json` inside `node_modules/~keywords`, allowing your project to resolve the virtual modules:
+Use a separate path for each independent build. Keep only the map from a successful build.
+
+> [!WARNING]
+> Keyword maps contain the original names. Keep them and source maps containing original sources outside served and deployed directories. Bundlers can retain generated module IDs in unminified JavaScript and in output paths when preserving modules.
+
+## TypeScript and IDEs
+
+> [!TIP]
+> During development, the plugin automatically generates and updates declarations for the modules your bundler processes, including during Vite dev, HMR, and watch builds. No separate watcher is required for these updates.
+
+Run the CLI before standalone type checking or declaration emit on a clean checkout, or to include files the bundler hasn't loaded. It generates type declarations and a `package.json` inside `node_modules/~keywords` for TypeScript and IDE auto-completion.
 
 ```bash
 npx keywords
 ```
 
-> [!TIP]
-> During development, the plugin generates declarations for the files it processes. Run the CLI before standalone type checking or declaration emit on a clean checkout, or to include files outside the bundle. For automatic updates on save, run `npx keywords --watch` at the project root. It works without a running bundler. Restart it after changing installed dependencies. On Linux, make sure your editor forwards file changes to the TypeScript language server, including changes under `node_modules/~keywords`. For Bazel workspaces, use [the IDE target](bazel/README.md#editor-support) to keep editor types separate from build inputs.
-
-For Vue 3, Astro 7, MDX, or Svelte 5, run `npx keywords --components` in a trusted workspace. Add `--watch` to follow saved changes. This loads the project’s compilers. External Vue templates must use HTML and stay inside the project.
+To update declarations on save independently of the bundler, run `npx keywords --watch` at the project root. Restart it after changing installed dependencies. On Linux, make sure your editor forwards changes under `node_modules/~keywords` to the TypeScript language server. For Bazel, use the [IDE target](bazel/README.md#editor-support).
 
 If multiple applications share a generated package, run the CLI at their common root. Otherwise the last build can replace declarations collected by a different application.
 
+### Component files
+
+For Vue 3, Astro 7, MDX, or Svelte 5, run `npx keywords --components` in a trusted workspace. Add `--watch` to follow saved changes. This loads the project’s compilers. External Vue templates must use HTML and stay inside the project.
+
 With Vite, keywords work in Vue and Svelte components, Astro frontmatter, bundled scripts and hydrated islands, and MDX expressions. Keep your framework's Vite integration enabled. Use `PK` for values shared between server-rendered markup and a separately bundled client.
 
-When you depend on keywordified libraries, the CLI includes installed direct and transitive dependencies marked `"keywordified": true`. TypeScript must resolve keyword imports in their `.d.ts` files even when your app never imports a keyword module itself. With `NodeNext` or `Bundler`, the generated package resolves when it is reachable from the importing file. If resolution fails, for example through a library linked from outside the project, add these `paths` in the consuming app’s `tsconfig.json`.
+### Consuming keywordified libraries
+
+When you depend on a library with `"keywordified": true`, its declarations can still contain `import * as K from '~keywords'`. The CLI includes marked direct and transitive dependencies. TypeScript must resolve keyword imports in their `.d.ts` files even when your app never imports a keyword module itself. With `NodeNext` or `Bundler`, the generated package resolves when it is reachable from the importing file. If resolution fails, for example through a library linked from outside the project, add these `paths` in the consuming app’s `tsconfig.json`.
 
 ```json
 {
@@ -154,11 +172,11 @@ When you depend on keywordified libraries, the CLI includes installed direct and
 `unplugin-keywords` provides three virtual modules. In practice, `~keywords` alone covers the vast majority of use cases—including library exports (see [Library Integration](#library-integration)).
 
 - **`~keywords` (Local Keys):**
-  Generates short identifiers (min length: 1, e.g., `"a"`, `"b"`). This is the **default and recommended module** for all use cases: internal state, private members, public API surfaces, and library exports. When all packages pass through the same bundler—either directly or via the `keywordified: true` marker—the lexical dictionary is automatically synchronized.\
+  Generates short identifiers (min length: 1, e.g., `"a"`, `"b"`). This is the **default and recommended module** for all use cases: internal state, private members, public API surfaces, and library exports. When the application and its libraries are bundled together, they share the same dictionary.\
   _Convention:_ `import * as K from '~keywords';`
 
 - **`~keywords/public` (Stable Hash):**
-  Generates deterministic nine-character tokens (e.g., `"b4XjqtKvT"`). Reserved for contracts between **independently built applications** where dictionary synchronization is impossible—such as RPC schemas between separately deployed services, or `globalThis` variable sharing between isolated bundles. Coordinate the upgrade to 3.x across deployments that share or persist these tokens. If both sides can pass through the same bundler, prefer `~keywords` instead.\
+  Generates deterministic nine-character URL-safe hashes (e.g., `"b4XjqtKvT"`). Reserved for contracts between **independently built applications** where dictionary synchronization is impossible—such as RPC schemas between separately deployed services, or `globalThis` variable sharing between isolated bundles. Use the same secret and development mode on both sides. If both sides are bundled together, prefer `~keywords` instead.\
   _Convention:_ `import * as PK from '~keywords/public';`
 
 - **`~keywords/raw` (Literal String):**
@@ -168,7 +186,7 @@ When you depend on keywordified libraries, the CLI includes installed direct and
 Independent builds only check their own inputs. If deployments share public keys, check their combined set of public names and reserved literals for collisions before release.
 
 **Choosing a Module:**
-Use `K` by default. The decision to reach for `PK` should be driven by a single question: _"Can both sides of this contract pass through the same bundler?"_ If yes, use `K`. If no (e.g., two separately deployed services communicating via RPC), use `PK`.
+Use `K` by default. The decision to reach for `PK` should be driven by a single question: _"Can both sides of this contract be bundled together?"_ If yes, use `K`. If no (e.g., two separately deployed services communicating via RPC), use `PK`.
 
 Use `PK` for message keys shared between an application and a separately bundled Web Worker.
 
@@ -191,12 +209,12 @@ Publish your `.js` and `.d.ts` files with keyword imports such as `import * as K
 }
 ```
 
-In the consuming application, bundle all keywordified libraries, including transitive dependencies. Keep these libraries out of the externals list. The Vite adapter also excludes them from dependency pre-bundling.
+In the consuming application, bundle all keywordified libraries, including transitive dependencies. Keep these libraries out of the externals list. This synchronizes the dictionary across package boundaries without requiring stable hashes (`~keywords/public`). The Vite adapter also excludes these libraries from dependency pre-bundling.
 
 > [!NOTE]
 > **Declaration Emit**
 >
-> When TypeScript infers the type of an exported object, it can replace `[K.HTML]` with a literal key such as `"\0unplugin-keywords/local/HTML"` in the generated `.d.ts`. Even `as const` allows this. To preserve the keyword reference, give the object an [explicit type annotation](https://github.com/cueaz/keywordify/blob/72db77cd4f0dd6aa4e291a168e054b708aba1d30/keywordify/html/src/directive-helpers.ts#L57-L66).
+> When TypeScript infers the type of an exported object, it can replace `[K.HTML]` with a string literal in the generated `.d.ts`. Even `as const` allows this. To preserve the keyword reference, give the object an [explicit type annotation](https://github.com/cueaz/keywordify/blob/72db77cd4f0dd6aa4e291a168e054b708aba1d30/keywordify/html/src/directive-helpers.ts#L57-L66).
 >
 > ```ts
 > import * as K from '~keywords';
@@ -217,7 +235,7 @@ Use the [Bazel integration guide](bazel/README.md) to add keyword support to Typ
 The namespace import pattern is applicable in class-based architectures where structural symbols are heavily used for internal state and lifecycle methods.
 
 > [!IMPORTANT]
-> Overriding lifecycle methods (e.g., `[K.render]`) requires a modified base class—such as a custom build of Lit—compiled with `unplugin-keywords` to dispatch the hashed keys. Sharing this dictionary across the ecosystem enables consistent obfuscation.
+> Overriding lifecycle methods (e.g., `[K.render]`) requires a modified base class—such as a custom build of Lit—compiled with `unplugin-keywords` to dispatch the generated keys. Sharing this dictionary across the ecosystem enables consistent obfuscation.
 
 ```ts
 // Source: https://github.com/lit/lit/blob/main/packages/lit-html/src/directives/async-replace.ts
@@ -303,14 +321,16 @@ export class AsyncReplaceDirective extends AsyncDirective {
 }
 ```
 
-_In production, all internal properties (e.g., `__value`, `__pauser`) will be completely minified to short sequence identifiers (via `~keywords`), obfuscating internal property names from the bundled Lit component._
+_In production, all internal properties (e.g., `__value`, `__pauser`) will be completely minified to short identifiers (via `~keywords`), obfuscating internal property names from the bundled Lit component._
 
 > [!TIP]
 > Native ECMAScript private fields (`#prop`) are safely mangled by standard minifiers, eliminating the need for plugin obfuscation for internal class state.
 
 ## Other Supported Patterns
 
-```ts
+```tsx
+import * as K from '~keywords';
+
 // Modular Imports
 import { type, 'kebab-case' as kebab } from '~keywords';
 
