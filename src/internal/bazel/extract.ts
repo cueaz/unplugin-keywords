@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-import { readdir } from 'node:fs/promises';
+import { mkdir, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { readKeywordSource } from '../extract-files.js';
 import { forEachInput, writeText } from '../io.js';
@@ -13,7 +13,7 @@ import {
   manifestText,
   mergeManifest,
 } from '../keyword-manifest.js';
-import { KeywordInventory } from '../model.js';
+import { KeywordInventory, namespaces } from '../model.js';
 import { readPackageMetadata } from '../package-metadata.js';
 import { declarationFile } from '../source-id.js';
 import { runAction } from './args.js';
@@ -36,23 +36,30 @@ async function collectPackage(root: string, inventory: KeywordInventory) {
   }
 }
 
-// A single queue bounds concurrency across all packages, including packages
-// with many declarations. Tag inputs before handing them to concurrent readers.
-async function* inputs(files: AsyncIterable<string>) {
-  let npm = false;
-  for await (const file of files) {
-    if (file === '--npm') npm = true;
-    else yield { file, npm };
-  }
-}
-
 await runAction(async (output, files) => {
   const inventory = new KeywordInventory();
-  await forEachInput(inputs(files), async ({ file, npm }) => {
+  let npm = false;
+
+  // Read the mode marker in input order, before scheduling concurrent reads.
+  async function* inputs() {
+    for await (const file of files) {
+      if (file === '--npm') npm = true;
+      else yield { file, npm };
+    }
+  }
+
+  await forEachInput(inputs(), async ({ file, npm }) => {
     if (npm) await collectPackage(file, inventory);
     else if (file.endsWith(manifestSuffix))
       await mergeManifest(file, inventory);
     else inventory.merge(await readKeywordSource(file));
   });
-  await writeText(output, manifestText(inventory.keywords));
+
+  const { keywords } = inventory;
+  if (!npm) return writeText(output, manifestText(keywords));
+
+  // Bazel expands only the files in this output tree into downstream args.
+  await mkdir(output, { recursive: true });
+  if (namespaces.some((name) => keywords[name].size))
+    await writeText(join(output, 'npm.keywords.jsonl'), manifestText(keywords));
 });

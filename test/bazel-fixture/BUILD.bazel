@@ -1,4 +1,4 @@
-load("@aspect_rules_js//js:defs.bzl", "js_binary")
+load("@aspect_rules_js//js:defs.bzl", "js_binary", "js_library")
 load("@aspect_rules_js//npm:defs.bzl", "npm_link_package")
 load("@aspect_tools_telemetry_report//:defs.bzl", "TELEMETRY")
 load("@npm//:defs.bzl", "npm_link_all_packages")
@@ -37,4 +37,30 @@ js_binary(
 keyword_ide(
     name = "editor",
     deps = ["//packages/ui"],
+)
+
+js_library(
+    name = "shared_packages",
+    deps = [
+        ":node_modules/fixture-facade",
+        ":node_modules/fixture-plain",
+    ],
+)
+
+# Match the srcs-based scope targets emitted by npm_link_all_packages.
+js_library(
+    name = "plain_packages",
+    srcs = [
+        ":node_modules/rolldown",
+        ":node_modules/rollup",
+    ],
+)
+
+keyword_ide(
+    name = "npm_editor",
+    deps = [
+        ":plain_packages",
+        ":shared_packages",
+        "//packages/reference",
+    ],
 )

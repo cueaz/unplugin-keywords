@@ -10,6 +10,7 @@ import {
   cp,
   mkdir,
   mkdtemp,
+  readdir,
   readFile,
   rm,
   stat,
@@ -57,6 +58,7 @@ test('builds the released Bazel module and checks its application bundles', asyn
   ) as { version: string };
   const standalone = join(root, 'standalone');
   const bazelStartup = ['--batch', '--nosystem_rc', '--nohome_rc'];
+  const bazelTimeout = 240_000;
   let started = false;
   let standaloneStarted = false;
   const copy = (source: string, destination = source) =>
@@ -76,7 +78,7 @@ test('builds the released Bazel module and checks its application bundles', asyn
         ...options,
         ...args,
       ],
-      { cwd, stdio, encoding: 'utf8', timeout: 240_000 },
+      { cwd, stdio, encoding: 'utf8', timeout: bazelTimeout },
     );
 
   onTestFinished(async () => {
@@ -87,7 +89,7 @@ test('builds the released Bazel module and checks its application bundles', asyn
     } finally {
       await rm(root, { recursive: true, force: true });
     }
-  });
+  }, 2 * bazelTimeout);
 
   await copy('test/bazel-fixture', '.');
   await mkdir(join(root, 'third_party'));
@@ -268,6 +270,30 @@ use_repo(typescript, "npm_typescript")
   started = true;
   const bazel = (args: [string, ...string[]], stdio?: 'inherit' | 'pipe') =>
     runBazel(root, args, stdio);
+  bazel(['run', '--norun_validations', '//:npm_editor']);
+  const groups = join(root, 'bazel-bin/_keywords');
+  const manifests = async (group: string) => {
+    const directory = join(groups, group);
+    const entries = await readdir(directory, { recursive: true });
+    return entries
+      .filter((entry) => entry.endsWith('.keywords.jsonl'))
+      .map((entry) => join(directory, entry));
+  };
+  expect(await manifests('plain_packages')).toEqual([]);
+  const summaries = await manifests('shared_packages');
+  const shared = (
+    await Promise.all(summaries.map((file) => readFile(file, 'utf8')))
+  ).join('');
+  expect(shared).toContain('npmOnly');
+  expect(shared).toContain('throughUnmarked');
+  expect(shared).not.toMatch(/npmHidden|unmarked/);
+  const groupTypes = await readFile(
+    join(root, '.keywords/ide/npm_editor/index.d.ts'),
+    'utf8',
+  );
+  expect(groupTypes).toContain('const npmOnly:');
+  expect(groupTypes).toContain('const throughUnmarked:');
+  expect(groupTypes).not.toContain('coreWire');
   bazel(['run', '--norun_validations', '//:editor']);
   const editorTypes = await readFile(
     join(root, '.keywords/ide/editor/index.d.ts'),
@@ -383,7 +409,7 @@ use_repo(typescript, "npm_typescript")
   );
   expect(appInputs).toContain('ui.public.keywords.jsonl');
   expect(appInputs).toContain('sibling.public.keywords.jsonl');
-  expect(appInputs).not.toContain('/npm.keywords.jsonl');
+  expect(appInputs).not.toContain('/_keywords/');
   expect(appInputs).not.toContain('core.public.keywords.jsonl');
   const adapterDeps = bazel(
     ['cquery', 'deps(@unplugin_keywords//:adapters)', '--output=label'],
