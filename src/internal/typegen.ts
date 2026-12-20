@@ -102,7 +102,7 @@ const declarationFiles = (keywords: KeywordSnapshot) => {
   return files;
 };
 
-export const declarationSnapshots = '.snapshots';
+export const DECLARATION_SNAPSHOTS = '.snapshots';
 
 export const writeDeclarations = (
   directory: string,
@@ -132,9 +132,9 @@ interface Commit {
 }
 
 // A reader may span a publisher in progress and a second one already
-// queued behind it. Keep both predecessors, including across restarts.
-const predecessors = 2;
-const priorRecord = `${declarationSnapshots}/.previous`;
+// queued behind it. Keep both PREDECESSORS, including across restarts.
+const PREDECESSORS = 2;
+const PRIOR_RECORD = `${DECLARATION_SNAPSHOTS}/.previous`;
 
 const roots = (
   commits: (Pick<Commit, 'paths' | 'workspace'> | undefined)[],
@@ -150,14 +150,14 @@ const roots = (
 
 // Uncoordinated readers open exports after reading package.json. Give them
 // a short handoff window without storing one snapshot per event in a burst.
-const handoffMs = 100;
+const HANDOFF_MS = 100;
 const publishSnapshot = async (
   directory: string,
   history: History,
   keys: KeywordSnapshot,
   source: 'workspace' | 'graph',
 ): Promise<void> => {
-  const store = join(directory, declarationSnapshots);
+  const store = join(directory, DECLARATION_SNAPSHOTS);
   const paths = { local: '', public: '', raw: '' };
   for (const namespace of namespaces) {
     const version = await writeTextVersion(
@@ -165,13 +165,13 @@ const publishSnapshot = async (
       '.d.ts',
       declarationText(keys[namespace], namespace),
     );
-    paths[namespace] = `./${declarationSnapshots}/${version}`;
+    paths[namespace] = `./${DECLARATION_SNAPSHOTS}/${version}`;
   }
   const files = declarationFiles(keys);
   let workspace = history.current?.workspace ?? null;
   if (source === 'workspace') {
     const version = await writeTextVersion(store, '.jsonl', manifestText(keys));
-    workspace = `./${declarationSnapshots}/${version}`;
+    workspace = `./${DECLARATION_SNAPSHOTS}/${version}`;
   }
   const text = packageMetadata(paths, workspace);
   const { current, previous } = history;
@@ -182,15 +182,15 @@ const publishSnapshot = async (
   const unique = [
     ...new Map(prior.map((entry) => [entry.text, entry])).values(),
   ];
-  const retained = unique.slice(0, predecessors);
+  const retained = unique.slice(0, PREDECESSORS);
   if (retained.length)
     files.set(
-      priorRecord,
+      PRIOR_RECORD,
       retained.map((record) => record.text),
     );
-  if (current && unique.length > predecessors) {
+  if (current && unique.length > PREDECESSORS) {
     const remaining =
-      handoffMs / predecessors - Math.max(0, Date.now() - current.changedAtMs);
+      HANDOFF_MS / PREDECESSORS - Math.max(0, Date.now() - current.changedAtMs);
     if (remaining > 0) await delay(Math.ceil(remaining));
   }
   files.set('package.json', text);
@@ -289,7 +289,7 @@ const checkStable = async (
   const digest = await fileDigest(file);
   if (digest === expected) return;
   const filename = `${digest}.d.ts`;
-  const snapshot = join(directory, declarationSnapshots, filename);
+  const snapshot = join(directory, DECLARATION_SNAPSHOTS, filename);
   if (!(await existing(snapshot))) refuseOwnership(file);
   await checkFile(snapshot, digest);
   return filename;
@@ -347,13 +347,13 @@ const parseCommit = (
 
 // Check all stable copies before creating or reclaiming any versions.
 const committedPackage = async (directory: string): Promise<History> => {
-  const store = join(directory, declarationSnapshots);
+  const store = join(directory, DECLARATION_SNAPSHOTS);
   const info = await existing(store);
   if (info && !info.isDirectory()) refuseOwnership(store);
   const [current] = await readCommits(join(directory, 'package.json'), 1);
   const previous = await readCommits(
-    join(directory, priorRecord),
-    predecessors,
+    join(directory, PRIOR_RECORD),
+    PREDECESSORS,
   );
   const live = roots([current, ...previous]);
   for (const ns of namespaces) {

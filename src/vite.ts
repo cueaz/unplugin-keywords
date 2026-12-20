@@ -13,12 +13,12 @@ import { DeclarationInventory } from './internal/declaration-inventory.js';
 import { KeywordError } from './internal/diagnostics.js';
 import type { Options } from './internal/options.js';
 import { createKeywordPlugin, unpluginFactory } from './internal/plugin.js';
-import { vueTemplateRequest } from './internal/source-id.js';
+import { VUE_TEMPLATE_REQUEST } from './internal/source-id.js';
 import { keywordCandidate } from './internal/transform.js';
 import {
-  keywordVirtualId,
-  sourceKeywordModule,
-  unresolvedKeywordModule,
+  KEYWORD_VIRTUAL_ID,
+  SOURCE_KEYWORD_MODULE,
+  UNRESOLVED_KEYWORD_MODULE,
   viteDevelopmentId,
 } from './internal/virtual-keywords.js';
 import { DevKeywordSession } from './internal/vite-keywords.js';
@@ -112,7 +112,7 @@ const keywords = (options: Options): Plugin => {
     // Keyword transforms register bindings and collision checks in this session.
     defineCacheKeyGenerator?.(({ id, sourceCode }) => {
       if (
-        keywordVirtualId.test(id) ||
+        KEYWORD_VIRTUAL_ID.test(id) ||
         viteDevelopmentId.test(id) ||
         keywordCandidate.test(sourceCode)
       )
@@ -136,11 +136,11 @@ const keywords = (options: Options): Plugin => {
       name: `${registration.name}:source-modules`,
       resolveId: {
         order: 'pre',
-        filter: { id: [sourceKeywordModule, vueTemplateRequest] },
+        filter: { id: [SOURCE_KEYWORD_MODULE, VUE_TEMPLATE_REQUEST] },
         async handler(id, importer, options) {
           // The dependency scanner sees the authored import. Runtime
           // transforms must turn it into a binding before it can load.
-          if (sourceKeywordModule.test(id)) return unresolvedKeywordModule;
+          if (SOURCE_KEYWORD_MODULE.test(id)) return UNRESOLVED_KEYWORD_MODULE;
           if (!importer?.endsWith('.vue') || !/[?&]src=/.test(id)) return;
           const resolved = await this.resolve(id, importer, {
             ...options,

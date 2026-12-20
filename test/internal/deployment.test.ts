@@ -56,7 +56,7 @@ async function build(
   return import(/* @vite-ignore */ pathToFileURL(file).href);
 }
 
-describe('independently deployed bundles', () => {
+describe('internal/deployment', () => {
   it('reads persisted payloads in both rollout directions and after rollback', async ({
     onTestFinished,
   }) => {

@@ -66,7 +66,7 @@ async function workspace({ onTestFinished }: TestContext) {
   return { publish, read, checkStore };
 }
 
-describe('package publication across processes', () => {
+describe('internal/publication', () => {
   it('recovers from termination during staging and on both sides of the commit', async (ctx) => {
     const { publish, read, checkStore } = await workspace(ctx);
     await publish('FIRST');

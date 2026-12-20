@@ -12,7 +12,7 @@ import { forEachInput, isMissing } from './io.js';
 
 import { isRecord, readPackageMetadata } from './package-metadata.js';
 
-const packageName = /^(?:@[A-Za-z0-9_.-]+\/)?[A-Za-z0-9_.-]+$/;
+const PACKAGE_NAME = /^(?:@[A-Za-z0-9_.-]+\/)?[A-Za-z0-9_.-]+$/;
 const canonicalDirectory = promisify(realpath.native);
 const workspaceRoot = async (directory: string): Promise<string> => {
   let current = directory;
@@ -51,7 +51,7 @@ const dependencyRoot = async (
   manifests: Map<string, Promise<string | undefined>>,
 ): Promise<string | null> => {
   if (
-    !packageName.test(name) ||
+    !PACKAGE_NAME.test(name) ||
     name.split('/').some((part) => part === '.' || part === '..')
   )
     throw new KeywordError(

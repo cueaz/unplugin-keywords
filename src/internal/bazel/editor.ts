@@ -10,7 +10,7 @@ import { KeywordError } from '../diagnostics.js';
 import { readLines } from '../io.js';
 import { mergeManifest } from '../keyword-manifest.js';
 import { KeywordInventory, type KeywordSnapshot } from '../model.js';
-import { componentFile, sourceFile } from '../source-id.js';
+import { COMPONENT_FILE, SOURCE_FILE } from '../source-id.js';
 import { publishEditorDeclarations } from '../typegen.js';
 
 const workspacePath = (file: string) =>
@@ -26,10 +26,10 @@ const workspacePath = (file: string) =>
 
 // Both the manifest (runfiles) and its entries (source tree) are relative
 // to their respective roots. Keep the package path for same-named IDE targets.
-export async function editorInputs(
+export const editorInputs = async (
   manifest: string | undefined,
   summary: string | undefined,
-) {
+) => {
   const root = process.env.BUILD_WORKSPACE_DIRECTORY;
   const suffix = '_sources.txt';
   const target = manifest?.endsWith(suffix)
@@ -44,7 +44,7 @@ export async function editorInputs(
   for await (const file of readLines(manifest)) {
     if (!workspacePath(file))
       throw new KeywordError('INVALID_OPTIONS', 'Invalid editor source path.');
-    if (sourceFile.test(file) || componentFile.test(file))
+    if (SOURCE_FILE.test(file) || COMPONENT_FILE.test(file))
       files.add(resolve(root, file));
   }
   if (!files.size)
@@ -65,7 +65,7 @@ export async function editorInputs(
     packages: inventory.keywords,
     outDir: join('.keywords', 'ide', target),
   };
-}
+};
 
 // String export aliases require an extra symbol per key in the language
 // server. Keep them for non-bindings and reserve the internal alias prefix.

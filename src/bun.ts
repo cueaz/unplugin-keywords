@@ -9,7 +9,10 @@ import { PLUGIN_NAME } from './internal/constants.js';
 import { type Options, validateOptions } from './internal/options.js';
 import { createKeywordPlugin } from './internal/plugin.js';
 import type { SetupPlugin } from './internal/registration.js';
-import { declarationSourceId, runtimeSourceId } from './internal/source-id.js';
+import {
+  DECLARATION_SOURCE_ID,
+  RUNTIME_SOURCE_ID,
+} from './internal/source-id.js';
 
 interface BunFileBuild {
   onLoad(
@@ -36,8 +39,8 @@ const keywords = (options: Options): SetupPlugin => {
           if (!constraints.namespace || constraints.namespace === 'file') {
             build.onLoad(constraints, (args) => {
               if (
-                runtimeSourceId.test(args.path) &&
-                !declarationSourceId.test(args.path)
+                RUNTIME_SOURCE_ID.test(args.path) &&
+                !DECLARATION_SOURCE_ID.test(args.path)
               )
                 return load(args);
               return undefined;

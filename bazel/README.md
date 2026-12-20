@@ -175,12 +175,12 @@ const state = { [K.privateField]: 42 };
 export const value: number = state[K.privateField];
 ```
 
-Set `"module": "NodeNext"` in `app/tsconfig.json` for Node-style module resolution. TypeScript emits `app.mts` as `app.mjs`.
+Set `"module": "nodenext"` in `app/tsconfig.json` for Node-style module resolution. TypeScript emits `app.mts` as `app.mjs`.
 
 ```json
 {
   "compilerOptions": {
-    "module": "NodeNext",
+    "module": "nodenext",
     "strict": true
   }
 }

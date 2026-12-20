@@ -7,8 +7,8 @@
 import { createHmac, hkdfSync } from 'node:crypto';
 import blacklist from 'virtual:blacklist';
 import {
-  publicTokenLength,
-  tokenInitialAlphabet,
+  PUBLIC_TOKEN_LENGTH,
+  TOKEN_INITIAL_ALPHABET,
   VIRTUAL_MODULE_ID,
 } from './constants.js';
 import { KeywordError } from './diagnostics.js';
@@ -22,9 +22,9 @@ const checkSeed = (secret: string) => {
     );
 };
 
-const BASE62_CHARS = `${tokenInitialAlphabet}0123456789`;
+const BASE62_CHARS = `${TOKEN_INITIAL_ALPHABET}0123456789`;
 
-const ALPHA_LEN = BigInt(tokenInitialAlphabet.length); // 52n
+const ALPHA_LEN = BigInt(TOKEN_INITIAL_ALPHABET.length); // 52n
 const BASE62_LEN = BigInt(BASE62_CHARS.length); // 62n
 
 export type Hasher = (input: string) => string;
@@ -41,13 +41,13 @@ export const keywordDigest = (
     .digest('hex');
 
 export const canUseLocalToken = (token: string): boolean =>
-  token.length !== publicTokenLength && !blacklist.has(token);
+  token.length !== PUBLIC_TOKEN_LENGTH && !blacklist.has(token);
 
 export const localTokenPrefixes = (digest: string): (() => string) => {
   let entropy = BigInt(`0x${digest}`);
   let prefix = '';
   return () => {
-    const alphabet = prefix ? BASE62_CHARS : tokenInitialAlphabet;
+    const alphabet = prefix ? BASE62_CHARS : TOKEN_INITIAL_ALPHABET;
     const radix = prefix ? BASE62_LEN : ALPHA_LEN;
     prefix += alphabet[Number(entropy % radix)];
     entropy /= radix;
@@ -59,9 +59,9 @@ export const publicTokenFromDigest = (digest: string): string => {
   let entropy = BigInt(`0x${digest}`);
   let token: string;
   do {
-    token = tokenInitialAlphabet[Number(entropy % ALPHA_LEN)]!;
+    token = TOKEN_INITIAL_ALPHABET[Number(entropy % ALPHA_LEN)]!;
     entropy /= ALPHA_LEN;
-    for (let position = 1; position < publicTokenLength; position++) {
+    for (let position = 1; position < PUBLIC_TOKEN_LENGTH; position++) {
       token += BASE62_CHARS[Number(entropy % BASE62_LEN)];
       entropy /= BASE62_LEN;
     }
@@ -112,7 +112,7 @@ export const createTokenSequence = (
   secret: string,
   occupied: (token: string) => boolean = () => false,
 ): (() => string) => {
-  const shuffledAlpha = shuffle(tokenInitialAlphabet, secret, 'pos-0');
+  const shuffledAlpha = shuffle(TOKEN_INITIAL_ALPHABET, secret, 'pos-0');
 
   const base62Shuffles: string[] = [];
   const getBase62Shuffle = (pos: number) => {

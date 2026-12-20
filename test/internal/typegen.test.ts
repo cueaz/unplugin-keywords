@@ -98,8 +98,8 @@ describe('internal/typegen', () => {
       JSON.stringify({
         extends: './editor/paths.json',
         compilerOptions: {
-          module: 'ESNext',
-          moduleResolution: 'Bundler',
+          module: 'esnext',
+          moduleResolution: 'bundler',
           strict: true,
           noEmit: true,
           types: [],

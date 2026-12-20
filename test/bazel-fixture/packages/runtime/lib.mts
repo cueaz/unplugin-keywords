@@ -1,3 +1,9 @@
+/**
+ * @license
+ * Copyright 2026-present cueaz
+ * SPDX-License-Identifier: MIT
+ */
+
 import * as K from '~keywords';
 import * as PK from '~keywords/public';
 import * as RK from '~keywords/raw';

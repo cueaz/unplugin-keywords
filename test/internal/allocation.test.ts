@@ -14,7 +14,7 @@ import {
   transformCode,
 } from '../../src/internal/transform.js';
 
-describe('allocation and semantic boundaries', () => {
+describe('internal/allocation', () => {
   it('links each importer once when a second path through a cycle supplies a late binding', async () => {
     const plan = new KeywordAllocation('cycle', false);
     const fixed = createCounter('cycle')('field');

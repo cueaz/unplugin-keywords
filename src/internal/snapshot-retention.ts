@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { fileDigest, isMissing } from './io.js';
 
 // A hash-shaped name alone does not establish ownership of a file.
-async function generated(file: string, manifest: boolean): Promise<boolean> {
+const generated = async (file: string, manifest: boolean): Promise<boolean> => {
   const handle = await open(
     file,
     constants.O_RDONLY |
@@ -28,11 +28,14 @@ async function generated(file: string, manifest: boolean): Promise<boolean> {
   } finally {
     await handle.close();
   }
-}
+};
 
 // Run under the writer lock. Both roots are read from committed package
 // records, never from watcher-local state or filesystem timestamps.
-export async function sweepSnapshots(store: string, live: ReadonlySet<string>) {
+export const sweepSnapshots = async (
+  store: string,
+  live: ReadonlySet<string>,
+) => {
   for await (const entry of await opendir(store)) {
     if (!entry.isFile() || live.has(entry.name)) continue;
     const match = /^([a-f0-9]{64})\.(d\.ts|jsonl)$/.exec(entry.name);
@@ -52,4 +55,4 @@ export async function sweepSnapshots(store: string, live: ReadonlySet<string>) {
       if (!isMissing(error)) throw error;
     }
   }
-}
+};

@@ -32,7 +32,7 @@ const keys = [
   ...new Set(pieces.flatMap((left) => pieces.map((right) => left + right))),
 ];
 
-describe('keyword module routes', () => {
+describe('internal/modules', () => {
   it.each(namespaces)(
     'round-trips generated key combinations in %s',
     (namespace) => {

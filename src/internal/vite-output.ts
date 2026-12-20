@@ -11,7 +11,7 @@ import type {
   OutputPruner,
   OutputResources,
 } from './chunk-pruning.js';
-import { keywordVirtualId } from './virtual-keywords.js';
+import { KEYWORD_VIRTUAL_ID } from './virtual-keywords.js';
 import type { ViteWorkerOutputs } from './vite-worker-output.js';
 
 interface ViteOutput {
@@ -179,7 +179,7 @@ const captureOutputFiles = (
     urls.add(`${prefix}${item.fileName}`);
     if (item.type !== 'chunk') continue;
     for (const id of Object.keys(item.modules)) {
-      if (keywordVirtualId.test(id)) continue;
+      if (KEYWORD_VIRTUAL_ID.test(id)) continue;
       const module = relative(options.root, id);
       modules.add(
         process.platform === 'win32' ? module.replaceAll('\\', '/') : module,

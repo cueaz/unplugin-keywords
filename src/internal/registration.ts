@@ -17,9 +17,11 @@ const frameworks = [
 
 type Framework = (typeof frameworks)[number];
 
-export function supportsFramework(framework: string): framework is Framework {
+export const supportsFramework = (
+  framework: string,
+): framework is Framework => {
   return frameworks.some((supported) => supported === framework);
-}
+};
 
 export interface NamedPlugin {
   name: string;

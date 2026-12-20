@@ -32,7 +32,7 @@ const retryTransform = () =>
     'Keyword allocation changed. Retry in the new development runtime.',
   );
 
-const reloadBrowser = `globalThis.location?.reload?.();\nthrow new Error('Keyword allocation changed. Reload to continue.');\n`;
+const RELOAD_BROWSER = `globalThis.location?.reload?.();\nthrow new Error('Keyword allocation changed. Reload to continue.');\n`;
 
 export class ViteKeywords {
   readonly generation = randomUUID();
@@ -214,7 +214,7 @@ export class ViteKeywords {
     if (generation === this.generation) return this.render(binding, browser);
     if (!browser) throw retryTransform();
     // Preserve the import's export names so ESM can link and run the reload.
-    return reloadBrowser + renderBinding(binding, () => 'void 0');
+    return RELOAD_BROWSER + renderBinding(binding, () => 'void 0');
   }
 
   #realm(): string {
@@ -227,7 +227,7 @@ export class ViteKeywords {
     return `const g = Symbol.for(${realm});
 globalThis[g] ??= ${generation};
 if (globalThis[g] !== ${generation}) {
-${reloadBrowser}}
+${RELOAD_BROWSER}}
 `;
   }
 }

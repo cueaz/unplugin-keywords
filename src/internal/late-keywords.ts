@@ -13,18 +13,18 @@ import {
   type ChunkImports,
   rewriteKeywordBranches,
 } from './keyword-branches.js';
-import { pendingKeyword } from './model.js';
+import { PENDING_KEYWORD } from './model.js';
 import { bundleParserOptions } from './transform.js';
 
-const prefix = 'unplugin-keywords:pending:';
+const PENDING_PREFIX = 'unplugin-keywords:pending:';
 
 const isMarker = (value: string): boolean =>
-  value.startsWith(prefix) &&
-  value.length === prefix.length + 64 &&
-  pendingKeyword.test(value);
+  value.startsWith(PENDING_PREFIX) &&
+  value.length === PENDING_PREFIX.length + 64 &&
+  PENDING_KEYWORD.test(value);
 
 export const verifyFinalKeywords = (code: string): void => {
-  if (pendingKeyword.test(code))
+  if (PENDING_KEYWORD.test(code))
     throw new KeywordError(
       'INVALID_MODULE',
       'An unresolved keyword reference reached the output.',
@@ -37,7 +37,7 @@ export class LateKeywords {
   constructor(private readonly secret: string) {}
 
   #marker(key: string): string {
-    return prefix + keywordDigest(this.secret, 'pending/v3', key);
+    return PENDING_PREFIX + keywordDigest(this.secret, 'pending/v3', key);
   }
 
   prepare(allocation: KeywordAllocation, keys: Iterable<string>): void {
@@ -72,7 +72,7 @@ export class LateKeywords {
       specialize: boolean;
     },
   ): { code: string; map: string | null } | null {
-    if (!pendingKeyword.test(code)) return null;
+    if (!PENDING_KEYWORD.test(code)) return null;
     const markers = this.#markers.get(allocation);
     const literals = new WeakSet<t.StringLiteral>();
     const edits: { start: number; end: number; value: string }[] = [];

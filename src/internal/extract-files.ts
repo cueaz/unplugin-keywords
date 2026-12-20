@@ -8,14 +8,14 @@ import { extractComponentKeywords } from './component-keywords.js';
 import { KeywordError } from './diagnostics.js';
 import { forEachInput, readText } from './io.js';
 import { KeywordInventory, type KeywordSet } from './model.js';
-import { componentFile, declarationFile, sourceFile } from './source-id.js';
+import { COMPONENT_FILE, DECLARATION_FILE, SOURCE_FILE } from './source-id.js';
 import { extractSourceKeywords, keywordCandidate } from './transform.js';
 
 export const readKeywordSource = async (
   file: string,
   componentRoot?: string,
 ): Promise<KeywordSet> => {
-  if (componentFile.test(file)) {
+  if (COMPONENT_FILE.test(file)) {
     const text = await readText(file, { skipUnmarkedLargeSource: true });
     if (!componentRoot && keywordCandidate.test(text))
       throw new KeywordError(
@@ -30,12 +30,12 @@ export const readKeywordSource = async (
       componentRoot ?? process.cwd(),
     );
   }
-  if (!sourceFile.test(file)) {
+  if (!SOURCE_FILE.test(file)) {
     throw new KeywordError('INVALID_MODULE', 'Unsupported keyword source.', {
       location: { file },
     });
   }
-  const published = declarationFile.test(file);
+  const published = DECLARATION_FILE.test(file);
   return extractSourceKeywords(
     await readText(file, { skipUnmarkedLargeSource: !published }),
     file,

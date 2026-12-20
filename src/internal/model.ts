@@ -40,24 +40,24 @@ export interface ObjectPropertyGraph<Key = ObjectKeyword> {
   }[];
 }
 
-export const pendingKeyword = /unplugin-keywords:pending:[a-f0-9]{64}/;
+export const PENDING_KEYWORD = /unplugin-keywords:pending:[a-f0-9]{64}/;
 export const declarationPrefixes = {
   local: '\0K.',
   public: '\0PK.',
 } as const;
 
-export function containsDeclarationMarker(value: string): boolean {
+export const containsDeclarationMarker = (value: string): boolean => {
   return (
     value.includes(declarationPrefixes.local) ||
     value.includes(declarationPrefixes.public)
   );
-}
+};
 
 export function assertKeyword(key: unknown): asserts key is string {
   if (
     typeof key !== 'string' ||
     !key.isWellFormed() ||
-    pendingKeyword.test(key) ||
+    PENDING_KEYWORD.test(key) ||
     containsDeclarationMarker(key)
   ) {
     throw new KeywordError(

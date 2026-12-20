@@ -58,14 +58,14 @@ import { type ConfigureOutput, createOutputHooks } from './output-lifecycle.js';
 import { type SetupPlugin, supportsFramework } from './registration.js';
 import { provideRspackChildVirtualModules } from './rspack-child.js';
 import {
-  componentFile,
-  componentSourceId,
-  declarationSourceId,
-  jsxSourceFile,
-  nonScriptComponentRequest,
-  runtimeSourceId,
-  typedSourceFile,
-  vueTemplateRequest,
+  COMPONENT_FILE,
+  COMPONENT_SOURCE_ID,
+  DECLARATION_SOURCE_ID,
+  JSX_SOURCE_FILE,
+  NON_SCRIPT_COMPONENT_REQUEST,
+  RUNTIME_SOURCE_ID,
+  TYPED_SOURCE_FILE,
+  VUE_TEMPLATE_REQUEST,
 } from './source-id.js';
 import {
   extractSourceKeywords,
@@ -74,9 +74,9 @@ import {
   transformWithBindings,
 } from './transform.js';
 import {
-  keywordVirtualId,
-  sourceKeywordModule,
-  unresolvedKeywordModule,
+  KEYWORD_VIRTUAL_ID,
+  SOURCE_KEYWORD_MODULE,
+  UNRESOLVED_KEYWORD_MODULE,
   VirtualKeywords,
   viteDevelopmentId,
 } from './virtual-keywords.js';
@@ -84,9 +84,9 @@ import type { ViteKeywords } from './vite-keywords.js';
 
 export type { Options } from './options.js';
 
-const analysisVersion = 2;
-const nativeModule = /^~keywords(?:-internal)?(?:\/|$)/;
-const viteDevModule = /^\0~keywords-internal\//;
+const ANALYSIS_VERSION = 2;
+const NATIVE_MODULE = /^~keywords(?:-internal)?(?:\/|$)/;
+const VITE_DEV_MODULE = /^\0~keywords-internal\//;
 
 type Scope = {
   environment?: { config?: { consumer?: string } };
@@ -208,7 +208,7 @@ export const createKeywordPlugin = (
   }): true | null {
     if (
       cached.keywordInventory &&
-      (cached.keywordAnalysisVersion !== analysisVersion ||
+      (cached.keywordAnalysisVersion !== ANALYSIS_VERSION ||
         cached.keywordDevelopment !== isDev ||
         !('keywordObjectGraph' in cached))
     )
@@ -218,7 +218,7 @@ export const createKeywordPlugin = (
     )) {
       if (
         !external &&
-        nativeModule.test(specifier) &&
+        NATIVE_MODULE.test(specifier) &&
         !virtualKeywords.restore(specifier, id, isDev)
       ) {
         return true;
@@ -539,18 +539,18 @@ export const createKeywordPlugin = (
       filter: {
         id: {
           include: nativeBindingRoute
-            ? [nativeModule, keywordVirtualId]
-            : nativeModule,
+            ? [NATIVE_MODULE, KEYWORD_VIRTUAL_ID]
+            : NATIVE_MODULE,
         },
       },
       async handler(id) {
         try {
           // Vite's dependency scan can resolve the source import before
           // transforms run. Only transformed bindings may actually load.
-          if (framework === 'vite' && sourceKeywordModule.test(id))
-            return unresolvedKeywordModule;
+          if (framework === 'vite' && SOURCE_KEYWORD_MODULE.test(id))
+            return UNRESOLVED_KEYWORD_MODULE;
           live?.ensureActive();
-          if (nativeBindingRoute && keywordVirtualId.test(id)) {
+          if (nativeBindingRoute && KEYWORD_VIRTUAL_ID.test(id)) {
             if (virtualKeywords.get(id)) return id;
             throw new KeywordError(
               'INVALID_MODULE',
@@ -585,15 +585,15 @@ export const createKeywordPlugin = (
       filter: {
         id: {
           include: live
-            ? [viteDevelopmentId, unresolvedKeywordModule]
+            ? [viteDevelopmentId, UNRESOLVED_KEYWORD_MODULE]
             : framework === 'vite'
-              ? [keywordVirtualId, viteDevModule, unresolvedKeywordModule]
-              : keywordVirtualId,
+              ? [KEYWORD_VIRTUAL_ID, VITE_DEV_MODULE, UNRESOLVED_KEYWORD_MODULE]
+              : KEYWORD_VIRTUAL_ID,
         },
       },
       async handler(id) {
         try {
-          if (id === unresolvedKeywordModule)
+          if (id === UNRESOLVED_KEYWORD_MODULE)
             throw new KeywordError(
               'INVALID_MODULE',
               'Keyword imports require a static source binding.',
@@ -604,7 +604,7 @@ export const createKeywordPlugin = (
               (this as Scope).environment?.config?.consumer === 'client',
             );
           const route =
-            serve && viteDevModule.test(id)
+            serve && VITE_DEV_MODULE.test(id)
               ? parseKeywordBinding(id.slice(1), true)
               : virtualKeywords.get(id);
           if (!route) {
@@ -641,13 +641,13 @@ export const createKeywordPlugin = (
           framework === 'vite'
             ? {
                 include: [
-                  runtimeSourceId,
-                  componentSourceId,
-                  vueTemplateRequest,
+                  RUNTIME_SOURCE_ID,
+                  COMPONENT_SOURCE_ID,
+                  VUE_TEMPLATE_REQUEST,
                 ],
-                exclude: [declarationSourceId, nonScriptComponentRequest],
+                exclude: [DECLARATION_SOURCE_ID, NON_SCRIPT_COMPONENT_REQUEST],
               }
-            : { include: runtimeSourceId, exclude: declarationSourceId },
+            : { include: RUNTIME_SOURCE_ID, exclude: DECLARATION_SOURCE_ID },
       },
       async handler(code, id) {
         const file = id.split('?')[0]!;
@@ -657,8 +657,8 @@ export const createKeywordPlugin = (
             if (build) bunConfigurations.get(build)?.();
           }
           const inventory = inventoryForBuild();
-          const component = componentFile.test(file) && !file.endsWith('.mdx');
-          const vueTemplate = vueTemplateRequest.test(id);
+          const component = COMPONENT_FILE.test(file) && !file.endsWith('.mdx');
+          const vueTemplate = VUE_TEMPLATE_REQUEST.test(id);
           const template = vueTemplate
             ? ((this as Scope).getModuleInfo?.(id) as
                 | { meta?: { keywordVueOwner?: string } }
@@ -675,7 +675,7 @@ export const createKeywordPlugin = (
             isAbsolute(authoredFile) &&
             (vue ||
               (id === file &&
-                ((inventory && (component || typedSourceFile.test(file))) ||
+                ((inventory && (component || TYPED_SOURCE_FILE.test(file))) ||
                   (file.endsWith('.astro') && keywordCandidate.test(code)))))
               ? await readText(authoredFile, {
                   skipUnmarkedLargeSource: true,
@@ -711,8 +711,8 @@ export const createKeywordPlugin = (
           if (
             objectChecks &&
             framework === 'vite' &&
-            (typedSourceFile.test(file) ||
-              jsxSourceFile.test(file) ||
+            (TYPED_SOURCE_FILE.test(file) ||
+              JSX_SOURCE_FILE.test(file) ||
               component ||
               vueTemplate)
           )
@@ -763,7 +763,7 @@ export const createKeywordPlugin = (
             map: result?.map,
             meta: keys
               ? {
-                  keywordAnalysisVersion: analysisVersion,
+                  keywordAnalysisVersion: ANALYSIS_VERSION,
                   keywordForwarded: result?.forwarded,
                   keywordDevelopment: development,
                   keywordObjectGraph: objectChecks ?? null,

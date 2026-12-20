@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { createHasher } from '../../dist/api.js';
 
 const directories: string[] = [];
@@ -87,24 +87,25 @@ const runBuilds = async (
   );
 };
 
-afterEach(async () => {
-  await Promise.all(
-    directories
-      .splice(0)
-      .map((root) => rm(root, { recursive: true, force: true })),
-  );
-});
+describe('native-compilers/bun', () => {
+  afterEach(async () => {
+    await Promise.all(
+      directories
+        .splice(0)
+        .map((root) => rm(root, { recursive: true, force: true })),
+    );
+  });
 
-test('lets Bun load binary files without reading them as source text', async () => {
-  const config = await project(`
+  it('lets Bun load binary files without reading them as source text', async () => {
+    const config = await project(`
     import * as K from '~keywords';
     import sprite from './sprite.bin' with { type: 'file' };
     export const result = [K.field, sprite];
   `);
-  const binary = join(config.root, 'sprite.bin');
-  await writeFile(binary, new Uint8Array([0xff, 0x00, 0x84, 0x12]));
-  const plugin = new URL('../../dist/bun.js', import.meta.url).href;
-  const script = `
+    const binary = join(config.root, 'sprite.bin');
+    await writeFile(binary, new Uint8Array([0xff, 0x00, 0x84, 0x12]));
+    const plugin = new URL('../../dist/bun.js', import.meta.url).href;
+    const script = `
     import keywords from ${JSON.stringify(plugin)};
     const config = JSON.parse(await Bun.stdin.text());
     const originalFile = Bun.file;
@@ -117,133 +118,133 @@ test('lets Bun load binary files without reading them as source text', async () 
     if (!result.success) throw new AggregateError(result.logs, 'Binary fixture failed to build');
     console.log(JSON.stringify(result.outputs.map(({ kind }) => kind)));
   `;
-  const outputs = JSON.parse(
-    execFileSync('bun', ['--eval', script], {
-      encoding: 'utf8',
-      input: JSON.stringify(config),
-      timeout: 30_000,
-    }),
-  );
-  expect(outputs).toContain('asset');
-});
-
-test('writes declarations and maps to the root of each successful build', async () => {
-  const names = ['firstProjectField', 'secondProjectField'];
-  const options = await Promise.all(
-    names.map((name) =>
-      project(
-        `import * as K from '~keywords'; export const value = K.${name};`,
-      ),
-    ),
-  );
-  const results = await runBuilds(options);
-  expect(results).toEqual([{ success: true }, { success: true }]);
-  for (const [index, { root }] of options.entries()) {
-    expect(await readFile(bundle(root), 'utf8')).not.toMatch(
-      /ProjectField|~keywords/,
+    const outputs = JSON.parse(
+      execFileSync('bun', ['--eval', script], {
+        encoding: 'utf8',
+        input: JSON.stringify(config),
+        timeout: 30_000,
+      }),
     );
-    expect(
-      Object.keys(JSON.parse(await readFile(map(root), 'utf8')).local),
-    ).toEqual([names[index]]);
-    const types = await readFile(declarations(root), 'utf8');
-    expect(types).toContain(names[index]);
-    expect(types).not.toContain(names[1 - index]);
-  }
-});
-
-test('does not write declarations or a map when the build fails', async () => {
-  const options = await project(
-    "import * as K from '~keywords'; import './missing.js'; export const value = K.internalField;",
-  );
-  expect(await runBuilds([options])).toEqual([{ success: false }]);
-  await expect(readFile(declarations(options.root))).rejects.toMatchObject({
-    code: 'ENOENT',
+    expect(outputs).toContain('asset');
   });
-  await expect(readFile(map(options.root))).rejects.toMatchObject({
-    code: 'ENOENT',
-  });
-});
 
-test('produces byte-identical keyword bundles when deferred loads arrive in a different order', async () => {
-  const source =
-    "export { left } from './left.js'; export { right } from './right.js';";
-  const first = await project(source);
-  const second = { ...first, outdir: join(first.root, 'dist-rebuild') };
-  await writeFile(
-    join(first.root, 'left.js'),
-    "import * as K from '~keywords'; export const left = K.leftField;",
-  );
-  await writeFile(
-    join(first.root, 'right.js'),
-    "import * as K from '~keywords'; export const right = K.rightField;",
-  );
-  expect(await runBuilds([first], undefined, true, ['left.js'])).toEqual([
-    { success: true },
-  ]);
-  const firstMap = await readFile(map(first.root), 'utf8');
-  expect(await runBuilds([second], undefined, true, ['right.js'])).toEqual([
-    { success: true },
-  ]);
-  expect(await readFile(bundle(first.root), 'utf8')).toBe(
-    await readFile(join(second.outdir, 'entry.js'), 'utf8'),
-  );
-  expect(await readFile(map(first.root), 'utf8')).toBe(firstMap);
-  const tooLate = {
-    ...first,
-    throw: true,
-    outdir: join(first.root, 'dist-late'),
-  };
-  expect(
-    await runBuilds([tooLate], undefined, true, ['defer:right.js']),
-  ).toEqual([
-    {
-      error: expect.stringContaining(
-        'discovered after the build had finalized',
+  it('writes declarations and maps to the root of each successful build', async () => {
+    const names = ['firstProjectField', 'secondProjectField'];
+    const options = await Promise.all(
+      names.map((name) =>
+        project(
+          `import * as K from '~keywords'; export const value = K.${name};`,
+        ),
       ),
-    },
-  ]);
-  await expect(
-    readFile(join(tooLate.outdir, 'entry.js')),
-  ).rejects.toMatchObject({
-    code: 'ENOENT',
+    );
+    const results = await runBuilds(options);
+    expect(results).toEqual([{ success: true }, { success: true }]);
+    for (const [index, { root }] of options.entries()) {
+      expect(await readFile(bundle(root), 'utf8')).not.toMatch(
+        /ProjectField|~keywords/,
+      );
+      expect(
+        Object.keys(JSON.parse(await readFile(map(root), 'utf8')).local),
+      ).toEqual([names[index]]);
+      const types = await readFile(declarations(root), 'utf8');
+      expect(types).toContain(names[index]);
+      expect(types).not.toContain(names[1 - index]);
+    }
   });
-});
 
-test('reports the same Bun collision when unrelated sources load in reverse order', async () => {
-  const token = createHasher('fixture')('wire');
-  const options = await project(
-    [
-      "import * as PK from '~keywords/public';",
-      "export { left } from './left.js'; export { right } from './right.js';",
-      `export const invalid = { ${token}: 1, [PK.wire]: 2 };`,
-    ].join('\n'),
-  );
-  await writeFile(join(options.root, 'left.js'), 'export const left = 1;');
-  await writeFile(join(options.root, 'right.js'), 'export const right = 1;');
-  const build = { ...options, throw: true };
-  const first = await runBuilds([build], undefined, true, ['left.js']);
-  expect(first).toEqual([{ error: expect.stringContaining('[COLLISION]') }]);
-  expect(await runBuilds([build], undefined, true, ['right.js'])).toEqual(
-    first,
-  );
-  await expect(readFile(bundle(options.root))).rejects.toMatchObject({
-    code: 'ENOENT',
+  it('does not write declarations or a map when the build fails', async () => {
+    const options = await project(
+      "import * as K from '~keywords'; import './missing.js'; export const value = K.internalField;",
+    );
+    expect(await runBuilds([options])).toEqual([{ success: false }]);
+    await expect(readFile(declarations(options.root))).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+    await expect(readFile(map(options.root))).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
   });
-  await expect(readFile(map(options.root))).rejects.toMatchObject({
-    code: 'ENOENT',
-  });
-});
 
-test.for([false, true])(
-  'Bun agrees before and after repeated builds across a fixed collision (isDev: %s)',
-  async (isDev) => {
-    const token = createHasher('fixture')('wire') + (isDev ? '' : '.wire');
+  it('produces byte-identical keyword bundles when deferred loads arrive in a different order', async () => {
     const source =
-      "import * as K from '~keywords'; export const token = K.field;";
-    const invalid = `import * as PK from '~keywords/public';\nexport const result = { ...{ ${JSON.stringify(token)}: 1 }, [PK.wire]: 2 };`;
-    const build = await project(source);
-    const entry = new URL('../../dist/bun.js', import.meta.url).href;
-    const script = `
+      "export { left } from './left.js'; export { right } from './right.js';";
+    const first = await project(source);
+    const second = { ...first, outdir: join(first.root, 'dist-rebuild') };
+    await writeFile(
+      join(first.root, 'left.js'),
+      "import * as K from '~keywords'; export const left = K.leftField;",
+    );
+    await writeFile(
+      join(first.root, 'right.js'),
+      "import * as K from '~keywords'; export const right = K.rightField;",
+    );
+    expect(await runBuilds([first], undefined, true, ['left.js'])).toEqual([
+      { success: true },
+    ]);
+    const firstMap = await readFile(map(first.root), 'utf8');
+    expect(await runBuilds([second], undefined, true, ['right.js'])).toEqual([
+      { success: true },
+    ]);
+    expect(await readFile(bundle(first.root), 'utf8')).toBe(
+      await readFile(join(second.outdir, 'entry.js'), 'utf8'),
+    );
+    expect(await readFile(map(first.root), 'utf8')).toBe(firstMap);
+    const tooLate = {
+      ...first,
+      throw: true,
+      outdir: join(first.root, 'dist-late'),
+    };
+    expect(
+      await runBuilds([tooLate], undefined, true, ['defer:right.js']),
+    ).toEqual([
+      {
+        error: expect.stringContaining(
+          'discovered after the build had finalized',
+        ),
+      },
+    ]);
+    await expect(
+      readFile(join(tooLate.outdir, 'entry.js')),
+    ).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+  });
+
+  it('reports the same Bun collision when unrelated sources load in reverse order', async () => {
+    const token = createHasher('fixture')('wire');
+    const options = await project(
+      [
+        "import * as PK from '~keywords/public';",
+        "export { left } from './left.js'; export { right } from './right.js';",
+        `export const invalid = { ${token}: 1, [PK.wire]: 2 };`,
+      ].join('\n'),
+    );
+    await writeFile(join(options.root, 'left.js'), 'export const left = 1;');
+    await writeFile(join(options.root, 'right.js'), 'export const right = 1;');
+    const build = { ...options, throw: true };
+    const first = await runBuilds([build], undefined, true, ['left.js']);
+    expect(first).toEqual([{ error: expect.stringContaining('[COLLISION]') }]);
+    expect(await runBuilds([build], undefined, true, ['right.js'])).toEqual(
+      first,
+    );
+    await expect(readFile(bundle(options.root))).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+    await expect(readFile(map(options.root))).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+  });
+
+  it.for([false, true])(
+    'Bun agrees before and after repeated builds across a fixed collision (isDev: %s)',
+    async (isDev) => {
+      const token = createHasher('fixture')('wire') + (isDev ? '' : '.wire');
+      const source =
+        "import * as K from '~keywords'; export const token = K.field;";
+      const invalid = `import * as PK from '~keywords/public';\nexport const result = { ...{ ${JSON.stringify(token)}: 1 }, [PK.wire]: 2 };`;
+      const build = await project(source);
+      const entry = new URL('../../dist/bun.js', import.meta.url).href;
+      const script = `
     import keywords from ${JSON.stringify(entry)};
     const { root, entrypoints, source, invalid, isDev } = JSON.parse(await Bun.stdin.text());
     const plugin = keywords({ isDev, secret: 'fixture' });
@@ -262,45 +263,45 @@ test.for([false, true])(
     const recovered = await build(plugin, source);
     console.log(JSON.stringify({ first, warm, cold, recovered }));
   `;
-    const { first, warm, cold, recovered } = JSON.parse(
-      execFileSync('bun', ['--eval', script], {
-        encoding: 'utf8',
-        input: JSON.stringify({ ...build, source, invalid, isDev }),
-        timeout: 30_000,
-      }),
-    );
-    expect(first).toMatch(/export/);
-    expect(warm).toMatch(/\[COLLISION\].*one object/);
-    expect(cold).toBe(warm);
-    expect(recovered).toBe(first);
-  },
-);
-
-test('rejects an external keyword binding before publishing the bundle', async () => {
-  const options = await project(
-    "import * as K from '~keywords'; export const value = K.internalField;",
+      const { first, warm, cold, recovered } = JSON.parse(
+        execFileSync('bun', ['--eval', script], {
+          encoding: 'utf8',
+          input: JSON.stringify({ ...build, source, invalid, isDev }),
+          timeout: 30_000,
+        }),
+      );
+      expect(first).toMatch(/export/);
+      expect(warm).toMatch(/\[COLLISION\].*one object/);
+      expect(cold).toBe(warm);
+      expect(recovered).toBe(first);
+    },
   );
-  expect(
-    await runBuilds([options], ['~keywords-internal/_/internalField']),
-  ).toEqual([
-    { error: expect.stringContaining('Keyword imports must be bundled') },
-  ]);
-  await expect(readFile(bundle(options.root))).rejects.toMatchObject({
-    code: 'ENOENT',
-  });
-  await expect(readFile(map(options.root))).rejects.toMatchObject({
-    code: 'ENOENT',
-  });
-});
 
-test.each(['memory', 'disk', 'disk configured by a later plugin'])(
-  'rejects a keyword import intercepted by an earlier resolver for %s output',
-  async (outputMode) => {
+  it('rejects an external keyword binding before publishing the bundle', async () => {
     const options = await project(
       "import * as K from '~keywords'; export const value = K.internalField;",
     );
-    const entry = new URL('../../dist/bun.js', import.meta.url).href;
-    const script = `
+    expect(
+      await runBuilds([options], ['~keywords-internal/_/internalField']),
+    ).toEqual([
+      { error: expect.stringContaining('Keyword imports must be bundled') },
+    ]);
+    await expect(readFile(bundle(options.root))).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+    await expect(readFile(map(options.root))).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+  });
+
+  it.each(['memory', 'disk', 'disk configured by a later plugin'])(
+    'rejects a keyword import intercepted by an earlier resolver for %s output',
+    async (outputMode) => {
+      const options = await project(
+        "import * as K from '~keywords'; export const value = K.internalField;",
+      );
+      const entry = new URL('../../dist/bun.js', import.meta.url).href;
+      const script = `
       import keywords from ${JSON.stringify(entry)};
       const { outdir, ...config } = ${JSON.stringify(options)};
       const earlierResolver = {
@@ -330,46 +331,49 @@ test.each(['memory', 'disk', 'disk configured by a later plugin'])(
         console.log(JSON.stringify({ success: false, messages: [error.message] }));
       }
     `;
-    const result = JSON.parse(
-      execFileSync('bun', ['--eval', script], {
-        encoding: 'utf8',
-        timeout: 30_000,
-      }),
-    );
-    expect(result).toEqual({
-      success: false,
-      messages: [
-        expect.stringContaining(
-          outputMode === 'memory'
-            ? 'An unresolved keyword import'
-            : 'Place the keyword plugin first',
-        ),
-      ],
-    });
-    for (const file of [
-      bundle(options.root),
-      declarations(options.root),
-      map(options.root),
-    ]) {
-      await expect(readFile(file)).rejects.toMatchObject({ code: 'ENOENT' });
-    }
-  },
-);
-
-test('rejects a private map inside the configured output directory', async () => {
-  const options = await project(
-    "export { privateField as token } from '~keywords';",
-  );
-  const privateMap = join(options.outdir, 'keywords.json');
-  expect(await runBuilds([options], undefined, privateMap)).toEqual([
-    {
-      error: expect.stringContaining(
-        'Place the private keyword map outside the bundle outputs.',
-      ),
+      const result = JSON.parse(
+        execFileSync('bun', ['--eval', script], {
+          encoding: 'utf8',
+          timeout: 30_000,
+        }),
+      );
+      expect(result).toEqual({
+        success: false,
+        messages: [
+          expect.stringContaining(
+            outputMode === 'memory'
+              ? 'An unresolved keyword import'
+              : 'Place the keyword plugin first',
+          ),
+        ],
+      });
+      for (const file of [
+        bundle(options.root),
+        declarations(options.root),
+        map(options.root),
+      ]) {
+        await expect(readFile(file)).rejects.toMatchObject({ code: 'ENOENT' });
+      }
     },
-  ]);
-  await expect(readFile(privateMap)).rejects.toMatchObject({ code: 'ENOENT' });
-  await expect(readFile(bundle(options.root))).rejects.toMatchObject({
-    code: 'ENOENT',
+  );
+
+  it('rejects a private map inside the configured output directory', async () => {
+    const options = await project(
+      "export { privateField as token } from '~keywords';",
+    );
+    const privateMap = join(options.outdir, 'keywords.json');
+    expect(await runBuilds([options], undefined, privateMap)).toEqual([
+      {
+        error: expect.stringContaining(
+          'Place the private keyword map outside the bundle outputs.',
+        ),
+      },
+    ]);
+    await expect(readFile(privateMap)).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+    await expect(readFile(bundle(options.root))).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
   });
 });

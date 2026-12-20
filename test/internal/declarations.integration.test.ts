@@ -26,7 +26,7 @@ const compiler = fileURLToPath(
 const json = (file: string, value: unknown) =>
   writeFile(file, JSON.stringify(value));
 
-describe('declaration emit and bundling', () => {
+describe('internal/declarations.integration', () => {
   it('typechecks retained default, named, and namespace imports after both transforms', async ({
     onTestFinished,
   }) => {
@@ -59,7 +59,7 @@ describe('declaration emit and bundling', () => {
     }
     execFileSync(
       process.execPath,
-      [compiler, '--module', 'NodeNext', '--strict', '--noEmit', ...files],
+      [compiler, '--module', 'nodenext', '--strict', '--noEmit', ...files],
       { cwd: root, encoding: 'utf8' },
     );
   });
@@ -84,14 +84,14 @@ describe('declaration emit and bundling', () => {
     await writeTypesFromFiles([file], join(root, 'node_modules/~keywords'));
     execFileSync(
       process.execPath,
-      [compiler, '--module', 'NodeNext', '--strict', '--noEmit', 'index.ts'],
+      [compiler, '--module', 'nodenext', '--strict', '--noEmit', 'index.ts'],
       { cwd: root, encoding: 'utf8' },
     );
   });
 
   it.for([
-    { module: 'NodeNext', resolution: 'NodeNext' },
-    { module: 'ESNext', resolution: 'Bundler' },
+    { module: 'nodenext', resolution: 'nodenext' },
+    { module: 'esnext', resolution: 'bundler' },
   ])(
     'resolves unusual raw export names with $resolution',
     async ({ module, resolution }, { onTestFinished }) => {

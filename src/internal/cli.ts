@@ -17,10 +17,10 @@ import {
   mergeKeywords,
   namespaces,
 } from './model.js';
-import { declarationFile } from './source-id.js';
+import { DECLARATION_FILE } from './source-id.js';
 import {
+  DECLARATION_SNAPSHOTS,
   declarationEntries,
-  declarationSnapshots,
   writeWorkspaceDeclarations,
 } from './typegen.js';
 import { sourceFiles } from './workspace-files.js';
@@ -101,7 +101,7 @@ const runnerFor = (
   const project = path.resolve(root);
   const output = path.resolve(project, outDir);
   const generated = new Set(
-    [...Object.values(declarationEntries), declarationSnapshots].map((file) =>
+    [...Object.values(declarationEntries), DECLARATION_SNAPSHOTS].map((file) =>
       path.join(output, file),
     ),
   );
@@ -196,7 +196,7 @@ export const runCli = async (input: readonly string[]): Promise<void> => {
     let hasInput = false;
     await forEachInput(args, async (file) => {
       hasInput = true;
-      if (!declarationFile.test(file))
+      if (!DECLARATION_FILE.test(file))
         throw new KeywordError(
           'INVALID_OPTIONS',
           'Expected a declaration file.',

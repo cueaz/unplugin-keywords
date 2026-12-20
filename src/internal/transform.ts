@@ -11,7 +11,7 @@ import {
   types as t,
   transformSync,
 } from '@babel/core';
-import { tokenInitialAlphabet } from './constants.js';
+import { TOKEN_INITIAL_ALPHABET } from './constants.js';
 import {
   type DiagnosticCode,
   KeywordError,
@@ -41,9 +41,9 @@ import {
   isExpressionWrapper,
 } from './object-properties.js';
 import {
-  declarationFile,
-  jsxSourceFile,
-  typedSourceFile,
+  DECLARATION_FILE,
+  JSX_SOURCE_FILE,
+  TYPED_SOURCE_FILE,
 } from './source-id.js';
 import { staticString } from './static-string.js';
 import { prepareVueBindings } from './vue-keyword-bindings.js';
@@ -856,7 +856,7 @@ const lowerKeywordBindings = (
     // Small reused groups benefit from short named bindings after minification.
     // Dense groups share a table to keep their emitted binding count small.
     const useTable =
-      values.length > tokenInitialAlphabet.length ||
+      values.length > TOKEN_INITIAL_ALPHABET.length ||
       values.every((key) => !repeatedKeys[ns].has(key));
     if (!useTable) names.push(...values);
     return {
@@ -1064,8 +1064,8 @@ const compile = (
       },
     },
   };
-  const typescript = typedSourceFile.test(id);
-  const declaration = declarationFile.test(id);
+  const typescript = TYPED_SOURCE_FILE.test(id);
+  const declaration = DECLARATION_FILE.test(id);
   const language: ['typescript', { dts: boolean }] = [
     'typescript',
     { dts: declaration },
@@ -1086,7 +1086,7 @@ const compile = (
           decorators,
           'decoratorAutoAccessors',
           ...(typescript ? [language] : []),
-          ...(jsxSourceFile.test(id) || !typescript ? ['jsx' as const] : []),
+          ...(JSX_SOURCE_FILE.test(id) || !typescript ? ['jsx' as const] : []),
         ],
         errorRecovery: false,
       },

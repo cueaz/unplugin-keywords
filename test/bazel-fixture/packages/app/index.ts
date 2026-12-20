@@ -1,3 +1,9 @@
+/**
+ * @license
+ * Copyright 2026-present cueaz
+ * SPDX-License-Identifier: MIT
+ */
+
 import type { Sibling } from '@fixture/sibling';
 import { table, type UI } from '@fixture/ui';
 import type * as K from '~keywords';

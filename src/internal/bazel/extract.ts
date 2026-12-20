@@ -9,18 +9,18 @@ import { join } from 'node:path';
 import { readKeywordSource } from '../extract-files.js';
 import { forEachInput, writeText } from '../io.js';
 import {
-  manifestSuffix,
+  MANIFEST_SUFFIX,
   manifestText,
   mergeManifest,
 } from '../keyword-manifest.js';
 import { KeywordInventory, namespaces } from '../model.js';
 import { readPackageMetadata } from '../package-metadata.js';
-import { declarationFile } from '../source-id.js';
+import { DECLARATION_FILE } from '../source-id.js';
 import { runAction } from './args.js';
 
 // Only inspect the declared store tree. Bazel may materialize individual
 // files as symlinks in a sandbox. Never descend into linked directories.
-async function collectPackage(root: string, inventory: KeywordInventory) {
+const collectPackage = async (root: string, inventory: KeywordInventory) => {
   const pkg = await readPackageMetadata(join(root, 'package.json'));
   if (pkg.keywordified !== true) return;
   const pending = [root];
@@ -30,11 +30,11 @@ async function collectPackage(root: string, inventory: KeywordInventory) {
       if (entry.name === 'node_modules') continue;
       const path = join(directory, entry.name);
       if (entry.isDirectory()) pending.push(path);
-      else if (declarationFile.test(entry.name))
+      else if (DECLARATION_FILE.test(entry.name))
         inventory.merge(await readKeywordSource(path));
     }
   }
-}
+};
 
 await runAction(async (output, files) => {
   const inventory = new KeywordInventory();
@@ -50,7 +50,7 @@ await runAction(async (output, files) => {
 
   await forEachInput(inputs(), async ({ file, npm }) => {
     if (npm) await collectPackage(file, inventory);
-    else if (file.endsWith(manifestSuffix))
+    else if (file.endsWith(MANIFEST_SUFFIX))
       await mergeManifest(file, inventory);
     else inventory.merge(await readKeywordSource(file));
   });

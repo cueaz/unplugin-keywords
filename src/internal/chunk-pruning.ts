@@ -46,11 +46,11 @@ export const literalSpecifier = (source: t.Node): string | undefined => {
   return undefined;
 };
 
-const portableFileName = /^[\w.~-]+$/;
+const PORTABLE_FILE_NAME = /^[\w.~-]+$/;
 const decodePathCharacters = (value: string): string =>
   value.replace(/%([\da-f]{2})/gi, (encoded, hex: string) => {
     const character = String.fromCharCode(Number.parseInt(hex, 16));
-    return portableFileName.test(character) ? character : encoded;
+    return PORTABLE_FILE_NAME.test(character) ? character : encoded;
   });
 
 const remainingImports = (
@@ -342,7 +342,7 @@ const removeDiscardedChunks = (
       !chunk.isEntry &&
       !('isImplicitEntry' in chunk && chunk.isImplicitEntry) &&
       // Custom names with URL-escaped characters can be referenced by plugins.
-      portableFileName.test(posix.basename(chunk.fileName)) &&
+      PORTABLE_FILE_NAME.test(posix.basename(chunk.fileName)) &&
       chunk.preliminaryFileName !== chunk.fileName
     )
       prunable.add(chunk.fileName);
@@ -359,7 +359,7 @@ const removeDiscardedChunks = (
       candidates.has(item.fileName) &&
       ((item.names.length === 1 && item.originalFileNames.length === 1) ||
         resources?.workerAssets?.has(item.fileName)) &&
-      portableFileName.test(posix.basename(item.fileName))
+      PORTABLE_FILE_NAME.test(posix.basename(item.fileName))
     )
       prunable.add(item.fileName);
     else roots.add(item.fileName);

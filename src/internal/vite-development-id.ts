@@ -17,7 +17,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { deflateRawSync, inflateRawSync } from 'node:zlib';
 import { KeywordError } from './diagnostics.js';
-import { isMissing, readBufferBudget, writeText } from './io.js';
+import { isMissing, READ_BUFFER_BUDGET, writeText } from './io.js';
 import { type KeywordBinding, parseKeywordBinding } from './modules.js';
 import { viteDevelopmentId } from './virtual-keywords.js';
 
@@ -57,7 +57,7 @@ export const encodeDevelopmentId = async (
   generation: string,
   specifier: string,
 ): Promise<string> => {
-  if (Buffer.byteLength(specifier) <= readBufferBudget) {
+  if (Buffer.byteLength(specifier) <= READ_BUFFER_BUDGET) {
     const data = deflateRawSync(specifier).toString('base64url');
     const address = signedAddress(realm, `\0m/d${generation}/${data}`);
     // Leave room for the request line, base URL, and ordinary browser headers.
@@ -98,7 +98,7 @@ export const decodeDevelopmentId = async (
       const specifier =
         kind === 'd'
           ? inflateRawSync(Buffer.from(data!, 'base64url'), {
-              maxOutputLength: readBufferBudget,
+              maxOutputLength: READ_BUFFER_BUDGET,
             }).toString()
           : /^[a-f0-9]{64}$/.test(data!) && routeDirectory
             ? await readFile(join(await routeDirectory, data!), 'utf8')

@@ -8,7 +8,7 @@ import { opendir } from 'node:fs/promises';
 import * as path from 'node:path';
 import ignore, { type Ignore } from 'ignore';
 import { isMissing, readText } from './io.js';
-import { componentFile, sourceFile } from './source-id.js';
+import { COMPONENT_FILE, SOURCE_FILE } from './source-id.js';
 
 export interface IgnoreScope {
   directory: string;
@@ -91,7 +91,7 @@ export async function* sourceFiles(
               directories.push({ dir: file, inherited: ignores });
           } else if (
             entry.isFile() &&
-            (sourceFile.test(entry.name) || componentFile.test(entry.name)) &&
+            (SOURCE_FILE.test(entry.name) || COMPONENT_FILE.test(entry.name)) &&
             !generated.has(file) &&
             !ignored(ignores, file, false)
           ) {

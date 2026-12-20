@@ -17,7 +17,7 @@ import {
   sep,
 } from 'node:path';
 import { parseSync, types as t } from '@babel/core';
-import { keywordMapHeader } from './allocation.js';
+import { KEYWORD_MAP_HEADER } from './allocation.js';
 import { literalSpecifier } from './chunk-pruning.js';
 import { KeywordError } from './diagnostics.js';
 import { generatedFileState, isMissing, verifyGeneratedFile } from './io.js';
@@ -25,12 +25,12 @@ import { verifyFinalKeywords } from './late-keywords.js';
 import { isKeywordModule } from './modules.js';
 import { bundleParserOptions, keywordCandidate } from './transform.js';
 import {
-  keywordVirtualId,
-  unresolvedKeywordModule,
+  KEYWORD_VIRTUAL_ID,
+  UNRESOLVED_KEYWORD_MODULE,
   viteDevelopmentId,
 } from './virtual-keywords.js';
 
-export const mapHeader = Buffer.from(keywordMapHeader);
+export const mapHeader = Buffer.from(KEYWORD_MAP_HEADER);
 
 // Never silently expose a previous build's dictionary when starting Vite.
 // Check the format marker so an unrelated keywords.json remains usable.
@@ -67,8 +67,8 @@ export const checkServedMaps = async (
 
 export const isKeywordRequest = (id: string): boolean =>
   isKeywordModule(id) ||
-  id === unresolvedKeywordModule ||
-  keywordVirtualId.test(id) ||
+  id === UNRESOLVED_KEYWORD_MODULE ||
+  KEYWORD_VIRTUAL_ID.test(id) ||
   viteDevelopmentId.test(id);
 
 export const externalKeyword = (): KeywordError =>
@@ -171,8 +171,8 @@ export const verifyBufferedImports = (code: string): void => {
       const specifier = literalSpecifier(node.arguments[0]!);
       if (
         specifier &&
-        (specifier === unresolvedKeywordModule ||
-          keywordVirtualId.test(specifier) ||
+        (specifier === UNRESOLVED_KEYWORD_MODULE ||
+          KEYWORD_VIRTUAL_ID.test(specifier) ||
           viteDevelopmentId.test(specifier) ||
           (t.isIdentifier(node.callee) &&
             ['require', '__require'].includes(node.callee.name) &&

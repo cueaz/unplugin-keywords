@@ -31,7 +31,7 @@ import {
   type PluginOption,
   preview,
 } from 'vite';
-import { expect, test, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createHasher } from '../../dist/api.js';
 import keywords from '../../dist/vite.js';
 
@@ -211,228 +211,231 @@ export function Counter() {
   },
 ];
 
-test.for(fixtures)(
-  '$name transforms bindings through SSR, hydration, HMR, reconnection, and production',
-  async (fixture, { onTestFinished }) => {
-    const root = await project(fixture.packages);
-    onTestFinished(() => rm(root, { recursive: true, force: true }));
-    const browser = await chromium.launch();
-    onTestFinished(() => browser.close(), 30_000);
-    const componentImport = `import Widget from './${fixture.component}';\n`;
-    const files = {
-      ...fixture.files,
-      'index.html': shell,
-      'client.js': componentImport + fixture.hydrate,
-      'server.js': componentImport + fixture.render,
-    };
-    await Promise.all(
-      Object.entries(files).map(([file, source]) =>
-        writeFile(join(root, file), source),
-      ),
-    );
-    const config = () => ({
-      root,
-      configFile: false as const,
-      logLevel: 'silent' as const,
-      plugins: [...fixture.plugins(), keywords({ secret, isDev: false })],
-    });
-    const logger = createLogger('silent');
-    const warn = vi.spyOn(logger, 'warn');
-    const server = await createServer({
-      ...config(),
-      customLogger: logger,
-      server: url,
-      plugins: [
-        ...config().plugins,
-        {
-          name: 'serve-hydration-fixture',
-          configureServer(server) {
-            server.middlewares.use(
-              '/render',
-              async (_request, response, next) => {
-                try {
-                  const { render } = await server.ssrLoadModule('/server.js');
-                  const html = await server.transformIndexHtml(
-                    '/render',
-                    renderIn(shell, await render()),
-                  );
-                  response.setHeader('Content-Type', 'text/html');
-                  response.end(html);
-                } catch (error) {
-                  next(error);
-                }
-              },
-            );
+describe('native-compilers/component-runtime', () => {
+  it.for(fixtures)(
+    '$name transforms bindings through SSR, hydration, HMR, reconnection, and production',
+    async (fixture, { onTestFinished }) => {
+      const root = await project(fixture.packages);
+      onTestFinished(() => rm(root, { recursive: true, force: true }));
+      const browser = await chromium.launch();
+      onTestFinished(() => browser.close(), 30_000);
+      const componentImport = `import Widget from './${fixture.component}';\n`;
+      const files = {
+        ...fixture.files,
+        'index.html': shell,
+        'client.js': componentImport + fixture.hydrate,
+        'server.js': componentImport + fixture.render,
+      };
+      await Promise.all(
+        Object.entries(files).map(([file, source]) =>
+          writeFile(join(root, file), source),
+        ),
+      );
+      const config = () => ({
+        root,
+        configFile: false as const,
+        logLevel: 'silent' as const,
+        plugins: [...fixture.plugins(), keywords({ secret, isDev: false })],
+      });
+      const logger = createLogger('silent');
+      const warn = vi.spyOn(logger, 'warn');
+      const server = await createServer({
+        ...config(),
+        customLogger: logger,
+        server: url,
+        plugins: [
+          ...config().plugins,
+          {
+            name: 'serve-hydration-fixture',
+            configureServer(server) {
+              server.middlewares.use(
+                '/render',
+                async (_request, response, next) => {
+                  try {
+                    const { render } = await server.ssrLoadModule('/server.js');
+                    const html = await server.transformIndexHtml(
+                      '/render',
+                      renderIn(shell, await render()),
+                    );
+                    response.setHeader('Content-Type', 'text/html');
+                    response.end(html);
+                  } catch (error) {
+                    next(error);
+                  }
+                },
+              );
+            },
           },
+        ],
+      });
+      const page = await browser.newPage();
+      onTestFinished(() => page.close());
+      const reconnect = await observeHmr(page);
+      const errors: string[] = [];
+      page.on('pageerror', (error) => errors.push(error.message));
+      page.on('console', (message) => {
+        if (message.type() === 'error') errors.push(message.text());
+      });
+      const button = page.locator('button');
+      const expectButton = async (text: string, key: string) => {
+        await expect
+          .poll(
+            () =>
+              Promise.all([
+                button.textContent(),
+                button.getAttribute('data-wire'),
+              ]),
+            { timeout: 10_000 },
+          )
+          .toEqual([text, key]);
+        if (fixture.component.endsWith('.vue'))
+          expect(await button.getAttribute('data-authored')).toBe(
+            'getterState',
+          );
+      };
+      const edited = fixture.editable ?? fixture.component;
+      const edit = (key: string) =>
+        writeFile(
+          join(root, edited),
+          fixture.files[edited]!.replace(originalKey, key).replace(
+            'before edit',
+            'after edit',
+          ),
+        );
+      try {
+        await server.listen();
+        const address = new URL('/render', server.resolvedUrls!.local[0]!);
+        expect(await (await fetch(address)).text()).toContain(
+          wire(originalKey, true),
+        );
+        await page.goto(address.href);
+        await expectButton('0 before edit', wire(originalKey, true));
+        await button.click();
+        await expectButton('1 before edit', wire(originalKey, true));
+        await page.evaluate(
+          () => (document.documentElement.dataset.hmrFixture = 'original page'),
+        );
+        await edit(changedKey);
+        await expectButton(
+          `${fixture.counterAfterEdit} after edit`,
+          wire(changedKey, true),
+        );
+        expect(
+          await page.locator('html').getAttribute('data-hmr-fixture'),
+        ).toBe('original page');
+        expect(await (await fetch(address)).text()).toContain(
+          wire(changedKey, true),
+        );
+        await reconnect();
+        await expectButton('0 after edit', wire(changedKey, true));
+        expect(
+          await page.locator('html').getAttribute('data-hmr-fixture'),
+        ).toBeNull();
+        await button.click();
+        await expectButton('1 after edit', wire(changedKey, true));
+        await edit(reconnectedKey);
+        await expectButton(
+          `${fixture.counterAfterEdit} after edit`,
+          wire(reconnectedKey, true),
+        );
+        expect(await (await fetch(address)).text()).toContain(
+          wire(reconnectedKey, true),
+        );
+        expect(
+          warn.mock.calls.some(([message]) =>
+            message.includes('Failed to run dependency scan'),
+          ),
+        ).toBe(false);
+        // Disconnect the dev client before stopping its HMR server.
+        await page.goto('about:blank');
+      } finally {
+        await server.close();
+      }
+
+      await build({
+        ...config(),
+        build: { minify: false, manifest: true, ssrManifest: true },
+      });
+      await build({
+        ...config(),
+        build: {
+          minify: false,
+          ssr: 'server.js',
+          outDir: 'server',
+          rolldownOptions: { output: { entryFileNames: 'entry.mjs' } },
         },
-      ],
-    });
-    const page = await browser.newPage();
-    onTestFinished(() => page.close());
-    const reconnect = await observeHmr(page);
-    const errors: string[] = [];
-    page.on('pageerror', (error) => errors.push(error.message));
-    page.on('console', (message) => {
-      if (message.type() === 'error') errors.push(message.text());
-    });
-    const button = page.locator('button');
-    const expectButton = async (text: string, key: string) => {
-      await expect
-        .poll(
-          () =>
-            Promise.all([
-              button.textContent(),
-              button.getAttribute('data-wire'),
-            ]),
-          { timeout: 10_000 },
-        )
-        .toEqual([text, key]);
-      if (fixture.component.endsWith('.vue'))
-        expect(await button.getAttribute('data-authored')).toBe('getterState');
-    };
-    const edited = fixture.editable ?? fixture.component;
-    const edit = (key: string) =>
-      writeFile(
-        join(root, edited),
-        fixture.files[edited]!.replace(originalKey, key).replace(
-          'before edit',
-          'after edit',
-        ),
+      });
+      const compiled = pathToFileURL(join(root, 'server', 'entry.mjs'));
+      const markup = execFileSync(
+        process.execPath,
+        [
+          '--input-type=module',
+          '--eval',
+          `import { render } from ${JSON.stringify(compiled.href)}; console.log(await render());`,
+        ],
+        { cwd: root, encoding: 'utf8' },
       );
-    try {
-      await server.listen();
-      const address = new URL('/render', server.resolvedUrls!.local[0]!);
-      expect(await (await fetch(address)).text()).toContain(
-        wire(originalKey, true),
+      expect(markup).toContain(wire(reconnectedKey, false));
+      const html = join(root, 'dist', 'index.html');
+      await writeFile(
+        html,
+        renderIn(await readFile(html, 'utf8'), markup.trim()),
       );
-      await page.goto(address.href);
-      await expectButton('0 before edit', wire(originalKey, true));
-      await button.click();
-      await expectButton('1 before edit', wire(originalKey, true));
-      await page.evaluate(
-        () => (document.documentElement.dataset.hmrFixture = 'original page'),
-      );
-      await edit(changedKey);
-      await expectButton(
-        `${fixture.counterAfterEdit} after edit`,
-        wire(changedKey, true),
-      );
-      expect(await page.locator('html').getAttribute('data-hmr-fixture')).toBe(
-        'original page',
-      );
-      expect(await (await fetch(address)).text()).toContain(
-        wire(changedKey, true),
-      );
-      await reconnect();
-      await expectButton('0 after edit', wire(changedKey, true));
-      expect(
-        await page.locator('html').getAttribute('data-hmr-fixture'),
-      ).toBeNull();
-      await button.click();
-      await expectButton('1 after edit', wire(changedKey, true));
-      await edit(reconnectedKey);
-      await expectButton(
-        `${fixture.counterAfterEdit} after edit`,
-        wire(reconnectedKey, true),
-      );
-      expect(await (await fetch(address)).text()).toContain(
-        wire(reconnectedKey, true),
-      );
-      expect(
-        warn.mock.calls.some(([message]) =>
-          message.includes('Failed to run dependency scan'),
-        ),
-      ).toBe(false);
-      // Disconnect the dev client before stopping its HMR server.
-      await page.goto('about:blank');
-    } finally {
-      await server.close();
-    }
-
-    await build({
-      ...config(),
-      build: { minify: false, manifest: true, ssrManifest: true },
-    });
-    await build({
-      ...config(),
-      build: {
-        minify: false,
-        ssr: 'server.js',
-        outDir: 'server',
-        rolldownOptions: { output: { entryFileNames: 'entry.mjs' } },
-      },
-    });
-    const compiled = pathToFileURL(join(root, 'server', 'entry.mjs'));
-    const markup = execFileSync(
-      process.execPath,
-      [
-        '--input-type=module',
-        '--eval',
-        `import { render } from ${JSON.stringify(compiled.href)}; console.log(await render());`,
-      ],
-      { cwd: root, encoding: 'utf8' },
-    );
-    expect(markup).toContain(wire(reconnectedKey, false));
-    const html = join(root, 'dist', 'index.html');
-    await writeFile(
-      html,
-      renderIn(await readFile(html, 'utf8'), markup.trim()),
-    );
-    await expectNoKeywordNames(join(root, 'dist'));
-    await expectNoKeywordNames(join(root, 'server'));
-    const production = await preview({
-      root,
-      configFile: false,
-      logLevel: 'silent',
-      preview: url,
-    });
-    onTestFinished(() => production.close());
-    await page.goto(production.resolvedUrls!.local[0]!);
-    await expectButton('0 after edit', wire(reconnectedKey, false));
-    await button.click();
-    await expectButton('1 after edit', wire(reconnectedKey, false));
-    expect(errors).toEqual([]);
-  },
-);
-
-test.for([false, true])(
-  'Vue diagnoses keyword collisions inside a compiled template (isDev: %s)',
-  async (isDev, { onTestFinished }) => {
-    const root = await project(['vue']);
-    onTestFinished(() => rm(root, { recursive: true, force: true }));
-    const entry = join(root, 'Widget.vue');
-    await writeFile(
-      entry,
-      `<script setup>import * as PK from '~keywords/public';</script>
-    <template><button :data-object="({ [PK.${originalKey}]: 1, '${wire(originalKey, isDev)}': 2 })">value</button></template>`,
-    );
-    await expect(
-      build({
+      await expectNoKeywordNames(join(root, 'dist'));
+      await expectNoKeywordNames(join(root, 'server'));
+      const production = await preview({
         root,
         configFile: false,
         logLevel: 'silent',
-        plugins: [vue(), keywords({ secret, isDev })],
-        build: { write: false, lib: { entry, formats: ['es'] } },
-      }),
-    ).rejects.toThrow(/\[COLLISION\]/);
-  },
-);
+        preview: url,
+      });
+      onTestFinished(() => production.close());
+      await page.goto(production.resolvedUrls!.local[0]!);
+      await expectButton('0 after edit', wire(reconnectedKey, false));
+      await button.click();
+      await expectButton('1 after edit', wire(reconnectedKey, false));
+      expect(errors).toEqual([]);
+    },
+  );
 
-test('Astro renders on demand, hydrates each client directive, and reconnects after HMR disconnects', async ({
-  onTestFinished,
-}) => {
-  const root = await project([
-    'astro',
-    '@astrojs/node',
-    '@astrojs/react',
-    'react',
-    'react-dom',
-    'vite',
-  ]);
-  onTestFinished(() => rm(root, { recursive: true, force: true }));
-  await mkdir(join(root, 'src', 'pages'), { recursive: true });
-  const file = join(root, 'src', 'pages', 'index.astro');
-  const source = `---
+  it.for([false, true])(
+    'Vue diagnoses keyword collisions inside a compiled template (isDev: %s)',
+    async (isDev, { onTestFinished }) => {
+      const root = await project(['vue']);
+      onTestFinished(() => rm(root, { recursive: true, force: true }));
+      const entry = join(root, 'Widget.vue');
+      await writeFile(
+        entry,
+        `<script setup>import * as PK from '~keywords/public';</script>
+    <template><button :data-object="({ [PK.${originalKey}]: 1, '${wire(originalKey, isDev)}': 2 })">value</button></template>`,
+      );
+      await expect(
+        build({
+          root,
+          configFile: false,
+          logLevel: 'silent',
+          plugins: [vue(), keywords({ secret, isDev })],
+          build: { write: false, lib: { entry, formats: ['es'] } },
+        }),
+      ).rejects.toThrow(/\[COLLISION\]/);
+    },
+  );
+
+  it('Astro renders on demand, hydrates each client directive, and reconnects after HMR disconnects', async ({
+    onTestFinished,
+  }) => {
+    const root = await project([
+      'astro',
+      '@astrojs/node',
+      '@astrojs/react',
+      'react',
+      'react-dom',
+      'vite',
+    ]);
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    await mkdir(join(root, 'src', 'pages'), { recursive: true });
+    const file = join(root, 'src', 'pages', 'index.astro');
+    const source = `---
 import * as PK from '~keywords/public';
 import Island from '../components/Island.jsx';
 const label = Astro.url.searchParams.get('label') || 'empty';
@@ -453,27 +456,27 @@ const payload = { [PK.${bridgeKey}]: label };
   button.addEventListener('click', () => { button.textContent = 'clicked'; });
 </script>
 </body></html>`;
-  const island = `import { useState } from 'react';
+    const island = `import { useState } from 'react';
 import * as PK from '~keywords/public';
 export default function Island({ id, payload }) {
   const [count, setCount] = useState(0);
   const counters = { [PK.${originalKey}]: count };
   return <button id={id} data-wire={PK.${originalKey}} data-bridge={payload[PK.${bridgeKey}]} onClick={() => setCount(count + 1)}>{counters[PK.${originalKey}]}</button>;
 }`;
-  await mkdir(join(root, 'src', 'components'));
-  const component = join(root, 'src', 'components', 'Island.jsx');
-  await writeFile(component, island);
-  await writeFile(file, source);
-  // Astro changes its CLI behavior under Vitest. Run the real server in an
-  // isolated process so middleware, file watching, and startup match users.
-  const env: NodeJS.ProcessEnv = {
-    ...process.env,
-    DO_NOT_TRACK: '1',
-    ASTRO_TELEMETRY_DISABLED: '1',
-  };
-  delete env.VITEST;
-  delete env.NODE_ENV;
-  const command = `
+    await mkdir(join(root, 'src', 'components'));
+    const component = join(root, 'src', 'components', 'Island.jsx');
+    await writeFile(component, island);
+    await writeFile(file, source);
+    // Astro changes its CLI behavior under Vitest. Run the real server in an
+    // isolated process so middleware, file watching, and startup match users.
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      DO_NOT_TRACK: '1',
+      ASTRO_TELEMETRY_DISABLED: '1',
+    };
+    delete env.VITEST;
+    delete env.NODE_ENV;
+    const command = `
     import { build, dev, preview } from 'astro';
     import node from '@astrojs/node';
     import react from '@astrojs/react';
@@ -500,149 +503,153 @@ export default function Island({ id, payload }) {
       process.once('SIGTERM', async () => { await server.stop(); process.exit(0); });
     }
   `;
-  const args = (mode: string) => [
-    '--input-type=module',
-    '--eval',
-    command,
-    mode,
-  ];
-  const start = async (mode: 'dev' | 'preview') => {
-    const child = spawn(process.execPath, args(mode), {
-      cwd: root,
-      env,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    const exited = once(child, 'exit');
-    const stop = async () => {
-      if (child.exitCode === null && child.signalCode === null) child.kill();
-      await exited;
-    };
-    onTestFinished(stop);
-    let output = '';
-    for (const stream of [child.stdout, child.stderr])
-      stream.on('data', (chunk: Buffer) => {
-        output += chunk.toString();
+    const args = (mode: string) => [
+      '--input-type=module',
+      '--eval',
+      command,
+      mode,
+    ];
+    const start = async (mode: 'dev' | 'preview') => {
+      const child = spawn(process.execPath, args(mode), {
+        cwd: root,
+        env,
+        stdio: ['ignore', 'pipe', 'pipe'],
       });
-    const listening =
-      mode === 'dev'
-        ? /ASTRO_TEST_PORT=([1-9]\d*)/
-        : /Server listening on http:\/\/127\.0\.0\.1:([1-9]\d*)/;
-    await expect.poll(() => output, { timeout: 15_000 }).toMatch(listening);
-    const port = listening.exec(output)![1];
-    return { base: `http://127.0.0.1:${port}`, stop };
-  };
-  const browser = await chromium.launch();
-  onTestFinished(() => browser.close(), 30_000);
-  const page = await browser.newPage();
-  const reconnect = await observeHmr(page);
-  onTestFinished(() => page.close());
-  const ssrPage = await browser.newPage({ javaScriptEnabled: false });
-  onTestFinished(() => ssrPage.close());
-  const errors: string[] = [];
-  page.on('pageerror', (error) => errors.push(error.message));
-  page.on('console', (message) => {
-    if (message.type() === 'error') errors.push(message.text());
-  });
-  const button = page.locator('#runtime');
-  const islandSelector = (name: string) => `#island-${name}`;
-  const rootOf = (name: string) =>
-    page.locator(`astro-island:has(${islandSelector(name)})`);
-  const verifyIslands = async (address: URL, token: string) => {
-    const label = address.searchParams.get('label');
-    await ssrPage.goto(address.href);
-    for (const name of ['load', 'idle', 'media', 'visible']) {
-      const island = ssrPage.locator(islandSelector(name));
-      expect(await island.getAttribute('data-wire')).toBe(token);
-      expect(await island.getAttribute('data-bridge')).toBe(label);
-    }
-    expect(await ssrPage.locator(islandSelector('only')).count()).toBe(0);
-    await page.setViewportSize({ width: 1100, height: 700 });
-    await page.goto(address.href);
-    const verify = async (name: string) => {
+      const exited = once(child, 'exit');
+      const stop = async () => {
+        if (child.exitCode === null && child.signalCode === null) child.kill();
+        await exited;
+      };
+      onTestFinished(stop);
+      let output = '';
+      for (const stream of [child.stdout, child.stderr])
+        stream.on('data', (chunk: Buffer) => {
+          output += chunk.toString();
+        });
+      const listening =
+        mode === 'dev'
+          ? /ASTRO_TEST_PORT=([1-9]\d*)/
+          : /Server listening on http:\/\/127\.0\.0\.1:([1-9]\d*)/;
+      await expect.poll(() => output, { timeout: 15_000 }).toMatch(listening);
+      const port = listening.exec(output)![1];
+      return { base: `http://127.0.0.1:${port}`, stop };
+    };
+    const browser = await chromium.launch();
+    onTestFinished(() => browser.close(), 30_000);
+    const page = await browser.newPage();
+    const reconnect = await observeHmr(page);
+    onTestFinished(() => page.close());
+    const ssrPage = await browser.newPage({ javaScriptEnabled: false });
+    onTestFinished(() => ssrPage.close());
+    const errors: string[] = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    page.on('console', (message) => {
+      if (message.type() === 'error') errors.push(message.text());
+    });
+    const button = page.locator('#runtime');
+    const islandSelector = (name: string) => `#island-${name}`;
+    const rootOf = (name: string) =>
+      page.locator(`astro-island:has(${islandSelector(name)})`);
+    const verifyIslands = async (address: URL, token: string) => {
+      const label = address.searchParams.get('label');
+      await ssrPage.goto(address.href);
+      for (const name of ['load', 'idle', 'media', 'visible']) {
+        const island = ssrPage.locator(islandSelector(name));
+        expect(await island.getAttribute('data-wire')).toBe(token);
+        expect(await island.getAttribute('data-bridge')).toBe(label);
+      }
+      expect(await ssrPage.locator(islandSelector('only')).count()).toBe(0);
+      await page.setViewportSize({ width: 1100, height: 700 });
+      await page.goto(address.href);
+      const verify = async (name: string) => {
+        await expect
+          .poll(
+            async () => {
+              expect(errors, name).toEqual([]);
+              return rootOf(name).getAttribute('ssr');
+            },
+            { timeout: 10_000 },
+          )
+          .toBeNull();
+        const islandButton = page.locator(islandSelector(name));
+        expect(await islandButton.getAttribute('data-wire')).toBe(token);
+        expect(await islandButton.getAttribute('data-bridge')).toBe(label);
+        await islandButton.click();
+        await expect.poll(() => islandButton.textContent()).toBe('1');
+      };
+      for (const name of ['load', 'idle', 'only']) await verify(name);
+      for (const name of ['media', 'visible'])
+        expect(await rootOf(name).getAttribute('ssr')).not.toBeNull();
+      await page.setViewportSize({ width: 650, height: 700 });
+      await verify('media');
+      await page.locator(islandSelector('visible')).scrollIntoViewIfNeeded();
+      await verify('visible');
+    };
+    const expectWire = async (key: string, development: boolean) => {
       await expect
-        .poll(
-          async () => {
-            expect(errors, name).toEqual([]);
-            return rootOf(name).getAttribute('ssr');
-          },
-          { timeout: 10_000 },
-        )
-        .toBeNull();
-      const islandButton = page.locator(islandSelector(name));
-      expect(await islandButton.getAttribute('data-wire')).toBe(token);
-      expect(await islandButton.getAttribute('data-bridge')).toBe(label);
+        .poll(() => button.getAttribute('data-client'), { timeout: 10_000 })
+        .toBe(wire(key, development));
+      expect(await button.getAttribute('data-server')).toBe(
+        wire(key, development),
+      );
+    };
+    const dev = await start('dev');
+    try {
+      const address = new URL('/?label=runtime', dev.base);
+      expect(await (await fetch(address)).text()).toContain(
+        wire(originalKey, true),
+      );
+      await verifyIslands(address, wire(originalKey, true));
+      await expectWire(originalKey, true);
+      await button.click();
+      expect(await button.textContent()).toBe('clicked');
+      await writeFile(file, source.replaceAll(originalKey, changedKey));
+      await expectWire(changedKey, true);
+      expect(await button.textContent()).toBe('runtime');
+      await page.locator('html').evaluate((html) => {
+        html.dataset.beforeDisconnect = 'true';
+      });
+      await reconnect();
+      await expectWire(changedKey, true);
+      expect(
+        await page.locator('html').getAttribute('data-before-disconnect'),
+      ).toBeNull();
+      const islandButton = page.locator(islandSelector('load'));
       await islandButton.click();
       await expect.poll(() => islandButton.textContent()).toBe('1');
-    };
-    for (const name of ['load', 'idle', 'only']) await verify(name);
-    for (const name of ['media', 'visible'])
-      expect(await rootOf(name).getAttribute('ssr')).not.toBeNull();
-    await page.setViewportSize({ width: 650, height: 700 });
-    await verify('media');
-    await page.locator(islandSelector('visible')).scrollIntoViewIfNeeded();
-    await verify('visible');
-  };
-  const expectWire = async (key: string, development: boolean) => {
-    await expect
-      .poll(() => button.getAttribute('data-client'), { timeout: 10_000 })
-      .toBe(wire(key, development));
-    expect(await button.getAttribute('data-server')).toBe(
-      wire(key, development),
+      await writeFile(
+        component,
+        island.replaceAll(originalKey, reconnectedKey),
+      );
+      await expect
+        .poll(() => islandButton.getAttribute('data-wire'), { timeout: 10_000 })
+        .toBe(wire(reconnectedKey, true));
+      expect(await (await fetch(address)).text()).toContain(
+        wire(reconnectedKey, true),
+      );
+      await page.goto('about:blank');
+    } finally {
+      await dev.stop();
+    }
+    execFileSync(process.execPath, args('build'), {
+      cwd: root,
+      env,
+      stdio: 'pipe',
+    });
+    await expectNoKeywordNames(join(root, 'dist'));
+    const { base } = await start('preview');
+    const response = await fetch(new URL('/?label=production', base));
+    const html = await response.text();
+    expect(html).toContain(wire(changedKey, false));
+    expect(html).not.toMatch(/~keywords|unplugin-keywords|componentWire/);
+    await verifyIslands(
+      new URL('/?label=production', base),
+      wire(reconnectedKey, false),
     );
-  };
-  const dev = await start('dev');
-  try {
-    const address = new URL('/?label=runtime', dev.base);
-    expect(await (await fetch(address)).text()).toContain(
-      wire(originalKey, true),
-    );
-    await verifyIslands(address, wire(originalKey, true));
-    await expectWire(originalKey, true);
+    await expectWire(changedKey, false);
+    expect(await button.textContent()).toBe('production');
     await button.click();
     expect(await button.textContent()).toBe('clicked');
-    await writeFile(file, source.replaceAll(originalKey, changedKey));
-    await expectWire(changedKey, true);
-    expect(await button.textContent()).toBe('runtime');
-    await page.locator('html').evaluate((html) => {
-      html.dataset.beforeDisconnect = 'true';
-    });
-    await reconnect();
-    await expectWire(changedKey, true);
-    expect(
-      await page.locator('html').getAttribute('data-before-disconnect'),
-    ).toBeNull();
-    const islandButton = page.locator(islandSelector('load'));
-    await islandButton.click();
-    await expect.poll(() => islandButton.textContent()).toBe('1');
-    await writeFile(component, island.replaceAll(originalKey, reconnectedKey));
-    await expect
-      .poll(() => islandButton.getAttribute('data-wire'), { timeout: 10_000 })
-      .toBe(wire(reconnectedKey, true));
-    expect(await (await fetch(address)).text()).toContain(
-      wire(reconnectedKey, true),
-    );
-    await page.goto('about:blank');
-  } finally {
-    await dev.stop();
-  }
-  execFileSync(process.execPath, args('build'), {
-    cwd: root,
-    env,
-    stdio: 'pipe',
+    expect(errors).toEqual([]);
   });
-  await expectNoKeywordNames(join(root, 'dist'));
-  const { base } = await start('preview');
-  const response = await fetch(new URL('/?label=production', base));
-  const html = await response.text();
-  expect(html).toContain(wire(changedKey, false));
-  expect(html).not.toMatch(/~keywords|unplugin-keywords|componentWire/);
-  await verifyIslands(
-    new URL('/?label=production', base),
-    wire(reconnectedKey, false),
-  );
-  await expectWire(changedKey, false);
-  expect(await button.textContent()).toBe('production');
-  await button.click();
-  expect(await button.textContent()).toBe('clicked');
-  expect(errors).toEqual([]);
 });

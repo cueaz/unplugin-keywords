@@ -56,7 +56,7 @@ async function workspace({ onTestFinished }: TestContext) {
   return { root, base, types, write, waitFor, start, errors };
 }
 
-describe('workspace watch', () => {
+describe('internal/workspace-watch', () => {
   it('keeps an existing publication intact when startup fails', async (ctx) => {
     const { root, write, types } = await workspace(ctx);
     await write('valid.ts', source('previous'));

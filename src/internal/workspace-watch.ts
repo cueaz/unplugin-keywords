@@ -14,7 +14,7 @@ import { getKeywordifiedPackages } from './discovery.js';
 import { readKeywordSource } from './extract-files.js';
 import { forEachInput, isMissing } from './io.js';
 import { namespaces } from './model.js';
-import { componentFile, sourceFile } from './source-id.js';
+import { COMPONENT_FILE, SOURCE_FILE } from './source-id.js';
 import {
   type IgnoreScope,
   ignored,
@@ -40,7 +40,7 @@ interface WatchOptions {
   onError: (error: unknown) => void;
 }
 
-export async function watchWorkspace({
+export const watchWorkspace = async ({
   selected,
   project,
   inventory,
@@ -49,7 +49,7 @@ export async function watchWorkspace({
   silent,
   signal,
   onError,
-}: WatchOptions): Promise<void> {
+}: WatchOptions): Promise<void> => {
   if (signal.aborted) return;
   const roots = new Set([
     project,
@@ -81,8 +81,8 @@ export async function watchWorkspace({
         name &&
         event === 'change' &&
         leaf !== '.gitignore' &&
-        !sourceFile.test(leaf) &&
-        !componentFile.test(leaf)
+        !SOURCE_FILE.test(leaf) &&
+        !COMPONENT_FILE.test(leaf)
       )
         return;
       pending.add(leaf === '.gitignore' ? dirname(file) : file);
@@ -170,7 +170,7 @@ export async function watchWorkspace({
       await scan({ directory: file, root, inherited });
     } else if (
       info?.isFile() &&
-      (sourceFile.test(file) || componentFile.test(file)) &&
+      (SOURCE_FILE.test(file) || COMPONENT_FILE.test(file)) &&
       !ignored(inherited, file, false)
     ) {
       await read(file);
@@ -227,4 +227,4 @@ export async function watchWorkspace({
     signal.removeEventListener('abort', notify);
     for (const entry of directories.values()) entry.watcher?.close();
   }
-}
+};

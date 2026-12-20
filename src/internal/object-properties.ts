@@ -135,11 +135,11 @@ const constantExpression = (path: NodePath): NodePath => {
 };
 
 // Use the same binding and wrapper rules for property keys and module boundaries.
-export function collectLocalExports<Key>(
+export const collectLocalExports = <Key>(
   program: NodePath<t.Program>,
   keys: ReadonlyMap<t.Node, Key>,
   publish: (name: string, key: Key) => void,
-) {
+) => {
   const forward = (name: string, value: NodePath) => {
     const key = keys.get(constantExpression(value).node);
     if (key) publish(name, key);
@@ -169,7 +169,7 @@ export function collectLocalExports<Key>(
       forward(t.isIdentifier(name) ? name.name : name.value, item.get('local'));
     }
   }
-}
+};
 
 // A data read cannot invalidate the source. Calls, writes, accessors and
 // unknown descriptors must still terminate the snapshot proof.

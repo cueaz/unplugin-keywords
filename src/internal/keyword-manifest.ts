@@ -5,19 +5,19 @@
  */
 
 import { KeywordError } from './diagnostics.js';
-import { maxLineCharacters, readLines } from './io.js';
+import { MAX_LINE_CHARACTERS, readLines } from './io.js';
 import {
   type KeywordInventory,
   type KeywordSnapshot,
   namespaces,
 } from './model.js';
 
-export const manifestSuffix = '.keywords.jsonl';
+export const MANIFEST_SUFFIX = '.keywords.jsonl';
 
-export async function mergeManifest(
+export const mergeManifest = async (
   file: string,
   inventory: KeywordInventory,
-): Promise<void> {
+): Promise<void> => {
   let lineNumber = 0;
   for await (const line of readLines(file)) {
     lineNumber++;
@@ -41,13 +41,13 @@ export async function mergeManifest(
       );
     }
   }
-}
+};
 
 export function* manifestText(keys: KeywordSnapshot): Generator<string> {
   for (const namespace of namespaces)
     for (const keyword of [...keys[namespace]].sort()) {
       const entry = JSON.stringify([namespace, keyword]);
-      if (entry.length > maxLineCharacters)
+      if (entry.length > MAX_LINE_CHARACTERS)
         throw new KeywordError(
           'INPUT_LIMIT',
           'A keyword manifest entry exceeds the text buffer budget.',

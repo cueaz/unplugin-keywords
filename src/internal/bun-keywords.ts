@@ -17,7 +17,10 @@ import {
   verifyExportMap,
 } from './output-guards.js';
 import type { SetupPlugin } from './registration.js';
-import { keywordVirtualId, type VirtualKeywords } from './virtual-keywords.js';
+import {
+  KEYWORD_VIRTUAL_ID,
+  type VirtualKeywords,
+} from './virtual-keywords.js';
 
 interface BunBuild {
   config: {
@@ -88,7 +91,7 @@ export const setupBunKeywords = (
   let completion: { ok: true } | { ok: false; error: unknown } | undefined;
 
   build.onLoad(
-    { filter: keywordVirtualId, namespace },
+    { filter: KEYWORD_VIRTUAL_ID, namespace },
     async ({ path, defer }) => {
       const route = keywords.virtualKeywords.get(path);
       if (!route) throw externalKeyword();

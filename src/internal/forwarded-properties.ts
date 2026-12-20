@@ -44,11 +44,11 @@ type Resolve = (
 
 // Record symbolic references once per reachable importer. No AST survives
 // this step, even for cyclic barrels that receive bindings in several waves.
-async function readLinks(
+const readLinks = async (
   id: string,
   module: ForwardedModule,
   resolve: Resolve,
-): Promise<Links | undefined> {
+): Promise<Links | undefined> => {
   const sources = new Map<string, string | undefined>();
   const exports = new Map<string, Reference>();
   const stars = new Set<string>();
@@ -181,16 +181,16 @@ async function readLinks(
   } catch (error) {
     throw sourceError(error, id);
   }
-}
+};
 
 // Follow actual host edges rather than guessing physical paths or treating
 // all imports with the same spelling as the same keyword.
-export async function checkForwardedProperties(
+export const checkForwardedProperties = async (
   plan: KeywordAllocation,
   roots: ReadonlyMap<string, Forwarded>,
   info: (id: string) => ForwardedModule | null,
   resolve: Resolve,
-) {
+) => {
   const bindings = new Map<string, Map<string, ObjectKeyword>>();
   const pending = new Set<string>();
   const changed = new Set<string>();
@@ -246,4 +246,4 @@ export async function checkForwardedProperties(
     if (objects.some((object) => object.keywords.length))
       plan.setObjectChecks(`\0forwarded:${id}`, { file: graph.file, objects });
   }
-}
+};

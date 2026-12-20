@@ -41,11 +41,11 @@ export const isMissing = (error: unknown): boolean =>
   )?.code === 'ENOENT';
 
 /** Each worker pulls its next input only after processing the current one. */
-export async function forEachInput<T>(
+export const forEachInput = async <T>(
   inputs: Iterable<T> | AsyncIterable<T>,
   visit: (input: T) => Promise<void>,
   concurrency = availableParallelism(),
-): Promise<void> {
+): Promise<void> => {
   if (!Number.isSafeInteger(concurrency) || concurrency < 1)
     throw new RangeError('Input concurrency must be a positive integer.');
   const iterator = (async function* () {
@@ -68,15 +68,15 @@ export async function forEachInput<T>(
     await iterator.return(undefined).catch(() => {});
     throw failure.reason;
   }
-}
+};
 
 let readingBytes = 0;
-export const readBufferBudget = 64 * 1024 * 1024;
+export const READ_BUFFER_BUDGET = 64 * 1024 * 1024;
 // A single line has to fit in memory even when the file is streamed.
-export const maxLineCharacters = readBufferBudget / 2;
+export const MAX_LINE_CHARACTERS = READ_BUFFER_BUDGET / 2;
 const readersWaiting: { bytes: number; resume: () => void }[] = [];
 const canRead = (bytes: number): boolean =>
-  readingBytes === 0 || readingBytes + bytes <= readBufferBudget;
+  readingBytes === 0 || readingBytes + bytes <= READ_BUFFER_BUDGET;
 
 const reserveReadBytes = (bytes: number): Promise<void> => {
   if (readersWaiting.length || !canRead(bytes))
@@ -142,7 +142,7 @@ export const readText = async (
         );
       if (
         skipUnmarkedLargeSource &&
-        current.size > readBufferBudget &&
+        current.size > READ_BUFFER_BUDGET &&
         !(await mightImportKeywords(handle, current.size))
       ) {
         const after = await handle.stat();
@@ -200,7 +200,7 @@ export const readText = async (
 
 export async function* readLines(file: string): AsyncGenerator<string> {
   const checkLength = (length: number): void => {
-    if (length > maxLineCharacters)
+    if (length > MAX_LINE_CHARACTERS)
       throw new KeywordError(
         'INPUT_LIMIT',
         'An input line exceeds the text buffer budget.',
@@ -343,16 +343,16 @@ const linkUnavailable = (error: unknown): boolean =>
 
 // Only callers holding the package publication lock may use recoverable
 // staging. A process can die before writing even the first payload byte.
-const stagePrefix = '.keywords-stage-';
-const stageMarker = '.unplugin-keywords-stage-v1';
+const STAGE_PREFIX = '.keywords-stage-';
+const STAGE_MARKER = '.unplugin-keywords-stage-v1';
 
-async function packageStage(directory: string) {
-  const stage = await mkdtemp(join(directory, stagePrefix));
-  await writeFile(join(stage, stageMarker), '', { flag: 'wx' });
+const packageStage = async (directory: string) => {
+  const stage = await mkdtemp(join(directory, STAGE_PREFIX));
+  await writeFile(join(stage, STAGE_MARKER), '', { flag: 'wx' });
   return stage;
-}
+};
 
-export async function discardInterruptedStages(directory: string) {
+export const discardInterruptedStages = async (directory: string) => {
   for (const entry of await readdir(directory, { withFileTypes: true })) {
     if (
       !entry.isDirectory() ||
@@ -363,24 +363,24 @@ export async function discardInterruptedStages(directory: string) {
     const files = await readdir(path, { withFileTypes: true });
     if (files.length) {
       if (
-        !files.some((item) => item.name === stageMarker && item.isFile()) ||
+        !files.some((item) => item.name === STAGE_MARKER && item.isFile()) ||
         !files.every(
           (item) =>
             item.isFile() &&
-            (item.name === stageMarker ||
+            (item.name === STAGE_MARKER ||
               /^(?:output|[0-9]+\.(?:next|previous))$/.test(item.name)),
         )
       )
         continue;
-      const marker = join(path, stageMarker);
+      const marker = join(path, STAGE_MARKER);
       if ((await lstat(marker)).size !== 0) continue;
       for (const item of files)
-        if (item.name !== stageMarker) await unlink(join(path, item.name));
+        if (item.name !== STAGE_MARKER) await unlink(join(path, item.name));
       await unlink(marker);
     }
     await rmdir(path);
   }
-}
+};
 
 /** A reader may keep referring to this content after the package is updated. */
 export const writeTextVersion = async (

@@ -20,7 +20,7 @@ import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import {
   forEachInput,
-  maxLineCharacters,
+  MAX_LINE_CHARACTERS,
   readLines,
   readText,
   writeText,
@@ -91,7 +91,7 @@ describe('internal/io', () => {
     onTestFinished(() => rm(root, { recursive: true, force: true }));
     const file = join(root, 'input');
     await writeFile(file, '');
-    await truncate(file, maxLineCharacters + 1);
+    await truncate(file, MAX_LINE_CHARACTERS + 1);
     await expect(readLines(file).next()).rejects.toMatchObject({
       code: 'INPUT_LIMIT',
       location: { file },

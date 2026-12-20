@@ -21,7 +21,10 @@ import {
   renderBinding,
 } from './modules.js';
 import { externalKeyword, isKeywordRequest } from './output-guards.js';
-import { keywordVirtualId, type VirtualKeywords } from './virtual-keywords.js';
+import {
+  KEYWORD_VIRTUAL_ID,
+  type VirtualKeywords,
+} from './virtual-keywords.js';
 
 interface NativeCompilation {
   children?: readonly NativeCompilation[];
@@ -308,7 +311,7 @@ export class NativeKeywordBuild {
           const modules = reachableModules(compilation, (target, request) => {
             // Graph dependencies retain the original specifier after resolution.
             let id = request;
-            if (!keywordVirtualId.test(request)) {
+            if (!KEYWORD_VIRTUAL_ID.test(request)) {
               if (!isKeywordRequest(request)) return;
               const route = parseKeywordBinding(request, this.isDev);
               if (!route) throw externalKeyword();
