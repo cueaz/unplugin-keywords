@@ -5,6 +5,7 @@
 set -euo pipefail
 
 if [[ ${1:-} == --fixture ]]; then
+  export GITHUB_RUN_ID=123 GITHUB_RUN_ATTEMPT=2
   export RELEASE_SHA=abc RELEASE_ID=42 GH_TOKEN=fixture GITHUB_REPOSITORY=owner/repo
   scenario=$2
   if [[ $OSTYPE == darwin* ]]; then
@@ -53,11 +54,24 @@ if [[ ${1:-} == --fixture ]]; then
         return
       fi
       jq -n --arg digest "sha256:$(sha256sum "$file" | cut -d ' ' -f1)" '{digest:$digest}'
+    elif [[ ${!#} == "https://registry.npmjs.org/unplugin-keywords/-/unplugin-keywords-${RELEASE_TAG#v}.tgz" ]]; then
+      if [[ $scenario == wrong-download ]]; then
+        echo wrong > published.tgz
+      else
+        cp unplugin-keywords.tgz published.tgz
+      fi
     elif [[ $scenario == unavailable ]]; then
       echo 503
-    elif [[ $scenario == new && $* == *http_code* ]]; then
+    elif [[ $* == *http_code* && ${!#} != *'?check=123-2' ]]; then
+      return 1
+    elif [[ $scenario == pending && $* != *http_code* ]]; then
+      return 22
+    elif [[ ( $scenario == new || $scenario == pending ) && $* == *http_code* ]]; then
       echo 404
     else
+      if [[ $scenario == new ]]; then
+        [[ ${!#} == *'?published=123-2' && $* == *--retry-all-errors* ]] || return 1
+      fi
       local actual
       actual="sha512-$(node -p "require('node:crypto').hash('sha512',require('node:fs').readFileSync('unplugin-keywords.tgz'),'base64')")"
       if [[ $scenario == npm-conflict ]]; then actual=wrong; fi
@@ -123,7 +137,7 @@ awk '/^  preflight:/ { promotion=1 }
      active && /^          / { print substr($0,11) }
      END { if (count != 4) exit 1 }' .github/workflows/release.yaml > "$root/steps"
 
-for scenario in new retry partial forbidden revision wrong-upload tag bazel archive unavailable npm-conflict asset-conflict upload-error; do
+for scenario in new retry partial pending forbidden wrong-download revision wrong-upload tag bazel archive unavailable npm-conflict asset-conflict upload-error; do
   dir="$root/$scenario"
   mkdir "$dir"
   cp "$1/unplugin-keywords.tgz" "$1/unplugin-keywords-bazel.tar.gz" "$dir/"
@@ -134,6 +148,7 @@ for scenario in new retry partial forbidden revision wrong-upload tag bazel arch
   echo "$scenario ($status) $events"
   case $scenario in
     new) [[ $status == 0 && $events == publish,upload,upload,complete ]] ;;
+    pending) [[ $status != 0 && $events == publish ]] ;;
     partial) [[ $status == 0 && $events == upload,complete ]] ;;
     wrong-upload) [[ $status != 0 && $events == upload ]] ;;
     retry) [[ $status == 0 && $events == complete ]] ;;

@@ -133,14 +133,20 @@ jobs:
           archive=unplugin-keywords.tgz
           url="https://registry.npmjs.org/unplugin-keywords/${RELEASE_TAG#v}"
           integrity="sha512-$(openssl dgst -sha512 -binary "$archive" | openssl base64 -A)"
-          status=$(curl -sS --max-time 30 -o metadata.json -w '%{http_code}' "$url")
+          # A cached pre-publication 404 must not trigger a second publish on retry.
+          status=$(curl -sS --max-time 30 -o metadata.json -w '%{http_code}' "$url?check=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT")
           if [[ "$status" == 404 ]]; then
             pnpm publish "$archive" --no-git-checks
-            curl -fsS --max-time 30 --retry 4 --retry-all-errors -o metadata.json "$url"
+            # Allow for registry replication and negative caching. Retry only reads.
+            curl -fsS --max-time 30 --retry 9 --retry-max-time 600 --retry-all-errors \
+              -o metadata.json "$url?published=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           elif [[ "$status" != 200 ]]; then
             exit 1
           fi
           jq -e --arg expected "$integrity" '.dist.integrity == $expected' metadata.json
+          curl -fsS --max-time 30 --retry 9 --retry-max-time 600 --retry-all-errors \
+            -o published.tgz "https://registry.npmjs.org/unplugin-keywords/-/unplugin-keywords-${RELEASE_TAG#v}.tgz"
+          cmp "$archive" published.tgz
 
   assets:
     needs: [prepare, verify, publish]
