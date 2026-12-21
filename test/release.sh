@@ -22,6 +22,8 @@ if [[ ${1:-} == --fixture ]]; then
   gh() {
     if [[ $* == *git/ref* ]]; then
       echo '{"object":{"type":"commit","sha":"abc"}}'
+    elif [[ $scenario == forbidden ]]; then
+      return 1
     elif [[ $* == *PATCH* ]]; then
       echo complete >> events
       echo '{"draft":false}'
@@ -76,13 +78,52 @@ script="$PWD/test/release.sh"
 root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT
 export RELEASE_TAG="v$(node -p "require('./package.json').version")"
+# Recovery must verify the draft, tag and main ancestry before running any build.
+awk '/^      - id: resume/ { resume=1 }
+     resume && /^        run: [|]$/ { active=1; next }
+     active && /^  verify:/ { exit }
+     active && /^          / { print substr($0,11) }' .github/workflows/release.yaml > "$root/resume"
+for scenario in valid published wrong-tag unrelated; do
+  status=0
+  (
+    cd "$root"
+    export GITHUB_REPOSITORY=owner/repo RELEASE_ID=42 GITHUB_SHA=main GITHUB_OUTPUT="$root/$scenario.outputs"
+    sha=$(printf '%040d' 1)
+    gh() {
+      local draft=true ref=$sha
+      case $2 in
+        */releases/42)
+          if [[ $scenario == published ]]; then draft=false; fi
+          jq -n --arg sha "$sha" --argjson draft "$draft" '{draft:$draft,prerelease:false,tag_name:"v3.0.0",target_commitish:$sha}' ;;
+        */git/ref/tags/v3.0.0)
+          if [[ $scenario == wrong-tag ]]; then ref=other; fi
+          jq -n --arg ref "$ref" '{object:{type:"commit",sha:$ref}}' ;;
+        */compare/"$sha"...main)
+          if [[ $scenario == unrelated ]]; then ref=other; fi
+          jq -n --arg ref "$ref" '{merge_base_commit:{sha:$ref}}' ;;
+        *) return 1 ;;
+      esac
+    }
+    export -f gh
+    export scenario sha
+    bash -euo pipefail resume
+  ) > "$root/$scenario.log" 2>&1 || status=$?
+  if [[ $scenario == valid ]]; then
+    [[ $status == 0 ]]
+    grep -qx 'tag_name=v3.0.0' "$root/$scenario.outputs"
+  else
+    [[ $status != 0 && ! -s "$root/$scenario.outputs" ]]
+  fi
+done
+
 # Require the verification, npm and asset shell sections to stay covered.
-awk '/^        run: [|]$/ { active=1; count++; next }
+awk '/^  preflight:/ { promotion=1 }
+     promotion && /^        run: [|]$/ { active=1; count++; next }
      /^        [^ ]/ || /^      -/ { active=0 }
      active && /^          / { print substr($0,11) }
-     END { if (count != 3) exit 1 }' .github/workflows/release.yaml > "$root/steps"
+     END { if (count != 4) exit 1 }' .github/workflows/release.yaml > "$root/steps"
 
-for scenario in new retry partial revision wrong-upload tag bazel archive unavailable npm-conflict asset-conflict upload-error; do
+for scenario in new retry partial forbidden revision wrong-upload tag bazel archive unavailable npm-conflict asset-conflict upload-error; do
   dir="$root/$scenario"
   mkdir "$dir"
   cp "$1/unplugin-keywords.tgz" "$1/unplugin-keywords-bazel.tar.gz" "$dir/"

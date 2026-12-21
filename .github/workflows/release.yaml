@@ -3,24 +3,53 @@ name: release
 on:
   push:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      release_id:
+        description: Resume a draft release by its numeric GitHub release ID
+        required: true
+        type: string
 
 permissions: {}
 
 jobs:
   prepare:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: write
       issues: write
       pull-requests: write
     outputs:
-      release_id: ${{ steps.release.outputs.id }}
-      created: ${{ steps.release.outputs.release_created }}
-      ref: ${{ steps.release.outputs.sha }}
-      tag: ${{ steps.release.outputs.tag_name }}
+      release_id: ${{ steps.resume.outputs.id || steps.release.outputs.id }}
+      created: ${{ steps.resume.outputs.id != '' || steps.release.outputs.release_created == 'true' }}
+      ref: ${{ steps.resume.outputs.sha || steps.release.outputs.sha }}
+      tag: ${{ steps.resume.outputs.tag_name || steps.release.outputs.tag_name }}
     steps:
       - uses: googleapis/release-please-action@668c1de704f17c706ec89857d41bc761a4835d9a # v5.0.2
         id: release
+        if: github.event_name == 'push'
+      - id: resume
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ inputs.release_id }}
+        shell: bash
+        run: |
+          [[ "$RELEASE_ID" =~ ^[0-9]+$ ]]
+          repo="repos/$GITHUB_REPOSITORY"
+          gh api "$repo/releases/$RELEASE_ID" > release.json
+          jq -e '.draft and (.prerelease | not)' release.json
+          tag=$(jq -er '.tag_name' release.json)
+          sha=$(jq -er '.target_commitish' release.json)
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$sha" =~ ^[a-f0-9]{40}$ ]]
+          gh api "$repo/git/ref/tags/$tag" |
+            jq -e --arg sha "$sha" '.object.type == "commit" and .object.sha == $sha'
+          gh api "$repo/compare/$sha...$GITHUB_SHA" |
+            jq -e --arg sha "$sha" '.merge_base_commit.sha == $sha'
+          echo "id=$RELEASE_ID" >> "$GITHUB_OUTPUT"
+          echo "tag_name=$tag" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
   verify:
     needs: prepare
@@ -31,25 +60,18 @@ jobs:
     with:
       ref: ${{ needs.prepare.outputs.ref }}
 
-  publish:
+  # Draft releases require write access. Keep that permission out of the npm job.
+  preflight:
     needs: [prepare, verify]
     runs-on: ubuntu-latest
     permissions:
-      contents: read
-      id-token: write
+      contents: write
     env: &identity
       RELEASE_SHA: ${{ needs.prepare.outputs.ref }}
       RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
       RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
       DIGEST: ${{ needs.verify.outputs.digest }}
     steps:
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        with:
-          version: ${{ needs.verify.outputs.pnpm }}
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: ${{ needs.verify.outputs.node }}
-          package-manager-cache: false
       - &download
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -72,6 +94,12 @@ jobs:
             jq -e '.name == "unplugin-keywords" and ("v" + .version) == env.RELEASE_TAG and (has("scripts") | not) and (has("publishConfig") | not)'
           gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG" |
             jq -e '.object.type == "commit" and .object.sha == env.RELEASE_SHA'
+      - &draft
+        working-directory: ${{ runner.temp }}/candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
           gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" > release.json
           jq -e '.tag_name == env.RELEASE_TAG and .target_commitish == env.RELEASE_SHA' release.json
           archive=unplugin-keywords-bazel.tar.gz
@@ -81,6 +109,24 @@ jobs:
             jq -e --arg name "$file" --arg digest "$digest" \
               'all(.assets[] | select(.name == $name); .digest == $digest)' release.json
           done
+
+  publish:
+    needs: [prepare, verify, preflight]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    env: *identity
+    steps:
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: ${{ needs.verify.outputs.pnpm }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ needs.verify.outputs.node }}
+          package-manager-cache: false
+      - *download
+      - *verify
       - working-directory: ${{ runner.temp }}/candidate
         shell: bash
         run: |
@@ -105,6 +151,7 @@ jobs:
     steps:
       - *download
       - *verify
+      - *draft
       - working-directory: ${{ runner.temp }}/candidate
         env:
           GH_TOKEN: ${{ github.token }}
