@@ -19,31 +19,38 @@ export const writeBazelConfig = async (
   base: string,
   metadata: string,
   declaration: boolean,
-  { options, projectReferences }: ParsedCommandLine,
+  {
+    options,
+    projectReferences,
+  }: Pick<ParsedCommandLine, 'options' | 'projectReferences'>,
 ): Promise<void> => {
   const outputRoot = path.dirname(path.resolve(output));
   const baseFile = path.resolve(base);
-  // The config response serializes this path metadata in its raw options.
-  const { baseUrl, pathsBasePath }: RawCompilerOptions = options;
-  // An explicit baseUrl remains inherited. Otherwise adding paths to this
-  // config changes the base to the generated file, so relocate old aliases.
+  const { baseUrl }: RawCompilerOptions = options;
   const destination = baseUrl ?? outputRoot;
-  const source = baseUrl ?? pathsBasePath ?? path.dirname(baseFile);
+  // TypeScript serializes the declaring config's directory but omits it
+  // from the public type. Never guess the origin of an inherited alias.
+  const source =
+    baseUrl ?? ('pathsBasePath' in options ? options.pathsBasePath : undefined);
   const managedAliases = /^(?:~keywords(?:$|\/)|~keywords-internal(?:$|\/))/;
-  for (const alias of Object.keys(options.paths ?? {})) {
+  const paths = new Map<string, string[]>();
+  for (const [alias, entries] of Object.entries(options.paths ?? {})) {
     if (managedAliases.test(alias))
       throw new Error(
         `The Bazel library already defines the managed alias ${alias}.`,
       );
-  }
-  const paths = new Map(
-    Object.entries(options.paths ?? {}).map(([alias, entries]) => [
+    paths.set(
       alias,
-      entries.map((entry) =>
-        relativePath(destination, path.resolve(source, entry)),
-      ),
-    ]),
-  );
+      entries.map((entry) => {
+        if (path.isAbsolute(entry)) return relativePath(destination, entry);
+        if (typeof source !== 'string' || !path.isAbsolute(source))
+          throw new Error(
+            `TypeScript did not report the base directory for paths alias ${alias} in ${base}.`,
+          );
+        return relativePath(destination, path.resolve(source, entry));
+      }),
+    );
+  }
   for (const [name, file] of declarationAliases) {
     paths.set(name, [
       relativePath(destination, path.resolve(path.dirname(metadata), file)),
