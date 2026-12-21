@@ -1,5 +1,16 @@
 # Changelog
 
+## [3.0.0](https://github.com/cueaz/unplugin-keywords/compare/v2.18.0...v3.0.0) (2026-12-21)
+
+
+### ⚠ BREAKING CHANGES
+
+* Public tokens now use nine characters. Upgrade producers and consumers together and migrate persisted keys. The esbuild, Farm, and Unloader adapters are removed. See MIGRATION.md for runtime requirements, declaration generation, and the new map format.
+
+### Features
+
+* add bazel integration and harden keyword builds ([#206](https://github.com/cueaz/unplugin-keywords/issues/206)) ([3aaa78f](https://github.com/cueaz/unplugin-keywords/commit/3aaa78f800d42d13791e94b97db02b62a84dccf2))
+
 ## [2.18.0](https://github.com/cueaz/unplugin-keywords/compare/v2.17.1...v2.18.0) (2026-07-22)
 
 
