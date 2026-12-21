@@ -5,10 +5,69 @@
  */
 
 import blacklist from 'virtual:blacklist';
-import { describe, expect, it } from 'vitest';
-import { createCounter, createHasher } from '../../src/internal/hash.js';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  createCounter,
+  createHasher,
+  publicTokenFromDigest,
+} from '../../src/internal/hash.js';
 
 describe('internal/hash', () => {
+  it.each(['a\0', '\uD800'])(
+    'rejects ambiguous seeds at both API entry points',
+    (secret) => {
+      expect(() => createHasher(secret)).toThrow(/INVALID_OPTIONS/);
+      expect(() => createCounter(secret)).toThrow(/INVALID_OPTIONS/);
+    },
+  );
+  it('matches independent vectors for UTF-8 inputs and nine base62 digits', () => {
+    // Vectors calculated independently with Python hmac and integer divmod.
+    expect(createHasher('fixture-key')('field')).toBe('b4XjqtKvT');
+    expect(createHasher('fixture-key')('a\0b')).toBe('XWeTb3Pek');
+    expect(createHasher('🔑')('🚀')).toBe('LPBYPTvxS');
+    expect(createHasher('')('')).toBe('BeuaFSf1n');
+  });
+
+  it('keeps public tokens stable when the build-time browser reservations change', () => {
+    const isReserved = blacklist.has.bind(blacklist);
+    const reservations = vi
+      .spyOn(blacklist, 'has')
+      .mockImplementation(
+        (token) => token === 'b4XjqtKvT' || isReserved(token),
+      );
+    try {
+      expect(createHasher('fixture-key')('field')).toBe('b4XjqtKvT');
+    } finally {
+      reservations.mockRestore();
+    }
+  });
+
+  it.each([
+    ['prototype', '4a60a9a2230f9f164cd52234943', 'b4XjqtKvT'],
+    ['undefined', '4a60a9a2230f9f0a037d75e6f20', 'b4XjqtKvT'],
+    [
+      'arguments and prototype',
+      'bb81faa40bdf62652a93bdb63bae0be728859344',
+      'b4XjqtKvT',
+    ],
+    ['prototype with no upper digits', '2c38c7e1b7543', 'aaaaaaaaa'],
+  ])('skips %s in the public token alphabet', (_name, digest, expected) => {
+    // Independently encoded mixed-radix digits, with the first token at the low end.
+    const token = publicTokenFromDigest(digest);
+    expect(token).toBe(expected);
+    const fixture = class {
+      label = 2;
+
+      static [token]() {
+        return 1;
+      }
+    };
+    const method = Object.getOwnPropertyDescriptor(fixture, token)?.value;
+    expect(typeof method).toBe('function');
+    expect(method()).toBe(1);
+    expect(new fixture().label).toBe(2);
+  });
+
   describe('blacklist coverage', () => {
     it('contains dangerous Promise and Object serialization hooks', () => {
       const dangerousKeys = [
@@ -83,23 +142,15 @@ describe('internal/hash', () => {
 
       // 1. Empty string input
       const emptyHash = hasher('');
-      expect(emptyHash.length).toBe(7);
+      expect(emptyHash.length).toBe(9);
 
       // 2. Extremely long string input
       const longInput = 'A'.repeat(10000);
       const longHash = hasher(longInput);
-      expect(longHash.length).toBe(7);
+      expect(longHash.length).toBe(9);
 
       // 3. Force a hash collision check with different parameters
       expect(emptyHash).not.toBe(longHash);
-    });
-
-    it('never generates a blacklisted identifier', () => {
-      const hasher = createHasher('blacklist-key');
-      for (let i = 0; i < 1000; i++) {
-        const hash = hasher(`bl_${i}`);
-        expect(blacklist.has(hash)).toBe(false);
-      }
     });
   });
 

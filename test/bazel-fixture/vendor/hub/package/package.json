@@ -1,0 +1,9 @@
+{
+  "name": "fixture-hub",
+  "version": "1.0.0",
+  "keywordified": true,
+  "types": "./index.d.ts",
+  "dependencies": {
+    "fixture-back": "file:back.tgz"
+  }
+}

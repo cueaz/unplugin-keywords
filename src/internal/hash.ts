@@ -7,53 +7,82 @@
 import { createHmac, hkdfSync } from 'node:crypto';
 import blacklist from 'virtual:blacklist';
 import {
-  HASH_LENGTH,
+  PUBLIC_TOKEN_LENGTH,
+  TOKEN_INITIAL_ALPHABET,
   VIRTUAL_MODULE_ID,
-  VIRTUAL_PUBLIC_MODULE_ID,
 } from './constants.js';
+import { KeywordError } from './diagnostics.js';
+import { validSecret } from './options.js';
 
-const ALPHA_CHARS = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ';
-const BASE62_CHARS = `${ALPHA_CHARS}0123456789`;
+const checkSeed = (secret: string) => {
+  if (!validSecret(secret))
+    throw new KeywordError(
+      'INVALID_OPTIONS',
+      'Expected a well-formed string secret without NUL characters.',
+    );
+};
 
-const ALPHA_LEN = BigInt(ALPHA_CHARS.length); // 52n
+const BASE62_CHARS = `${TOKEN_INITIAL_ALPHABET}0123456789`;
+
+const ALPHA_LEN = BigInt(TOKEN_INITIAL_ALPHABET.length); // 52n
 const BASE62_LEN = BigInt(BASE62_CHARS.length); // 62n
 
 export type Hasher = (input: string) => string;
 
-// Format: [1 Alpha] + [N Base62]
-export const createHasher = (secret: string): Hasher => {
-  const base62TailLength = HASH_LENGTH - 1;
+export const keywordDigest = (
+  secret: string,
+  domain: string,
+  input: string,
+): string =>
+  createHmac('sha256', secret)
+    .update(domain)
+    .update('\0')
+    .update(input)
+    .digest('hex');
 
-  const cache = new Map<string, string>();
-  return (input) => {
-    if (cache.has(input)) {
-      return cache.get(input)!;
+export const canUseLocalToken = (token: string): boolean =>
+  token.length !== PUBLIC_TOKEN_LENGTH && !blacklist.has(token);
+
+export const localTokenPrefixes = (digest: string): (() => string) => {
+  let entropy = BigInt(`0x${digest}`);
+  let prefix = '';
+  return () => {
+    const alphabet = prefix ? BASE62_CHARS : TOKEN_INITIAL_ALPHABET;
+    const radix = prefix ? BASE62_LEN : ALPHA_LEN;
+    prefix += alphabet[Number(entropy % radix)];
+    entropy /= radix;
+    return prefix;
+  };
+};
+
+export const publicTokenFromDigest = (digest: string): string => {
+  let entropy = BigInt(`0x${digest}`);
+  let token: string;
+  do {
+    token = TOKEN_INITIAL_ALPHABET[Number(entropy % ALPHA_LEN)]!;
+    entropy /= ALPHA_LEN;
+    for (let position = 1; position < PUBLIC_TOKEN_LENGTH; position++) {
+      token += BASE62_CHARS[Number(entropy % BASE62_LEN)];
+      entropy /= BASE62_LEN;
     }
+    // Classes forbid a static prototype, functions inherit a throwing
+    // arguments accessor, and the global undefined property is read-only.
+  } while (
+    token === 'prototype' ||
+    token === 'arguments' ||
+    token === 'undefined'
+  );
+  return token;
+};
 
-    const info = VIRTUAL_PUBLIC_MODULE_ID;
-    let retry = 0;
-    let result: string;
-
-    do {
-      const r = retry.toString();
-      retry++;
-      const payload = `${info.length}:${info}|${input.length}:${input}|${r.length}:${r}`;
-      const hasher = createHmac('sha256', secret);
-      const buffer = hasher.update(payload).digest('hex');
-
-      let entropy = BigInt(`0x${buffer}`);
-      result = '';
-
-      result += ALPHA_CHARS[Number(entropy % ALPHA_LEN)];
-      entropy /= ALPHA_LEN;
-      for (let i = 0; i < base62TailLength; i++) {
-        result += BASE62_CHARS[Number(entropy % BASE62_LEN)];
-        entropy /= BASE62_LEN;
-      }
-    } while (blacklist.has(result));
-
-    cache.set(input, result);
-    return result;
+export const createHasher = (secret: string): Hasher => {
+  checkSeed(secret);
+  return (input) => {
+    const digest = createHmac('sha256', secret)
+      .update('unplugin-keywords/public/v3\0')
+      .update(input)
+      .digest('hex');
+    return publicTokenFromDigest(digest);
   };
 };
 
@@ -79,8 +108,11 @@ const shuffle = (str: string, secret: string, salt: string): string => {
   return arr.join('');
 };
 
-export const createCounter = (secret: string): Hasher => {
-  const shuffledAlpha = shuffle(ALPHA_CHARS, secret, 'pos-0');
+export const createTokenSequence = (
+  secret: string,
+  occupied: (token: string) => boolean = () => false,
+): (() => string) => {
+  const shuffledAlpha = shuffle(TOKEN_INITIAL_ALPHABET, secret, 'pos-0');
 
   const base62Shuffles: string[] = [];
   const getBase62Shuffle = (pos: number) => {
@@ -93,12 +125,7 @@ export const createCounter = (secret: string): Hasher => {
   };
 
   let index = 0;
-  const cache = new Map<string, string>();
-  return (input) => {
-    if (cache.has(input)) {
-      return cache.get(input)!;
-    }
-
+  return () => {
     let result: string;
     do {
       result = '';
@@ -116,9 +143,23 @@ export const createCounter = (secret: string): Hasher => {
         result += shuffledBase62[current % shuffledBase62.length];
         current = Math.floor(current / shuffledBase62.length);
       }
-    } while (blacklist.has(result));
+    } while (blacklist.has(result) || occupied(result));
 
-    cache.set(input, result);
     return result;
+  };
+};
+export const createCounter = (
+  secret: string,
+  occupied?: (token: string) => boolean,
+): Hasher => {
+  checkSeed(secret);
+  const next = createTokenSequence(secret, occupied);
+  const values = new Map<string, string>();
+  return (input) => {
+    const previous = values.get(input);
+    if (previous !== undefined) return previous;
+    const token = next();
+    values.set(input, token);
+    return token;
   };
 };

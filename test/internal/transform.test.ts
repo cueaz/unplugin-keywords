@@ -8,10 +8,123 @@ import { describe, expect, it } from 'vitest';
 import {
   extractKeywords,
   transformCode,
+  transformDevelopmentCode,
+  transformWithBindings,
 } from '../../src/internal/transform.js';
 
 describe('internal/transform', () => {
+  it('invalidates mutable copy proofs on direct eval and keeps CommonJS validation', () => {
+    const source =
+      "import * as K from '~keywords';const a={q:1};eval('void 0');export default {...a,[K.x]:2}";
+    expect(
+      transformWithBindings(source, 'entry.js')?.objectChecks,
+    ).toBeUndefined();
+    expect(
+      transformWithBindings(source.replace('eval', 'log'), 'entry.js')
+        ?.objectChecks,
+    ).toBeDefined();
+    expect(() =>
+      transformWithBindings(`${source};require('~keywords')`, 'entry.js'),
+    ).toThrow(/CommonJS/);
+  });
+  it('uses the same runtime bindings in both modes and keeps type-only keys in declarations', () => {
+    const source = `
+      import * as K from '~keywords';
+      import * as TypeNamespace from '~keywords';
+      import { "fixed" as unused } from '~keywords/raw';
+      import { wire as contract } from '~keywords/public';
+      import type { explicit } from '~keywords/raw';
+      type TypeKeys = { [TypeNamespace.typeField]: typeof explicit };
+      export type { TypeKeys };
+      export const value = { [K.field]: contract };
+      export { rawValue as publicName } from '~keywords/raw';
+    `;
+    const dev = transformDevelopmentCode(source, 'entry.ts')!;
+    const prod = transformWithBindings(source, 'entry.ts')!;
+    const expected = {
+      local: new Set(['field']),
+      public: new Set(['wire']),
+      raw: new Set(['rawValue']),
+    };
+    expect(dev.runtimeKeywords).toEqual(expected);
+    expect(prod.runtimeKeywords).toEqual(expected);
+    expect(dev.keywords.local).toContain('typeField');
+    expect(prod.keywords.raw).toContain('fixed');
+    expect(dev.code).toContain('K.field');
+    expect(dev.code).not.toContain('as unused');
+    expect(dev.code).toContain('import type * as TypeNamespace from');
+    expect(prod.code).toMatch(/import type .*typeField/);
+  });
+
   describe('transformCode', () => {
+    it.each([
+      ['import * as K from "~keywords";', 'K.foo.bar'],
+      ['import { foo } from "~keywords";', 'foo.bar'],
+    ])('rejects nested JSX members of a keyword string', (declaration, tag) => {
+      const code = `${declaration} export const element = <${tag} />;`;
+      expect(() => transformCode(code, 'entry.tsx')).toThrow(
+        '[UNSUPPORTED_SYNTAX]',
+      );
+      expect(() => transformDevelopmentCode(code, 'entry.tsx')).toThrow(
+        '[UNSUPPORTED_SYNTAX]',
+      );
+    });
+
+    it('recognizes JSX in a JavaScript source file', () => {
+      const result = transformCode(
+        "import * as K from '~keywords'; export const view = <div title={K.caption} />;",
+        'entry.js',
+      );
+      expect(result?.keywords.local).toEqual(new Set(['caption']));
+    });
+
+    it.each([
+      'export @decorate class Example { [K.field] = 1; }',
+      'export class Example { [K.field](@decorate value: string) { return value; } }',
+    ])('accepts standard and legacy TypeScript decorators (%s)', (source) => {
+      const result = transformCode(
+        `import * as K from '~keywords'; ${source}`,
+        'entry.ts',
+      );
+      expect(result?.keywords.local).toEqual(new Set(['field']));
+      expect(result?.code).toContain('@decorate');
+    });
+
+    it.each([
+      'K.a! = "changed"',
+      '(K.a as string) ??= "changed"',
+      '({ field: K.a! } = source)',
+      '[a!] = source',
+      'for ((K.a as string) of source) {}',
+      'delete K.a!',
+      '(a as string)++',
+    ])(
+      'rejects writes through transparent TypeScript wrappers (%s)',
+      (statement) => {
+        const code = `import * as K from '~keywords'; import { a } from '~keywords/raw'; ${statement};`;
+        expect(() => transformCode(code, 'entry.ts')).toThrow(
+          '[KEYWORD_WRITE]',
+        );
+      },
+    );
+
+    it('extracts type-only computed properties without treating reads as writes', () => {
+      const result = transformCode(
+        `import type * as K from '~keywords';
+         export const a = {} as { [K.asserted]: 1 };
+         export const b = { fixed: 1 } satisfies { [K.checked]?: 1; fixed: number };
+         export const c = new Map<{ [K.argument]: 1 }, number>();
+         export function d<T extends { [K.constraint]: 1 }>(value: T) { return value; }
+         declare class Base<T> {}
+         export class E extends Base<{ [K.extended]: 1 }> {}`,
+        'entry.ts',
+      );
+      expect(result?.keywords.local).toEqual(
+        new Set(['asserted', 'checked', 'argument', 'constraint', 'extended']),
+      );
+      expect(result?.code).toContain("import type * as K from '~keywords';");
+    });
+
     it('transforms named imports', () => {
       const code = `
         import { abc, 'kebab-case' as kebab } from '~keywords';
@@ -24,12 +137,12 @@ describe('internal/transform', () => {
         raw: new Set(),
       });
       expect(result?.code).toContain(
-        'import _$abc from "~keywords-internal/_/abc";',
+        'import _v from "~keywords-internal/_/abc";',
       );
       expect(result?.code).toContain(
-        'import _$kebab$002dcase from "~keywords-internal/_/kebab$002dcase";',
+        'import _v2 from "~keywords-internal/_/kebab$002dcase";',
       );
-      expect(result?.code).toContain('console.log(_$abc, _$kebab$002dcase);');
+      expect(result?.code).toContain('console.log(_v, _v2);');
     });
 
     it('transforms default import', () => {
@@ -44,9 +157,9 @@ describe('internal/transform', () => {
         raw: new Set(),
       });
       expect(result?.code).toContain(
-        'import _$default from "~keywords-internal/_/default";',
+        'import _v from "~keywords-internal/_/default";',
       );
-      expect(result?.code).toContain('console.log(_$default);');
+      expect(result?.code).toContain('console.log(_v);');
     });
 
     it('transforms namespace imports and member accesses', () => {
@@ -62,13 +175,13 @@ describe('internal/transform', () => {
         raw: new Set(),
       });
       expect(result?.code).toContain(
-        'import _$abc from "~keywords-internal/_/abc";',
+        'import _v from "~keywords-internal/_/abc";',
       );
       expect(result?.code).toContain(
-        'import _$sec$002dwer from "~keywords-internal/_/sec$002dwer";',
+        'import _v2 from "~keywords-internal/_/sec$002dwer";',
       );
-      expect(result?.code).toContain('console.log(_$abc);');
-      expect(result?.code).toContain('console.log(_$sec$002dwer);');
+      expect(result?.code).toContain('console.log(_v);');
+      expect(result?.code).toContain('console.log(_v2);');
       expect(result?.code).not.toContain('A.abc');
     });
 
@@ -84,9 +197,9 @@ describe('internal/transform', () => {
         raw: new Set(),
       });
       expect(result?.code).toContain(
-        'import _$sec$002dwer from "~keywords-internal/_/sec$002dwer";',
+        'import _v from "~keywords-internal/_/sec$002dwer";',
       );
-      expect(result?.code).toContain('console.log(_$sec$002dwer);');
+      expect(result?.code).toContain('console.log(_v);');
     });
 
     it('transforms JSX elements', () => {
@@ -101,9 +214,7 @@ describe('internal/transform', () => {
         public: new Set(),
         raw: new Set(),
       });
-      expect(result?.code).toContain(
-        '<_$Component><_$Abc /><div /></_$Component>',
-      );
+      expect(result?.code).toContain('<_v><_v2 /><div /></_v>');
     });
 
     it('transforms TypeScript types (value space only)', () => {
@@ -136,22 +247,16 @@ describe('internal/transform', () => {
         raw: new Set(),
       });
       expect(result?.code).toContain('interface Abc {}');
-      expect(result?.code).toContain('let x: typeof _$myType;');
+      expect(result?.code).toContain('let x: typeof _v;');
       expect(result?.code).toContain('let y: A.myType;');
       expect(result?.code).toContain('type T0 = Abc;');
-      expect(result?.code).toContain('type T1 = typeof _$Abc;');
-      expect(result?.code).toContain(
-        'type T2 = typeof _$my$002dindexed$002dtype;',
-      );
+      expect(result?.code).toContain('type T1 = typeof _v3;');
+      expect(result?.code).toContain('type T2 = typeof _v2;');
       expect(result?.code).toContain('type T3 = A.myType;');
-      expect(result?.code).toContain(
-        'type T4 = typeof _$my$002dtemplate$002dindexed$002dtype;',
-      );
-      expect(result?.code).toContain('[_$Abc]: typeof _$Abc;');
-      expect(result?.code).toContain('[_$myType]: A.myType;');
-      expect(result?.code).toContain(
-        "[_$my$002dindexed$002dtype]: A['my-indexed-type'];",
-      );
+      expect(result?.code).toContain('type T4 = typeof _v4;');
+      expect(result?.code).toContain('[_v3]: typeof _v3;');
+      expect(result?.code).toContain('[_v]: A.myType;');
+      expect(result?.code).toContain("[_v2]: A['my-indexed-type'];");
     });
 
     it('parses generic arrow functions in pure TS correctly (TS vs TSX)', () => {
@@ -169,10 +274,10 @@ describe('internal/transform', () => {
         raw: new Set(),
       });
       expect(result?.code).toContain(
-        'import _$abc from "~keywords-internal/_/abc";',
+        'import _v from "~keywords-internal/_/abc";',
       );
       expect(result?.code).toContain('const func = <T = Element,>() => {');
-      expect(result?.code).toContain('return _$abc as T;');
+      expect(result?.code).toContain('return _v as T;');
     });
 
     it('transforms re-exports', () => {
@@ -191,6 +296,16 @@ describe('internal/transform', () => {
       expect(result?.code).toContain(
         'export { default as myHyphen } from "~keywords-internal/_/hyphen$002dexport";',
       );
+    });
+
+    it('preserves type-only local re-exports of keyword bindings', () => {
+      const result = transformCode(
+        "import type { label } from '~keywords'; export type { label };",
+        'test.ts',
+      );
+      expect(result?.keywords.local).toEqual(new Set(['label']));
+      expect(result?.code).toContain("import type { label } from '~keywords';");
+      expect(result?.code).toContain('export type { label };');
     });
 
     it('protects against local scope shadowing', () => {
@@ -213,15 +328,18 @@ describe('internal/transform', () => {
       expect(result?.code).toContain("console.log(A['sec-wer']);");
     });
 
-    it('protects against top-level identifier collision using Uids', () => {
+    it('avoids collisions with top-level and nested bindings', () => {
       const code = `
         import { abc } from '~keywords';
-        const _$abc = 'colliding var';
-        console.log(abc, _$abc);
+        const _v = 'top level';
+        function log(_v2) {
+          console.log(abc, _v, _v2);
+        }
+        log('nested');
       `;
       const result = transformCode(code, 'test.js');
-      expect(result?.code).not.toContain('import _$abc from');
-      expect(result?.code).toContain("const _$abc = 'colliding var';");
+      expect(result?.code).toContain('import _v3 from ');
+      expect(result?.code).toContain('console.log(_v3, _v, _v2);');
     });
 
     it('handles hoisted imports (usage before declaration)', () => {
@@ -236,12 +354,12 @@ describe('internal/transform', () => {
         public: new Set(),
         raw: new Set(),
       });
-      expect(result?.code).toContain('console.log(_$abc, _$kebab$002dcase);');
+      expect(result?.code).toContain('console.log(_v, _v2);');
       expect(result?.code).toContain(
-        'import _$abc from "~keywords-internal/_/abc";',
+        'import _v from "~keywords-internal/_/abc";',
       );
       expect(result?.code).toContain(
-        'import _$kebab$002dcase from "~keywords-internal/_/kebab$002dcase";',
+        'import _v2 from "~keywords-internal/_/kebab$002dcase";',
       );
     });
     it('does not transform unrelated object properties or keys', () => {
@@ -252,7 +370,7 @@ describe('internal/transform', () => {
       `;
       const result = transformCode(code, 'test.js');
       expect(result?.code).toContain('abc: 1,');
-      expect(result?.code).toContain('c: _$abc');
+      expect(result?.code).toContain('c: _v');
       expect(result?.code).toContain('console.log(obj.abc);');
     });
 
@@ -268,9 +386,9 @@ describe('internal/transform', () => {
         raw: new Set(),
       });
       expect(result?.code).toContain(
-        'import _$_source from "~keywords-internal/public/_/_source";',
+        'import _v from "~keywords-internal/public/_/_source";',
       );
-      expect(result?.code).toContain('console.log(_$_source);');
+      expect(result?.code).toContain('console.log(_v);');
     });
 
     it('transforms raw imports', () => {
@@ -285,16 +403,52 @@ describe('internal/transform', () => {
         raw: new Set(['function', 'object']),
       });
       expect(result?.code).toContain(
-        'import _$function from "~keywords-internal/raw/_/function";',
+        'import _v from "~keywords-internal/raw/_/function";',
       );
       expect(result?.code).toContain(
-        'import _$object from "~keywords-internal/raw/_/object";',
+        'import _v2 from "~keywords-internal/raw/_/object";',
       );
-      expect(result?.code).toContain('console.log(_$function, _$object);');
+      expect(result?.code).toContain('console.log(_v, _v2);');
     });
   });
 
   describe('extractKeywords', () => {
+    it('keeps imports and type queries scoped to their declared modules', () => {
+      const code = `
+        declare module 'first' {
+          import * as K from '~keywords';
+          export interface Entry { [K.privateField]: typeof K.localValue; }
+        }
+        declare module 'second' {
+          import * as K from '~keywords/public';
+          export interface Entry { [K.publicField]: typeof K.publicValue; }
+        }
+      `;
+      const extracted = extractKeywords(code, 'entry.d.ts');
+      expect(extracted?.local).toEqual(new Set(['privateField', 'localValue']));
+      expect(extracted?.public).toEqual(
+        new Set(['publicField', 'publicValue']),
+      );
+    });
+    it('inventories computed properties and methods inside declaration annotations', () => {
+      const code = `
+        import type * as K from '~keywords';
+        import type * as PK from '~keywords/public';
+        import type * as RK from '~keywords/raw';
+        export declare const value: {
+          readonly [K.HTML]: 1;
+          [PK.notify](): void;
+          readonly [RK["raw-field"]]: 2;
+          ordinary: string;
+        };
+      `;
+      expect(extractKeywords(code, 'fixture.d.ts')).toEqual({
+        local: new Set(['HTML']),
+        public: new Set(['notify']),
+        raw: new Set(['raw-field']),
+      });
+    });
+
     it('extracts from named imports', () => {
       const code = `import { abc, 'kebab-case' as kebab } from '~keywords';`;
       const keywords = extractKeywords(code, 'test.ts');

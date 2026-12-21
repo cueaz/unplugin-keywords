@@ -1,0 +1,5 @@
+{
+  "name": "fixture-tsconfig",
+  "version": "1.0.0",
+  "tsconfig": "./tsconfig.json"
+}

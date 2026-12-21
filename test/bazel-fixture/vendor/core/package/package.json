@@ -1,0 +1,8 @@
+{
+  "name": "fixture-core",
+  "version": "1.0.0",
+  "type": "module",
+  "keywordified": true,
+  "types": "./index.d.mts",
+  "main": "./index.js"
+}

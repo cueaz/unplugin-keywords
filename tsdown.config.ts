@@ -26,12 +26,21 @@ const buildBlacklist = (): Set<string> => {
   };
   collectKeys((bcd.javascript as { builtins: Identifier }).builtins);
 
-  // 2. Global identifiers
-  for (const obj of Object.values(globals)) {
-    for (const name of Object.keys(obj)) {
-      blacklist.add(name);
-    }
-  }
+  // 2. Global identifiers provided by supported runtimes
+  for (const environment of [
+    globals.builtin,
+    globals.browser,
+    globals.worker,
+    globals.sharedWorker,
+    globals.serviceworker,
+    globals.audioWorklet,
+    globals.paintWorklet,
+    globals.webextensions,
+    globals.node,
+    globals.bunBuiltin,
+    globals.denoBuiltin,
+  ])
+    for (const name of Object.keys(environment)) blacklist.add(name);
 
   // 3. Prototype pollution vectors
   for (const name of [
@@ -88,6 +97,7 @@ export default defineConfig([
     entry: ['src/*.ts', '!src/*.d.ts'],
     clean: true,
     dts: true,
+    deps: { dts: { neverBundle: true } },
     sourcemap: false,
     fixedExtension: false,
     plugins: [...commonPlugins()],

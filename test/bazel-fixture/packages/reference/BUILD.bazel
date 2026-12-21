@@ -1,0 +1,13 @@
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+
+ts_project(
+    name = "reference",
+    srcs = ["index.ts"],
+    composite = True,
+    declaration = True,
+    supports_workers = 0,
+    transpiler = "tsc",
+    tsc = "@unplugin_keywords//:keyword_tsc",
+    validator = "@unplugin_keywords//:keyword_validator",
+    visibility = ["//visibility:public"],
+)

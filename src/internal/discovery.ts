@@ -3,115 +3,190 @@
  * Copyright 2026-present cueaz
  * SPDX-License-Identifier: MIT
  */
+import { realpath } from 'node:fs';
+import { stat } from 'node:fs/promises';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { promisify } from 'node:util';
+import { KeywordError } from './diagnostics.js';
+import { forEachInput, isMissing } from './io.js';
 
-import { readFile, realpath } from 'node:fs/promises';
-import { createRequire } from 'node:module';
-import * as path from 'node:path';
-import type { LimitFunction } from 'p-limit';
+import { isRecord, readPackageMetadata } from './package-metadata.js';
 
-const require = createRequire(import.meta.url);
-
-const getPackageRoot = async (
-  pkgName: string,
-  startDir: string,
-): Promise<string | null> => {
-  try {
-    return path.dirname(
-      require.resolve(`${pkgName}/package.json`, { paths: [startDir] }),
+const PACKAGE_NAME = /^(?:@[A-Za-z0-9_.-]+\/)?[A-Za-z0-9_.-]+$/;
+const canonicalDirectory = promisify(realpath.native);
+const workspaceRoot = async (directory: string): Promise<string> => {
+  let current = directory;
+  for (;;) {
+    const exists = async (name: string) =>
+      stat(join(current, name)).then(
+        () => true,
+        () => false,
+      );
+    if ((await exists('.git')) || (await exists('pnpm-workspace.yaml')))
+      return current;
+    const pkg = await readPackageMetadata(join(current, 'package.json')).catch(
+      () => undefined,
     );
-  } catch (err: unknown) {
-    const code = (err as { code?: string })?.code;
-    if (
-      code === 'ERR_PACKAGE_PATH_NOT_EXPORTED' ||
-      code === 'MODULE_NOT_FOUND'
-    ) {
-      try {
-        const mainPath = require.resolve(pkgName, { paths: [startDir] });
-        let current = path.dirname(mainPath);
-        while (current !== path.dirname(current)) {
-          try {
-            const pkgPath = path.join(current, 'package.json');
-            const pkgContent = await readFile(pkgPath, 'utf-8');
-            const pkg = JSON.parse(pkgContent);
-            if (pkg.name === pkgName) {
-              return current;
-            }
-          } catch {}
-          current = path.dirname(current);
-        }
-      } catch {
-        return null;
-      }
-    }
-    return null;
+    if (Array.isArray(pkg?.workspaces) || isRecord(pkg?.workspaces))
+      return current;
+    const parent = dirname(current);
+    if (parent === current) return directory;
+    current = parent;
   }
+};
+
+const isInside = (directory: string, path: string): boolean => {
+  const difference = relative(directory, path);
+  return (
+    !isAbsolute(difference) &&
+    difference !== '..' &&
+    !difference.startsWith(`..${sep}`)
+  );
+};
+
+const dependencyRoot = async (
+  name: string,
+  start: string,
+  boundary: string,
+  manifests: Map<string, Promise<string | undefined>>,
+): Promise<string | null> => {
+  if (
+    !PACKAGE_NAME.test(name) ||
+    name.split('/').some((part) => part === '.' || part === '..')
+  )
+    throw new KeywordError(
+      'DISCOVERY_ERROR',
+      'Invalid dependency package name.',
+    );
+  let dir = start;
+  for (;;) {
+    const file = join(dir, 'node_modules', name, 'package.json');
+    let pending = manifests.get(file);
+    if (!pending) {
+      pending = stat(file)
+        .then((info) =>
+          info.isFile() ? canonicalDirectory(dirname(file)) : undefined,
+        )
+        .catch((error: unknown) => {
+          if (
+            isMissing(error) ||
+            (error as NodeJS.ErrnoException)?.code === 'ENOTDIR'
+          )
+            return undefined;
+          throw new KeywordError(
+            'DISCOVERY_ERROR',
+            'Cannot locate dependency package metadata.',
+            {
+              cause: error,
+              location: { file },
+            },
+          );
+        });
+      manifests.set(file, pending);
+    }
+    const located = await pending;
+    if (located) return located;
+    const parent = dirname(dir);
+    if (dir === boundary || parent === dir) return null;
+    dir = parent;
+  }
+};
+
+export interface KeywordifiedDependency {
+  readonly root: string;
+  readonly names: readonly string[];
+}
+/** Read installed metadata directly: exports conditions do not control build-time inventory. */
+export const getKeywordifiedDependencies = async (
+  root: string,
+): Promise<KeywordifiedDependency[]> => {
+  const project = await canonicalDirectory(resolve(root)).catch(
+    (cause: unknown) => {
+      throw new KeywordError(
+        'DISCOVERY_ERROR',
+        'Cannot locate the project root.',
+        {
+          cause,
+          location: { file: resolve(root) },
+        },
+      );
+    },
+  );
+  const projectBoundary = await workspaceRoot(project);
+  const boundaries = new Map<string, Promise<string>>();
+  const boundaryFor = (directory: string): string | Promise<string> => {
+    if (isInside(projectBoundary, directory)) return projectBoundary;
+    const known = boundaries.get(directory);
+    if (known) return known;
+    const boundary = workspaceRoot(directory);
+    boundaries.set(directory, boundary);
+    return boundary;
+  };
+  const namesByRoot = new Map([[project, new Set<string>()]]);
+  const found = new Set<string>();
+  const manifests = new Map<string, Promise<string | undefined>>();
+  let frontier = [project];
+  while (frontier.length) {
+    const edges = new Map<string, Set<string>>();
+    await forEachInput(frontier, async (dir) => {
+      const file = join(dir, 'package.json');
+      let pkg: Record<string, unknown>;
+      try {
+        pkg = await readPackageMetadata(file);
+      } catch (error) {
+        if (dir === project && isMissing(error)) return;
+        throw error;
+      }
+      if (dir !== project && pkg.keywordified === true) found.add(dir);
+      const dependencies = new Set<string>();
+      for (const field of [
+        'dependencies',
+        'peerDependencies',
+        'optionalDependencies',
+        ...(dir === project ? ['devDependencies'] : []),
+      ]) {
+        const values = pkg[field];
+        if (values === undefined) continue;
+        if (!isRecord(values))
+          throw new KeywordError(
+            'DISCOVERY_ERROR',
+            'Invalid dependency metadata.',
+            { location: { file } },
+          );
+        for (const name of Object.keys(values)) dependencies.add(name);
+      }
+      if (dependencies.size) edges.set(dir, dependencies);
+    });
+    const next: string[] = [];
+    function* outgoing() {
+      for (const [dir, dependencies] of edges)
+        for (const name of dependencies) yield { dir, name };
+    }
+    await forEachInput(outgoing(), async ({ dir, name }) => {
+      const linked = await dependencyRoot(
+        name,
+        dir,
+        await boundaryFor(dir),
+        manifests,
+      );
+      if (!linked) return;
+      const names = namesByRoot.get(linked);
+      if (names) names.add(name);
+      else {
+        namesByRoot.set(linked, new Set([name]));
+        next.push(linked);
+      }
+    });
+    frontier = next;
+  }
+  return [...found]
+    .sort()
+    .map((root) => ({ root, names: [...namesByRoot.get(root)!].sort() }));
 };
 
 export const getKeywordifiedPackages = async (
   root: string,
-  limit: LimitFunction,
-): Promise<string[]> => {
-  const realRoot = await realpath(root).catch(() => root);
-  const targetDirs = new Set<string>();
-  const visited = new Set<string>();
-
-  let active = 0;
-  return new Promise((resolve, reject) => {
-    const enqueue = (dir: string) => {
-      if (visited.has(dir)) {
-        return;
-      }
-      visited.add(dir);
-      active++;
-
-      limit(async () => {
-        try {
-          const resolvedDir = await realpath(dir).catch(() => dir);
-          if (dir !== resolvedDir) {
-            if (visited.has(resolvedDir)) {
-              return;
-            }
-            visited.add(resolvedDir);
-          }
-
-          const pkgPath = path.join(resolvedDir, 'package.json');
-          const pkgContent = await readFile(pkgPath, 'utf-8');
-          const pkg = JSON.parse(pkgContent);
-          if (pkg.keywordified === true && resolvedDir !== realRoot) {
-            targetDirs.add(resolvedDir);
-          }
-
-          const allDeps = {
-            ...pkg.dependencies,
-            ...pkg.peerDependencies,
-            ...pkg.optionalDependencies,
-            ...(resolvedDir === realRoot ? pkg.devDependencies : {}),
-          };
-          const depRoots = await Promise.all(
-            Object.keys(allDeps).map((dep) => getPackageRoot(dep, resolvedDir)),
-          );
-          for (const depRoot of depRoots) {
-            if (depRoot && !visited.has(depRoot)) {
-              enqueue(depRoot);
-            }
-          }
-        } catch {
-        } finally {
-          active--;
-          if (active === 0) {
-            resolve(Array.from(targetDirs));
-          }
-        }
-      });
-    };
-
-    try {
-      enqueue(realRoot);
-      if (active === 0) {
-        resolve(Array.from(targetDirs));
-      }
-    } catch (err) {
-      reject(err);
-    }
-  });
-};
+): Promise<string[]> =>
+  (await getKeywordifiedDependencies(root)).map(
+    (dependency) => dependency.root,
+  );

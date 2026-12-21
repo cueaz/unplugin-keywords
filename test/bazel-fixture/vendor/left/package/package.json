@@ -1,0 +1,9 @@
+{
+  "name": "fixture-left",
+  "version": "1.0.0",
+  "keywordified": true,
+  "types": "./index.d.ts",
+  "dependencies": {
+    "fixture-hub": "file:hub.tgz"
+  }
+}

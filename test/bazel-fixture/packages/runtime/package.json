@@ -1,0 +1,8 @@
+{
+  "name": "fixture-runtime",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "fixture-facade": "file:../../facade.tgz"
+  }
+}

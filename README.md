@@ -15,7 +15,7 @@ A build plugin for structural string literal minification and obfuscation (prope
 
 `unplugin-keywords` addresses a fundamental limitation in JavaScript minification: the inability to safely mangle string literals. Object keys, custom event types, and structural constants are left intact by standard minifiers, inflating bundle size and exposing internal architecture.
 
-By explicitly importing these identifiers from a virtual module, the plugin extracts them at the AST level and maps them to short sequential identifiers or deterministic hashes during the build process. This explicit opt-in mechanism allows bundlers to inline and obfuscate application internals without breaking semantic contracts.
+By explicitly importing these identifiers from a virtual module, the plugin extracts them at the AST level and maps them to short identifiers or deterministic hashes during the build process. This explicit opt-in mechanism allows bundlers to inline and obfuscate application internals without breaking semantic contracts.
 
 ## Motivation vs. Property Mangling
 
@@ -39,12 +39,12 @@ A side-by-side comparison of minified bundles:
 |                                                                                                                                [Unmodified](https://github.com/cueaz/unplugin-keywords/blob/main/demo/signals/src/original.ts) (Standard Minification)                                                                                                                                |                                                                                                                                    [Keywordified](https://github.com/cueaz/unplugin-keywords/blob/main/demo/signals/src/keywordified.ts) (Literal Obfuscation)                                                                                                                                    |
 | :-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------: | :-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------: |
 | <picture><source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/cueaz/unplugin-keywords/refs/heads/main/demo/signals/dist_sample/original.min.js.light.png" width="400"><img src="https://raw.githubusercontent.com/cueaz/unplugin-keywords/refs/heads/main/demo/signals/dist_sample/original.min.js.dark.png" width="400" alt="Original"></picture> | <picture><source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/cueaz/unplugin-keywords/refs/heads/main/demo/signals/dist_sample/keywordified.min.js.light.png" width="400"><img src="https://raw.githubusercontent.com/cueaz/unplugin-keywords/refs/heads/main/demo/signals/dist_sample/keywordified.min.js.dark.png" width="400" alt="Keywordified"></picture> |
-|                                                                                                                                                                                6.86 kB │ gzip: 2.09 kB                                                                                                                                                                                |                                                                                                                                                                                      5.17 kB │ gzip: 2.01 kB                                                                                                                                                                                      |
+|                                                                                                                                                                                6.86 kB │ gzip: 2.09 kB                                                                                                                                                                                |                                                                                                                                                                                      5.16 kB │ gzip: 1.99 kB                                                                                                                                                                                      |
 
 > [!NOTE]
 > **Baseline Metrics:** Both the "Unmodified" and "Keywordified" metrics represent standard `tsdown` minification. For comparison, the official [`@preact/signals-core@1.14.1`](https://bundlephobia.com/package/@preact/signals-core@1.14.1) release achieves a 5.4 kB Minified / 1.9 kB Gzipped footprint by employing a hand-crafted [`mangle.json`](https://github.com/preactjs/signals/blob/main/mangle.json) for manual property obfuscation.
 >
-> **Compression Efficiency:** While the uncompressed bundle size is reduced by 24.6%, the gzipped size is only 3.8% smaller. This demonstrates the effectiveness of standard gzip compression on unmodified code: if minimizing the gzipped network payload is the sole objective, adopting this plugin is unnecessary.
+> **Compression Efficiency:** While the uncompressed bundle size is reduced by 24.7%, the gzipped size is only 4.8% smaller. This demonstrates the effectiveness of standard gzip compression on unmodified code: if minimizing the gzipped network payload is the sole objective, adopting this plugin is unnecessary.
 
 _For more information, see the [demo documentation](https://github.com/cueaz/unplugin-keywords/blob/main/demo/signals/README.md)._
 
@@ -78,13 +78,17 @@ const _="b";const a={a:_,c:data};
 
 ## Integration
 
+Use Node.js 22.18 or later in the 22.x series, or Node.js 24.11 or later.
+
+Upgrading an existing project? See the [2.x to 3.x migration guide](MIGRATION.md).
+
 Install the package:
 
 ```bash
 npm install -D unplugin-keywords
 ```
 
-The plugin is built on [unplugin](https://github.com/unjs/unplugin). Tested with Vite, Rollup, and Rolldown. Other unplugin-compatible bundlers (webpack, esbuild, Rspack, Farm, Bun) are supported via the common API.
+The plugin handles keyword imports in JavaScript and TypeScript, including JSX and TSX. It is built on [unplugin](https://github.com/unjs/unplugin) and provides adapters for Vite, Rollup, Rolldown, webpack, Rspack, Rsbuild, and Bun.
 
 Configure your bundler. Example for Vite:
 
@@ -93,34 +97,64 @@ import { defineConfig } from 'vite';
 import keywords from 'unplugin-keywords/vite';
 
 export default defineConfig(({ mode }) => ({
-  optimizeDeps: {
-    exclude: ['~keywords'],
-  },
   plugins: [
     keywords({
-      isDev: mode !== 'production',
+      isDev: mode === 'development',
       secret: 'my-secret-key',
     }),
   ],
 }));
 ```
 
-**Plugin Options:**
+Register the plugin once at the application level. Vite automatically excludes keyword modules and keywordified dependencies from pre-bundling. The plugin also handles workers during builds. Each worker has its own local dictionary.
 
-- **`isDev`** _(boolean)_: When `true`, preserves the original keyword as a suffix in the generated identifier (e.g., `"zXpL21k.SET_USER"` instead of `"zXpL21k"`). This makes keyword origins traceable during development without affecting runtime behavior.
-- **`secret`** _(string)_: Seed for the hashing and counter algorithms. Changing the secret rotates all generated identifiers globally—both the sequential counters (`~keywords`) and the deterministic hashes (`~keywords/public`).
+Vite preserves existing keys during HMR. If an edit or a newly loaded module requires an existing key to change, Vite reloads the page. Collisions in lazy routes are reported when those routes load.
+
+For Bun, place the keyword plugin first when writing bundled output directly.
+
+### Plugin Options
+
+- **`isDev`** _(boolean)_: When `true`, adds a URL-safe suffix derived from the original keyword for debugging (e.g., `"b4XjqtKvT.SET_USER"`). Vite serve always emits debug suffixes, including when this option is false. Use the same effective mode across independent builds that share public keywords.
+- **`secret`** _(string)_: Seed for the hashing and counter algorithms. Use a well-formed Unicode string without NUL characters. Changing it can change both local and public identifiers. Coordinate changes across deployments that share public keywords or persisted data. Obfuscation does not protect secrets.
 - **`exportMap`** _(boolean | string)_: Exports a JSON file containing the generated keyword mappings for each namespace. When `true`, defaults to `keywords.json` in the project root. When a `string` is provided, it uses that as the file path. Default is `false`.
 
-To enable type checking and IDE auto-completion, execute the CLI. It will automatically generate type declarations and a `package.json` inside `node_modules/~keywords`, allowing your project to resolve the virtual modules:
+For example, with `exportMap: './private/mapping.json'`, Vite inserts a suffix before the extension for workers and non-client environments. The Vite dev server does not write maps.
+
+| Build | Output |
+| --- | --- |
+| Client | `./private/mapping.json` |
+| SSR | `./private/mapping.ssr.json` |
+| Web Worker | `./private/mapping.worker-<hash>.json` |
+
+Use a separate path for each independent build. Keep only the map from a successful build.
+
+> [!WARNING]
+> Keyword maps contain the original names. Keep them and source maps containing original sources outside served and deployed directories. Bundlers can retain generated module IDs in unminified JavaScript and in output paths when preserving modules.
+
+## TypeScript and IDEs
+
+> [!TIP]
+> During development, the plugin automatically generates and updates declarations for the modules your bundler processes, including during Vite dev, HMR, and watch builds. No separate watcher is required for these updates.
+
+Run the CLI before standalone type checking or declaration emit on a clean checkout, or to include files the bundler hasn't loaded. It generates type declarations and a `package.json` inside `node_modules/~keywords` for TypeScript and IDE auto-completion.
 
 ```bash
 npx keywords
 ```
 
-> [!TIP]
-> During development, the plugin automatically runs a background type generation process while the bundler is running. Manual CLI execution is only necessary for pre-flight type checking (e.g., in CI) before the bundler runs.
+To update declarations on save independently of the bundler, run `npx keywords --watch` at the project root. Restart it after changing installed dependencies. On Linux, make sure your editor forwards changes under `node_modules/~keywords` to the TypeScript language server. For Bazel, use the [IDE target](bazel/README.md#editor-support).
 
-When depending on a library that has `"keywordified": true` (where `import * as K from '~keywords'` remains intact), configure `paths` in your `tsconfig.json` to enable proper module resolution:
+If multiple applications share a generated package, run the CLI at their common root. Otherwise the last build can replace declarations collected by a different application.
+
+### Component files
+
+For Vue 3, Astro 7, MDX, or Svelte 5, run `npx keywords --components` in a trusted workspace. Add `--watch` to follow saved changes. This loads the project’s compilers. External Vue templates must use HTML and stay inside the project.
+
+With Vite, keywords work in Vue and Svelte components, Astro frontmatter, bundled scripts and hydrated islands, and MDX expressions. Keep your framework's Vite integration enabled. Use `PK` for values shared between server-rendered markup and a separately bundled client.
+
+### Consuming keywordified libraries
+
+When you depend on a library with `"keywordified": true`, its declarations can still contain `import * as K from '~keywords'`. The CLI includes marked direct and transitive dependencies. TypeScript must resolve keyword imports in their `.d.ts` files even when your app never imports a keyword module itself. With `NodeNext` or `Bundler`, the generated package resolves when it is reachable from the importing file. If resolution fails, for example through a library linked from outside the project, add these `paths` in the consuming app’s `tsconfig.json`.
 
 ```json
 {
@@ -137,26 +171,36 @@ When depending on a library that has `"keywordified": true` (where `import * as 
 
 `unplugin-keywords` provides three virtual modules. In practice, `~keywords` alone covers the vast majority of use cases—including library exports (see [Library Integration](#library-integration)).
 
-- **`~keywords` (Lexical Counter):**
-  Generates the shortest safe sequential identifiers (min length: 1, e.g., `"a"`, `"b"`). This is the **default and recommended module** for all use cases: internal state, private members, public API surfaces, and library exports. When all packages pass through the same bundler—either directly or via the `keywordified: true` marker—the lexical dictionary is automatically synchronized.\
+- **`~keywords` (Local Keys):**
+  Generates short identifiers (min length: 1, e.g., `"a"`, `"b"`). This is the **default and recommended module** for all use cases: internal state, private members, public API surfaces, and library exports. When the application and its libraries are bundled together, they share the same dictionary.\
   _Convention:_ `import * as K from '~keywords';`
 
 - **`~keywords/public` (Stable Hash):**
-  Generates deterministic, key-derived hashes (e.g., `"z2pL21k"`). Reserved for contracts between **independently built applications** where dictionary synchronization is impossible—such as RPC schemas between separately deployed services, or `globalThis` variable sharing between isolated bundles. If both sides can pass through the same bundler, prefer `~keywords` instead.\
+  Generates deterministic nine-character URL-safe hashes (e.g., `"b4XjqtKvT"`). Reserved for contracts between **independently built applications** where dictionary synchronization is impossible—such as RPC schemas between separately deployed services, or `globalThis` variable sharing between isolated bundles. Use the same secret and development mode on both sides. If both sides are bundled together, prefer `~keywords` instead.\
   _Convention:_ `import * as PK from '~keywords/public';`
 
 - **`~keywords/raw` (Literal String):**
-  Yields the exact, unobfuscated string literal (e.g., `"function"`, `"click"`). Provided for completeness. In practice, modern minifiers and gzip compression already handle string deduplication effectively, making this module unnecessary for most codebases.\
+  Yields the exact, unobfuscated string literal (e.g., `RK.click` returns `"click"`). The plugin reserves each raw string across the build. Local keys skip reserved strings. A collision with a public token fails the build.\
   _Convention:_ `import * as RK from '~keywords/raw';`
 
+Independent builds only check their own inputs. If deployments share public keys, check their combined set of public names and reserved literals for collisions before release.
+
 **Choosing a Module:**
-Use `K` by default. The decision to reach for `PK` should be driven by a single question: _"Can both sides of this contract pass through the same bundler?"_ If yes, use `K`. If no (e.g., two separately deployed services communicating via RPC), use `PK`.
+Use `K` by default. The decision to reach for `PK` should be driven by a single question: _"Can both sides of this contract be bundled together?"_ If yes, use `K`. If no (e.g., two separately deployed services communicating via RPC), use `PK`.
+
+Use `PK` for message keys shared between an application and a separately bundled Web Worker.
+
+**Mixing fixed and keyword properties**
+
+Write fixed keys as usual in object literals (e.g., `{ click: onClick, [K.state]: 0 }`). The plugin skips conflicting local keys and reports collisions with public tokens. It also checks statically known keys in spreads, frozen objects, and object literals copied into a fresh object with `Object.assign`. For classes, it checks static and instance members separately.
+
+Import keywords directly where you construct the object. If you add a fixed key later, reserve it with `RK` (e.g., `handlers[RK.click] = onClick`). If the keys are unknown until runtime, keep keyword properties in a separate object.
 
 ## Library Integration
 
-When publishing libraries intended for consumers who also use `unplugin-keywords`, do not use the plugin during your library's build step. Instead, solely use the `keywords` CLI to generate types for development experience.
+When publishing a keywordified library, use the `keywords` CLI to generate types during development. Leave the plugin out of the library build so the consuming application can assign the final keyword values.
 
-Publish your `dist` code (.js & .d.ts) with the `import * as K from '~keywords'` statements intact, and add the `"keywordified": true` marker to your `package.json`:
+Publish your `.js` and `.d.ts` files with keyword imports such as `import * as K from '~keywords'` intact. If you bundle either output, keep the keyword modules external. Add `"keywordified": true` to your `package.json`.
 
 ```json
 {
@@ -165,19 +209,33 @@ Publish your `dist` code (.js & .d.ts) with the `import * as K from '~keywords'`
 }
 ```
 
-During the final app build, the consumer's bundler will automatically include your library and process both their app and your library simultaneously. This syncs the lexical dictionary across package boundaries without requiring stable hashes (`~keywords/public`).
+In the consuming application, bundle all keywordified libraries, including transitive dependencies. Keep these libraries out of the externals list. This synchronizes the dictionary across package boundaries without requiring stable hashes (`~keywords/public`). The Vite adapter also excludes these libraries from dependency pre-bundling.
 
 > [!NOTE]
-> **Declaration Emit:** When exporting object literals with computed property keys, TypeScript's declaration emitter resolves the keys to their inferred literal values. Without an explicit type annotation, `tsc` will flatten `[K.HTML]` into a hardcoded string (e.g., `"==.HTML"`) in the generated `.d.ts`. The resolved values are functionally identical, so this is unlikely to cause issues for consumers. However, if you want to preserve the `[K.HTML]` in computed property keys, provide an [explicit type annotation](https://github.com/cueaz/keywordify/blob/72db77cd4f0dd6aa4e291a168e054b708aba1d30/keywordify/html/src/directive-helpers.ts#L57-L66).
+> **Declaration Emit**
+>
+> When TypeScript infers the type of an exported object, it can replace `[K.HTML]` with a literal key such as `"\0K.HTML"` in the generated `.d.ts`. Even `as const` allows this. To preserve the keyword reference, give the object an [explicit type annotation](https://github.com/cueaz/keywordify/blob/72db77cd4f0dd6aa4e291a168e054b708aba1d30/keywordify/html/src/directive-helpers.ts#L57-L66).
+>
+> ```ts
+> import * as K from '~keywords';
+>
+> export const flags: { readonly [K.HTML]: 1 } = { [K.HTML]: 1 };
+> ```
+>
+> Check the declarations you publish with `npx keywords --check dist/index.d.ts`.
 
 _For a real-world example, see [keywordify](https://github.com/cueaz/keywordify)._
+
+## Bazel Integration
+
+Use the [Bazel integration guide](bazel/README.md) to add keyword support to TypeScript targets and build the final application bundle.
 
 ## Example: Class-Based Architectures
 
 The namespace import pattern is applicable in class-based architectures where structural symbols are heavily used for internal state and lifecycle methods.
 
 > [!IMPORTANT]
-> Overriding lifecycle methods (e.g., `[K.render]`) requires a modified base class—such as a custom build of Lit—compiled with `unplugin-keywords` to dispatch the hashed keys. Sharing this dictionary across the ecosystem enables consistent obfuscation.
+> Overriding lifecycle methods (e.g., `[K.render]`) requires a modified base class—such as a custom build of Lit—compiled with `unplugin-keywords` to dispatch the generated keys. Sharing this dictionary across the ecosystem enables consistent obfuscation.
 
 ```ts
 // Source: https://github.com/lit/lit/blob/main/packages/lit-html/src/directives/async-replace.ts
@@ -263,14 +321,16 @@ export class AsyncReplaceDirective extends AsyncDirective {
 }
 ```
 
-_In production, all internal properties (e.g., `__value`, `__pauser`) will be completely minified to short sequence identifiers (via `~keywords`), obfuscating internal property names from the bundled Lit component._
+_In production, all internal properties (e.g., `__value`, `__pauser`) will be completely minified to short identifiers (via `~keywords`), obfuscating internal property names from the bundled Lit component._
 
 > [!TIP]
 > Native ECMAScript private fields (`#prop`) are safely mangled by standard minifiers, eliminating the need for plugin obfuscation for internal class state.
 
 ## Other Supported Patterns
 
-```ts
+```tsx
+import * as K from '~keywords';
+
 // Modular Imports
 import { type, 'kebab-case' as kebab } from '~keywords';
 

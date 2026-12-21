@@ -4,13 +4,90 @@
  * SPDX-License-Identifier: MIT
  */
 
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  realpath,
+  rm,
+  writeFile,
+} from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import * as path from 'node:path';
-import pLimit from 'p-limit';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { getKeywordifiedPackages } from '../../src/internal/discovery.js';
 
 describe('internal/discovery', () => {
+  it('treats a non-directory package entry as absent', async ({
+    onTestFinished,
+  }) => {
+    const root = await mkdtemp(path.join(tmpdir(), 'keyword-file-package-'));
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    const modules = path.join(root, 'node_modules');
+    await mkdir(modules);
+    await Promise.all([
+      writeFile(
+        path.join(root, 'package.json'),
+        '{"dependencies":{"fixture":"1.0.0"}}',
+      ),
+      writeFile(path.join(modules, 'fixture'), 'ordinary file'),
+    ]);
+    await expect(getKeywordifiedPackages(root)).resolves.toEqual([]);
+  });
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'reports an inaccessible installed package as a discovery error',
+    async ({ onTestFinished }) => {
+      const root = await mkdtemp(
+        path.join(tmpdir(), 'keyword-package-access-'),
+      );
+      const dependency = path.join(root, 'node_modules', 'fixture');
+      await mkdir(dependency, { recursive: true });
+      onTestFinished(async () => {
+        await chmod(dependency, 0o700);
+        await rm(root, { recursive: true, force: true });
+      });
+      await Promise.all([
+        writeFile(
+          path.join(root, 'package.json'),
+          '{"dependencies":{"fixture":"1.0.0"}}',
+        ),
+        writeFile(
+          path.join(dependency, 'package.json'),
+          '{"keywordified":true}',
+        ),
+      ]);
+      await chmod(dependency, 0);
+      await expect(getKeywordifiedPackages(root)).rejects.toMatchObject({
+        code: 'DISCOVERY_ERROR',
+        cause: { code: 'EACCES' },
+      });
+    },
+  );
+  it('checks hoisted packages only inside a declared workspace', async ({
+    onTestFinished,
+  }) => {
+    const parent = await realpath(
+      await mkdtemp(path.join(tmpdir(), 'keyword-discovery-')),
+    );
+    onTestFinished(() => rm(parent, { recursive: true, force: true }));
+    const project = path.join(parent, 'app');
+    const dependency = path.join(parent, 'node_modules', 'wire-library');
+    await Promise.all([mkdir(project), mkdir(dependency, { recursive: true })]);
+    await Promise.all([
+      writeFile(
+        path.join(project, 'package.json'),
+        '{"dependencies":{"wire-library":"1.0.0"}}',
+      ),
+      writeFile(path.join(dependency, 'package.json'), '{"keywordified":true}'),
+    ]);
+    expect(await getKeywordifiedPackages(project)).toEqual([]);
+    await writeFile(
+      path.join(parent, 'package.json'),
+      '{"workspaces":["app"]}',
+    );
+    expect(await getKeywordifiedPackages(project)).toEqual([dependency]);
+  });
   describe('getKeywordifiedPackages', () => {
     const tmpDir = path.join(process.cwd(), '.tmp-discovery-test');
 
@@ -133,8 +210,7 @@ describe('internal/discovery', () => {
     });
 
     it('should handle complex graphs, circular dependencies, exports restrictions, and missing packages', async () => {
-      const limit = pLimit(50);
-      const packages = await getKeywordifiedPackages(tmpDir, limit);
+      const packages = await getKeywordifiedPackages(tmpDir);
 
       expect(packages.length).toBe(4); // lib-b, lib-c, lib-peer, lib-circ
       expect(packages).toContain(path.join(tmpDir, 'node_modules', 'lib-b'));

@@ -1,0 +1,31 @@
+load("@aspect_rules_js//js:defs.bzl", "js_library")
+load("@unplugin_keywords//bazel:defs.bzl", "keyword_ts_project")
+load(":generated_types.bzl", "generated_types")
+
+generated_types(name = "generated_surface")
+
+filegroup(
+    name = "ui_declarations",
+    srcs = ["//packages/ui"],
+    output_group = "types",
+)
+
+js_library(
+    name = "facade",
+    srcs = [":ui_declarations"],
+    types = [":generated_surface"],
+    deps = [
+        "//packages/sibling",
+        "//packages/ui",
+    ],
+)
+
+keyword_ts_project(
+    name = "app",
+    srcs = ["index.ts"],
+    declaration_map = True,
+    extends = "//config:shared",
+    isolated_typecheck = True,
+    visibility = ["//visibility:public"],
+    deps = [":facade"],
+)

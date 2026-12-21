@@ -1,5 +1,10 @@
 {
   "extends": ["./tsconfig.base.json"],
-  "include": ["src", "test", "*.config.ts"],
+  "include": ["src", "bazel/**/*.ts", "test", "*.config.ts"],
+  "files": ["test/bazel-fixture/bundle.mts"],
+  "exclude": ["test/bazel-fixture"],
+  "compilerOptions": {
+    "paths": { "unplugin-keywords/*": ["./dist/*.d.ts"] }
+  },
   "references": [{ "path": "./demo/signals" }]
 }

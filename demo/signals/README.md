@@ -7,7 +7,7 @@ This directory contains a practical, real-world demonstration of `unplugin-keywo
 The goal of this demo is to demonstrate the impact of structural string obfuscation on a complex codebase.
 
 - `src/original.ts`: The baseline implementation of signals.
-- `src/keywordified.ts`: The exact same logic, but with internal properties and methods explicitly routed through the `~keywords`, `~keywords/public`, and `~keywords/raw` namespaces.
+- `src/keywordified.ts`: The exact same logic, but with internal properties and methods explicitly routed through the `~keywords` and `~keywords/public` namespaces.
 
 By comparing the minified outputs in `dist_sample/` (see [`original.min.js`](./dist_sample/original.min.js) and [`keywordified.min.js`](./dist_sample/keywordified.min.js)), you can observe how `unplugin-keywords` replaces semantic internal properties (e.g., `_nextBatchedEffect`, `_batchSnapshotVersion`), mapping them to short sequential identifiers and reducing the final bundle size.
 
@@ -23,8 +23,8 @@ Compilation via `tsdown` confirms the uncompressed byte reduction and the gzip s
 $ NO_IMAGE=1 pnpm build --no-color
   ...
   ℹ dist/original.min.js      6.86 kB │ gzip: 2.09 kB
-  ℹ dist/keywordified.min.js  5.17 kB │ gzip: 2.01 kB
-  ℹ 2 files, total: 12.03 kB
+  ℹ dist/keywordified.min.js  5.16 kB │ gzip: 1.99 kB
+  ℹ 2 files, total: 12.02 kB
   ✔ Build complete in 324ms
 ```
 

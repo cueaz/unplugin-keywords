@@ -10,6 +10,21 @@ import { commonPlugins } from './tsdown.config.js';
 export default defineConfig({
   plugins: [...commonPlugins()],
   test: {
-    include: ['test/**/*.test.ts'],
+    projects: [
+      {
+        extends: true,
+        test: {
+          name: 'unit',
+          include: ['test/internal/**/*.test.ts'],
+        },
+      },
+      {
+        test: {
+          name: 'integration',
+          include: ['test/bazel.test.ts', 'test/native-compilers/*.test.ts'],
+          testTimeout: 600_000,
+        },
+      },
+    ],
   },
 });

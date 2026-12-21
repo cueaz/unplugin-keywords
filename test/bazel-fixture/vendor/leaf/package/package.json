@@ -1,0 +1,6 @@
+{
+  "name": "fixture-leaf",
+  "version": "1.0.0",
+  "keywordified": true,
+  "types": "./types/index.d.cts"
+}

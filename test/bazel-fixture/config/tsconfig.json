@@ -1,0 +1,10 @@
+{
+  "extends": "fixture-tsconfig",
+  "compilerOptions": {
+    "declarationMap": true,
+    "paths": {
+      "@fixture/*": ["../packages/*/index.js"]
+    },
+    "types": []
+  }
+}
