@@ -12,7 +12,7 @@
     "@rspack/core": "2.1.1",
     "@sveltejs/vite-plugin-svelte": "7.3.3",
     "@vitejs/plugin-react": "6.3.1",
-    "@vitejs/plugin-vue": "6.1.1",
+    "@vitejs/plugin-vue": "6.1.2",
     "@vue/compiler-sfc": "3.5.47",
     "astro": "7.5.1",
     "playwright-core": "1.62.1",
