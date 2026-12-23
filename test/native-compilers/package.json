@@ -13,14 +13,14 @@
     "@sveltejs/vite-plugin-svelte": "7.3.3",
     "@vitejs/plugin-react": "6.3.1",
     "@vitejs/plugin-vue": "6.1.2",
-    "@vue/compiler-sfc": "3.5.47",
+    "@vue/compiler-sfc": "3.5.48",
     "astro": "7.5.3",
     "playwright-core": "1.62.1",
     "react": "19.2.8",
     "react-dom": "19.2.8",
     "svelte": "5.56.7",
     "vite": "8.4.2",
-    "vue": "3.5.47",
+    "vue": "3.5.48",
     "webpack": "5.112.2"
   }
 }
