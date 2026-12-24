@@ -10,7 +10,7 @@
     "@mdx-js/rollup": "3.1.1",
     "@rsbuild/core": "2.3.10",
     "@rspack/core": "2.3.7",
-    "@sveltejs/vite-plugin-svelte": "7.3.3",
+    "@sveltejs/vite-plugin-svelte": "7.4.0",
     "@vitejs/plugin-react": "6.3.1",
     "@vitejs/plugin-vue": "6.1.2",
     "@vue/compiler-sfc": "3.5.48",
