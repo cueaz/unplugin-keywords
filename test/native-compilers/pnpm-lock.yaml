@@ -34,8 +34,8 @@ importers:
         specifier: 2.3.7
         version: 2.3.7(@swc/helpers@0.5.24)
       '@sveltejs/vite-plugin-svelte':
-        specifier: 7.3.3
-        version: 7.3.3(svelte@5.56.7)(vite@8.4.2(@types/node@26.6.11)(terser@5.51.4)(yaml@2.9.1))
+        specifier: 7.4.0
+        version: 7.4.0(svelte@5.56.7)(vite@8.4.2(@types/node@26.6.11)(terser@5.51.4)(yaml@2.9.1))
       '@vitejs/plugin-react':
         specifier: 6.3.1
         version: 6.3.1(vite@8.4.2(@types/node@26.6.11)(terser@5.51.4)(yaml@2.9.1))
@@ -1073,8 +1073,8 @@ packages:
     peerDependencies:
       acorn: ^8.9.0
 
-  '@sveltejs/vite-plugin-svelte@7.3.3':
-    resolution: {integrity: sha512-DRlbdAR4JPByiz+9MIUCS101Mx5xLHRAdj85qc0QJurwjsaS+0wt+pyDPqi7iN957mo+LqVqgKeN/F9iv7vqeQ==}
+  '@sveltejs/vite-plugin-svelte@7.4.0':
+    resolution: {integrity: sha512-axdrLTE4UTT2j7DNJpinwn/ltwKsnwCd+16Bpk1QDrECqbnijL9PBxe4yBduXldJ8PmToGsp1lne+7gFMI+O8g==}
     engines: {node: ^20.19 || ^22.12 || >=24}
     peerDependencies:
       svelte: ^5.46.4
@@ -3316,7 +3316,7 @@ snapshots:
     dependencies:
       acorn: 8.19.0
 
-  '@sveltejs/vite-plugin-svelte@7.3.3(svelte@5.56.7)(vite@8.4.2(@types/node@26.6.11)(terser@5.51.4)(yaml@2.9.1))':
+  '@sveltejs/vite-plugin-svelte@7.4.0(svelte@5.56.7)(vite@8.4.2(@types/node@26.6.11)(terser@5.51.4)(yaml@2.9.1))':
     dependencies:
       obug: 3.0.0
       svelte: 5.56.7
