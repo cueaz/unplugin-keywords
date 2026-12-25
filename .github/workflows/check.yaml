@@ -73,7 +73,7 @@ jobs:
           cmp dist/original.min.js dist_sample/original.min.js
           cmp dist/keywordified.min.js dist_sample/keywordified.min.js
       - env:
-          GOTOOLCHAIN: go1.26.7
+          GOTOOLCHAIN: go1.27.5
         run: >-
           git ls-files -z -- '*.bazel' '*.bzl' |
           xargs -0 go run github.com/bazel-contrib/buildtools/v10/buildifier@v10.2.0
