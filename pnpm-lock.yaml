@@ -223,7 +223,7 @@ catalogs:
       specifier: 4.62.2
       version: 4.62.2
     satori:
-      specifier: ^0.67.0
+      specifier: ^0.67.1
       version: 0.67.1
     shiki:
       specifier: ^4.6.1
@@ -243,8 +243,6 @@ catalogs:
     vitest:
       specifier: ^5.1.2
       version: 5.1.2
-
-pnpmfileChecksum: sha256-wU+uZrI4/MZOAQmcCAmQNKkVOCWND9jMO1HgLrox+6c=
 
 importers:
 
