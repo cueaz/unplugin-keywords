@@ -143,7 +143,7 @@ export const verifyOutput = (bundle: OutputBundle): void => {
   }
 };
 
-export const verifyBufferedImports = (code: string, typed = false): void => {
+export const verifyBufferedImports = (code: string): void => {
   verifyFinalKeywords(code);
   if (
     !/\0|\\(?:0|x00|u0000|u\{0+\})/.test(code) &&
@@ -154,15 +154,12 @@ export const verifyBufferedImports = (code: string, typed = false): void => {
     babelrc: false,
     configFile: false,
     sourceType: 'unambiguous',
-    parserOpts: typed
-      ? { plugins: ['typescript', 'decorators'] }
-      : bundleParserOptions,
+    parserOpts: bundleParserOptions,
   });
   if (!ast) return;
   t.traverseFast(ast, (node) => {
     if (
       t.isImportDeclaration(node) ||
-      (typed && t.isTSImportType(node)) ||
       t.isExportNamedDeclaration(node) ||
       t.isExportAllDeclaration(node) ||
       t.isImportExpression(node)

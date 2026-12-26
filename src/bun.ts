@@ -5,7 +5,6 @@
  */
 
 import { createBunPlugin } from 'unplugin';
-import { setupTypedBuild, type TypedBuild } from './internal/bun-typed.js';
 import { PLUGIN_NAME } from './internal/constants.js';
 import { type Options, validateOptions } from './internal/options.js';
 import { createKeywordPlugin } from './internal/plugin.js';
@@ -30,9 +29,6 @@ const keywords = (options: Options): SetupPlugin => {
   const registration: SetupPlugin = {
     name: PLUGIN_NAME,
     setup(context) {
-      const typed = context as TypedBuild;
-      if (typed.config?.dts)
-        return setupTypedBuild(typed, options, registration.setup);
       const plugin = create(options);
       const build = context as BunFileBuild;
       const sourcesOnly: typeof build = {

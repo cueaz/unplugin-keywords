@@ -46,6 +46,9 @@ export const declarationPrefixes = {
   public: '\0PK.',
 } as const;
 
+export const declarationValue = (namespace: Namespace, key: string): string =>
+  namespace === 'raw' ? key : `${declarationPrefixes[namespace]}${key}`;
+
 export const containsDeclarationMarker = (value: string): boolean => {
   return (
     value.includes(declarationPrefixes.local) ||

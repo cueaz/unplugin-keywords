@@ -22,7 +22,7 @@ import {
 } from './io.js';
 import { manifestText, mergeManifest } from './keyword-manifest.js';
 import {
-  declarationPrefixes,
+  declarationValue,
   KeywordInventory,
   type KeywordSet,
   type KeywordSnapshot,
@@ -39,9 +39,7 @@ function* declarationText(
   const sorted = [...keywords].sort();
   const aliases = direct ? [] : sorted;
   for (const keyword of sorted) {
-    const literal = JSON.stringify(
-      mode === 'raw' ? keyword : `${declarationPrefixes[mode]}${keyword}`,
-    );
+    const literal = JSON.stringify(declarationValue(mode, keyword));
     if (direct?.(keyword)) {
       yield `export declare const ${keyword}: ${literal};\n`;
     } else {

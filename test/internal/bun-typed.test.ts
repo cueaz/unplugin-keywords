@@ -5,41 +5,35 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { verifyBufferedImports } from '../../src/internal/output-guards.js';
-import {
-  emitTypedSource,
-  inspectTypedSource,
-} from '../../src/internal/transform.js';
+import { transformAotSource } from '../../src/internal/transform.js';
 
 describe('internal/bun-typed', () => {
-  const emit = (source: string) =>
-    emitTypedSource(source, 'entry.ts', (ns, key) =>
-      ns === 'raw' ? key : ns === 'public' ? 'wire' : 'a',
-    );
+  const emit = (code: string) =>
+    transformAotSource(code, 'entry.ts', () => '/opaque')!.code;
   it.each([
     [
       "import type * as K from '~keywords'; export type T=typeof K.privateKey",
-      'type T = "a"',
+      'type T = "\\0K.privateKey"',
     ],
     [
       "import type {privateKey as a} from '~keywords'; export interface T { [a]():typeof a }",
-      '["a"](): "a"',
+      '["\\0K.privateKey"](): "\\0K.privateKey"',
     ],
     [
       "import * as K from '~keywords'; export type T={readonly [P in typeof K.privateKey]?: P}",
-      'in "a"',
+      'in "\\0K.privateKey"',
     ],
     [
       "import * as K from '~keywords'; export type T=typeof K['privateKey']",
-      'type T = "a"',
+      'type T = "\\0K.privateKey"',
     ],
     [
       "export type T = typeof import('~keywords/public').privateKey",
-      'type T = "wire"',
+      'type T = "\\0PK.privateKey"',
     ],
     [
       "export type T = typeof import('~keywords/public')['privateKey']",
-      'type T = "wire"',
+      'type T = "\\0PK.privateKey"',
     ],
     ["export {privateKey as field} from '~keywords';", 'as field'],
     [
@@ -49,7 +43,7 @@ describe('internal/bun-typed', () => {
   ])('lowers %s', (code, expected) => {
     const result = emit(code);
     expect(result).toContain(expected);
-    expect(result).not.toMatch(/privateKey|~keywords/);
+    expect(result).not.toContain('~keywords');
   });
   it('keeps shadowed bindings and avoids generated name capture', () => {
     const result = emit(
@@ -57,16 +51,7 @@ describe('internal/bun-typed', () => {
     );
     expect(result).toContain('return K.x');
     expect(result).toContain('const _v = 42');
-    expect(result).not.toContain('privateKey');
-  });
-  it('discovers type edges, reexports and lazy relative modules', () => {
-    const deps = new Set<string>();
-    inspectTypedSource(
-      "import type {Foo} from './foo'; export * from './bar';type A=import('./a').A; const lazy=import('./lazy')",
-      'entry.ts',
-      (id) => deps.add(id),
-    );
-    expect(deps).toEqual(new Set(['./foo', './bar', './a', './lazy']));
+    expect(result).toContain('/opaque');
   });
   it.each([
     "import * as K from '~keywords';type T=typeof K",
@@ -75,12 +60,11 @@ describe('internal/bun-typed', () => {
   ])('rejects unbounded keys in %s', (source) => {
     expect(() => emit(source)).toThrow(/keyword/i);
   });
-  it('rejects deferred imports in declarations even when the module name is escaped', () => {
-    expect(() =>
-      verifyBufferedImports(
-        "export type T=typeof import('\\x7ekeywords').x",
-        true,
-      ),
-    ).toThrow(/unresolved keyword/);
+  it('does not load a virtual module for a type-only keyword', () => {
+    const result = emit(
+      "import type * as K from '~keywords';export type Only = typeof K.field",
+    );
+    expect(result).not.toContain('import');
+    expect(result).not.toContain('/opaque');
   });
 });

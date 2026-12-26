@@ -19,6 +19,7 @@ import {
 } from './diagnostics.js';
 import {
   containsDeclarationMarker,
+  declarationValue,
   emptyKeywords,
   type KeywordImportBinding,
   KeywordInventory,
@@ -195,7 +196,7 @@ const analyze = (
   file: string,
   published = false,
   collectProperties = false,
-  literal?: KeywordLiteral,
+  aot = false,
 ) => {
   const inventory = new KeywordInventory(),
     bindings = new Map<Binding, Imported>(),
@@ -229,7 +230,7 @@ const analyze = (
       );
     inventory.add(imported.namespace, key);
     if (
-      (literal || !imported.typeOnly) &&
+      (aot || !imported.typeOnly) &&
       !imported.ambient &&
       !seen.has(path.node)
     ) {
@@ -404,8 +405,10 @@ const analyze = (
     const parent = reference.parentPath;
     if (!parent) return;
     if (
-      reference.key === 'id' &&
-      (parent.isTSInterfaceDeclaration() || parent.isTSTypeAliasDeclaration())
+      (parent.isTSImportType() && reference.key === 'qualifier') ||
+      (reference.key === 'id' &&
+        (parent.isTSInterfaceDeclaration() ||
+          parent.isTSTypeAliasDeclaration()))
     )
       return;
     if (
@@ -503,7 +506,7 @@ const analyze = (
     keys: string[],
   ) => {
     for (const key of keys) inventory.add(namespace, key);
-    if (!literal) return;
+    if (!aot) return;
     if (!keys.length)
       fail(
         path,
@@ -512,7 +515,7 @@ const analyze = (
         'Use a finite set of keyword members in a typed Bun bundle.',
       );
     const types = keys.map((key) =>
-      t.tsLiteralType(t.stringLiteral(literal(namespace, key))),
+      t.tsLiteralType(t.stringLiteral(declarationValue(namespace, key))),
     );
     path.replaceWith(types.length === 1 ? types[0]! : t.tsUnionType(types));
   };
@@ -633,7 +636,7 @@ const analyze = (
         occurrence(path, imported, expr.right.name, 'query');
       else {
         const index = indexedTypeKeys(path);
-        if (literal && index)
+        if (aot && index)
           inlineQuery(index.path, imported.namespace, index.keys);
         else if (index?.keys.length === 1)
           occurrence(index.path, imported, index.keys[0]!, 'query');
@@ -830,31 +833,42 @@ const preserveDevelopmentBindings = ({
   }
 };
 
-type KeywordLiteral = (namespace: Namespace, key: string) => string;
-
-// Bun checks the original TypeScript separately from the JS linker. Give both
-// passes the same lexical bindings, including names used only in type space.
+// Virtual JS exports are untyped in Bun's AOT checker. Give a key the same
+// type as its generated declaration. Bun erases the assertion before emission.
 const lowerTypedBindings = (
   program: NodePath<t.Program>,
   current: ReturnType<typeof analyze>,
-  literal: KeywordLiteral,
+  route: typeof keywordRoute,
 ) => {
   if (current.retainedTypes.size)
     throw new KeywordError(
       'UNSUPPORTED_SYNTAX',
       'Use explicit keyword members in a typed Bun bundle.',
     );
-  const declarations: t.VariableDeclaration[] = [];
+  const declarations: (t.ImportDeclaration | t.VariableDeclaration)[] = [];
   const names = new Map<string, t.Identifier>();
   const binding = (namespace: Namespace, key: string) => {
-    const value = literal(namespace, key);
+    const value = declarationValue(namespace, key);
     let id = names.get(value);
     if (!id) {
       id = program.scope.generateUidIdentifier('v');
       names.set(value, id);
+      const imported = program.scope.generateUidIdentifier('i');
+      declarations.push(
+        t.importDeclaration(
+          [t.importDefaultSpecifier(imported)],
+          t.stringLiteral(route(namespace, key)),
+        ),
+      );
       declarations.push(
         t.variableDeclaration('const', [
-          t.variableDeclarator(id, t.stringLiteral(value)),
+          t.variableDeclarator(
+            id,
+            t.tsAsExpression(
+              t.cloneNode(imported),
+              t.tsLiteralType(t.stringLiteral(value)),
+            ),
+          ),
         ]),
       );
     }
@@ -864,9 +878,9 @@ const lowerTypedBindings = (
     const ns = imported.namespace;
     const replacement =
       kind === 'query'
-        ? t.tsLiteralType(t.stringLiteral(literal(ns, key)))
+        ? t.tsLiteralType(t.stringLiteral(declarationValue(ns, key)))
         : kind === 'type-key'
-          ? t.stringLiteral(literal(ns, key))
+          ? t.stringLiteral(declarationValue(ns, key))
           : kind === 'jsx'
             ? t.jsxIdentifier(binding(ns, key).name)
             : binding(ns, key);
@@ -1088,8 +1102,8 @@ const lowerKeywordBindings = (
 };
 
 interface AnalysisContext {
-  readonly literal?: KeywordLiteral;
-  readonly dependency?: (specifier: string) => void;
+  readonly aotRoute?: typeof keywordRoute;
+
   readonly published?: boolean;
   readonly preserveBindings?: boolean;
   readonly bindingRoute?: typeof keywordRoute;
@@ -1123,41 +1137,21 @@ const compile = (
     visitor: {
       Program(program) {
         context.prepare?.(program);
-        const dependency = context.dependency;
-        if (dependency)
-          program.traverse({
-            ImportDeclaration({ node }) {
-              dependency(node.source.value);
-            },
-            ExportNamedDeclaration({ node }) {
-              if (node.source) dependency(node.source.value);
-            },
-            ExportAllDeclaration({ node }) {
-              dependency(node.source.value);
-            },
-            TSImportType({ node }) {
-              dependency(node.source.value);
-            },
-            ImportExpression({ node }) {
-              if (t.isStringLiteral(node.source)) dependency(node.source.value);
-            },
-          });
         const current = analyze(
           program,
           id,
           context.published,
           context.checkObjects,
-          context.literal,
+          Boolean(context.aotRoute),
         );
         analysis = current;
         if (context.onImport)
           for (const path of current.imports)
             if (path.parentPath.isProgram()) context.onImport(path.node);
-        if (!current.relevant) return;
-        if (transform || dependency) runtime = runtimeKeywords(current);
-        if (!transform) return;
-        if (context.literal) {
-          lowerTypedBindings(program, current, context.literal);
+        if (!transform || !current.relevant) return;
+        runtime = runtimeKeywords(current);
+        if (context.aotRoute) {
+          lowerTypedBindings(program, current, context.aotRoute);
           return;
         }
         if (context.preserveBindings) {
@@ -1232,17 +1226,14 @@ const compile = (
 export const keywordCandidate =
   /~(?:k|['"\x60\\])|\\(?:x7[eE]|u007[eE]|u\{0*7[eE]\}|176)/;
 
-export const inspectTypedSource = (
+export const transformAotSource = (
   code: string,
   id: string,
-  dependency: (specifier: string) => void,
-) => compile(code, id, false, { checkObjects: true, dependency });
-
-export const emitTypedSource = (
-  code: string,
-  id: string,
-  literal: KeywordLiteral,
-) => compile(code, id, true, { literal })!.code;
+  aotRoute: typeof keywordRoute,
+) =>
+  keywordCandidate.test(code)
+    ? compile(code, id, true, { checkObjects: true, aotRoute })
+    : null;
 
 export const transformWithBindings = (
   code: string,

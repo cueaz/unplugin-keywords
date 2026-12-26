@@ -70,6 +70,7 @@ import {
 import {
   extractSourceKeywords,
   keywordCandidate,
+  transformAotSource,
   transformDevelopmentCode,
   transformWithBindings,
 } from './transform.js';
@@ -177,7 +178,10 @@ export const createKeywordPlugin = (
   const nativeBuild = nativeEngine
     ? new NativeKeywordBuild(secret, isDev, virtualKeywords, late)
     : undefined;
-  const bunConfigurations = new WeakMap<object, () => void>();
+  const bunConfigurations = new WeakMap<
+    object,
+    ReturnType<typeof setupBunKeywords>
+  >();
   const usesOpaqueRequests = framework === 'bun' || nativeEngine;
   const nativeBindingRoute = usesOpaqueRequests
     ? (namespace: Namespace, keyword: string) =>
@@ -652,9 +656,10 @@ export const createKeywordPlugin = (
       async handler(code, id) {
         const file = id.split('?')[0]!;
         try {
+          let aot = false;
           if (framework === 'bun') {
             const build = (this as Scope).getNativeBuildContext?.()?.build;
-            if (build) bunConfigurations.get(build)?.();
+            if (build) aot = bunConfigurations.get(build)?.() ?? false;
           }
           const inventory = inventoryForBuild();
           const component = COMPONENT_FILE.test(file) && !file.endsWith('.mdx');
@@ -698,15 +703,18 @@ export const createKeywordPlugin = (
             ? { bindings: vueSource.bindings, separateModule: vueTemplate }
             : undefined;
           const development = serve || isDev;
-          const result = development
-            ? transformDevelopmentCode(code, file, templateBindings)
-            : transformWithBindings(
-                code,
-                file,
-                nativeBindingRoute,
-                nativeGroupRoute,
-                templateBindings,
-              );
+          const result =
+            aot && TYPED_SOURCE_FILE.test(file)
+              ? transformAotSource(code, file, nativeBindingRoute!)
+              : development
+                ? transformDevelopmentCode(code, file, templateBindings)
+                : transformWithBindings(
+                    code,
+                    file,
+                    nativeBindingRoute,
+                    nativeGroupRoute,
+                    templateBindings,
+                  );
           let objectChecks = result?.objectChecks;
           if (
             objectChecks &&

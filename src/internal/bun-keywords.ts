@@ -24,7 +24,8 @@ import {
 
 interface BunBuild {
   config: {
-    compile?: boolean | { outfile?: string };
+    compile?: boolean | { outfile?: string; aot?: boolean };
+    dts?: boolean;
     external?: readonly string[];
     outdir?: string;
     plugins: readonly SetupPlugin[];
@@ -59,13 +60,15 @@ interface BunKeywords {
   finish(): Promise<void>;
 }
 
-export const setupBunKeywords = (
-  build: BunBuild,
-  keywords: BunKeywords,
-): (() => void) => {
+export const setupBunKeywords = (build: BunBuild, keywords: BunKeywords) => {
   const { config } = build;
   const namespace = keywords.isDev ? PLUGIN_NAME : 'virtual-modules';
   const checkConfiguration = (): boolean => {
+    if (config.dts)
+      throw new KeywordError(
+        'INVALID_OPTIONS',
+        'Bun dts cannot preserve transformed keyword types reliably. Use compile: { aot: true } for an executable.',
+      );
     const { compile, external, outdir, plugins } = config;
     rejectKeywordExternals(external);
     const toDisk = Boolean(outdir || compile);
@@ -88,6 +91,9 @@ export const setupBunKeywords = (
   let toDisk = checkConfiguration();
   let configurationChecked = false;
   const keys = emptyKeywords();
+
+  const isAot = () =>
+    typeof config.compile === 'object' && config.compile?.aot === true;
   let completion: { ok: true } | { ok: false; error: unknown } | undefined;
 
   build.onLoad(
@@ -131,8 +137,10 @@ export const setupBunKeywords = (
 
   // Bun lets later plugin setups mutate the config before loading any input.
   return () => {
-    if (configurationChecked) return;
-    toDisk = checkConfiguration();
-    configurationChecked = true;
+    if (!configurationChecked) {
+      toDisk = checkConfiguration();
+      configurationChecked = true;
+    }
+    return isAot();
   };
 };
