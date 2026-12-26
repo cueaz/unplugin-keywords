@@ -1,5 +1,18 @@
 # Changelog
 
+## [3.1.0](https://github.com/cueaz/unplugin-keywords/compare/v3.0.0...v3.1.0) (2026-12-26)
+
+
+### Features
+
+* preserve keyword types in Bun typed bundles and AOT builds ([1ffdf2a](https://github.com/cueaz/unplugin-keywords/commit/1ffdf2ae8028da93900e95edb5b196309208337a))
+
+
+### Bug Fixes
+
+* preserve keyword types in direct Bun AOT without scanning dependencies ([10b8ee1](https://github.com/cueaz/unplugin-keywords/commit/10b8ee18fb04842a730780651aafe5f2f87bcfc6))
+* reconcile keyword declarations and reuse analysis across watch builds ([52d6543](https://github.com/cueaz/unplugin-keywords/commit/52d6543465f1021fb81986a6eb83cfb838a5f3d8))
+
 ## [3.0.0](https://github.com/cueaz/unplugin-keywords/compare/v2.18.0...v3.0.0) (2026-12-21)
 
 
