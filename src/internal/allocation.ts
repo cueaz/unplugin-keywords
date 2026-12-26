@@ -236,7 +236,11 @@ export class KeywordAllocation {
     return true;
   }
 
-  complete(keys: KeywordSet, strategy: 'counter' | 'prefix'): void {
+  complete(
+    keys: KeywordSet,
+    strategy: 'counter' | 'prefix',
+    runtimeLocals?: ReadonlySet<string>,
+  ): void {
     for (const key of [...keys.raw].sort()) this.value('raw', key);
     for (const key of [...keys.public].sort()) this.value('public', key);
     if (strategy === 'prefix') this.#assignPrefixes(keys.local);
@@ -244,7 +248,13 @@ export class KeywordAllocation {
       // Proofs belong to this finalized graph only. Removing a skipped token
       // preserves a proof, adding one invalidates it for every other group.
       const exclusions = new Map<string, number>();
-      for (const key of [...keys.local].sort()) this.#allocate(key, exclusions);
+      // A purely type-level local must not renumber application properties.
+      const sorted = [...keys.local].sort();
+      if (runtimeLocals)
+        for (const key of sorted)
+          if (runtimeLocals.has(key)) this.#allocate(key, exclusions);
+      for (const key of sorted)
+        if (!runtimeLocals?.has(key)) this.#allocate(key, exclusions);
     }
     this.#complete = true;
     this.#modules.clear();

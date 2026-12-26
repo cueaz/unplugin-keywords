@@ -8,6 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createHasher } from '../../dist/api.js';
 
@@ -96,6 +97,122 @@ describe('native-compilers/bun', () => {
     );
   });
 
+  it('preserves typed graphs through Bun declaration emit and native AOT', async () => {
+    const { root } = await project('');
+    const plugin = new URL('../../dist/bun.js', import.meta.url).href;
+    const secret = 'SecretCanary824';
+    const privateNames = [
+      'LocalCanary824',
+      'PublicCanary824',
+      'TypeCanary824',
+      'InlineCanary824',
+      secret,
+      '~keywords',
+      'unplugin-keywords',
+    ];
+    await writeFile(
+      join(root, 'nested.ts'),
+      `
+      import * as K from '~keywords';
+      import * as PK from '~keywords/public';
+      export interface Shape { [K.LocalCanary824]: 1; [PK.PublicCanary824]: 2 }
+      export type Value = Shape[typeof K.LocalCanary824];
+      export type Mapped = { [P in typeof K.TypeCanary824]: Value };
+      export namespace Outer {export namespace Inner {
+        export type Key = typeof K.LocalCanary824;
+        export const k = K.LocalCanary824;
+      }}
+      export const localKey=K.LocalCanary824;
+      export function probe(): Shape {return {[K.LocalCanary824]:1,[PK.PublicCanary824]:2}}
+    `,
+    );
+    await writeFile(
+      join(root, 'entry.ts'),
+      `
+      import {probe,localKey} from './nested';
+      import type * as K from '~keywords';
+      import {RawCanary824 as raw} from '~keywords/raw';
+      export type Inline = typeof import('~keywords').InlineCanary824;
+      export type Union = typeof K['TypeCanary824'|'LocalCanary824'];
+      export type Indexed = typeof import('~keywords/public')['PublicCanary824'];
+      export type Conditional<T> = T extends Union ? Record<T,Inline> : never;
+      export interface Keyed { [K.InlineCanary824]: 1 }
+      export const value=probe();
+      console.log(JSON.stringify([value,localKey,raw]));
+    `,
+    );
+    const script = `
+      import keywords from ${JSON.stringify(plugin)};
+      const result=await Bun.build({entrypoints:['./entry.ts'],plugins:[keywords({secret:${JSON.stringify(secret)},isDev:false,exportMap:true})],target:'bun',outdir:'dist',dts:true});
+      console.log(JSON.stringify(result.outputs.map(x=>x.path)));
+    `;
+    const outputs = JSON.parse(
+      execFileSync('bun', ['--eval', script], { cwd: root, encoding: 'utf8' }),
+    ) as string[];
+    expect(outputs.map((file) => file.split('/').pop())).toEqual(
+      expect.arrayContaining([
+        'entry.aot.ts',
+        'entry.js',
+        'entry.d.ts',
+        'nested.d.ts',
+      ]),
+    );
+    const expected = JSON.parse(await readFile(map(root), 'utf8'));
+    const local = expected.local.LocalCanary824;
+    const shared = expected.public.PublicCanary824;
+    const result = JSON.stringify([
+      { [local]: 1, [shared]: 2 },
+      local,
+      'RawCanary824',
+    ]);
+    for (const file of outputs) {
+      const contents = await readFile(file, 'utf8');
+      for (const name of privateNames) expect(contents).not.toContain(name);
+    }
+    const typed = join(root, 'dist/entry.aot.ts');
+    execFileSync(
+      process.execPath,
+      [
+        fileURLToPath(
+          new URL('bin/tsc', import.meta.resolve('typescript/package.json')),
+        ),
+        '--ignoreConfig',
+        '--strict',
+        '--module',
+        'preserve',
+        '--noEmit',
+        typed,
+      ],
+      { cwd: root },
+    );
+    expect(
+      execFileSync('bun', [bundle(root)], { encoding: 'utf8' }).trim(),
+    ).toBe(result);
+    for (const flags of [[], ['--no-compile-function-source']]) {
+      const executable = join(root, flags.length ? 'trimmed' : 'app');
+      execFileSync(
+        'bun',
+        [
+          'build',
+          typed,
+          '--compile',
+          '--aot',
+          ...flags,
+          '--outfile',
+          executable,
+        ],
+        { cwd: root, stdio: 'pipe' },
+      );
+      expect(execFileSync(executable, { encoding: 'utf8' }).trim()).toBe(
+        result,
+      );
+      const bytes = await readFile(executable);
+      expect(bytes.includes('RawCanary824')).toBe(true);
+      for (const name of privateNames)
+        for (const encoding of ['utf8', 'utf16le'] as const)
+          expect(bytes.includes(name, 0, encoding), name).toBe(false);
+    }
+  });
   it('lets Bun load binary files without reading them as source text', async () => {
     const config = await project(`
     import * as K from '~keywords';

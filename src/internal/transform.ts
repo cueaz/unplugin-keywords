@@ -195,6 +195,7 @@ const analyze = (
   file: string,
   published = false,
   collectProperties = false,
+  literal?: KeywordLiteral,
 ) => {
   const inventory = new KeywordInventory(),
     bindings = new Map<Binding, Imported>(),
@@ -227,7 +228,11 @@ const analyze = (
         'A keyword string cannot be the object of a nested JSX member.',
       );
     inventory.add(imported.namespace, key);
-    if (!imported.typeOnly && !imported.ambient && !seen.has(path.node)) {
+    if (
+      (literal || !imported.typeOnly) &&
+      !imported.ambient &&
+      !seen.has(path.node)
+    ) {
       seen.add(path.node);
       occurrences.push({ path, imported, key, kind });
       if (
@@ -492,6 +497,26 @@ const analyze = (
     else key.traverse({ ReferencedIdentifier: read });
   };
 
+  const inlineQuery = (
+    path: NodePath,
+    namespace: Namespace,
+    keys: string[],
+  ) => {
+    for (const key of keys) inventory.add(namespace, key);
+    if (!literal) return;
+    if (!keys.length)
+      fail(
+        path,
+        file,
+        'UNSUPPORTED_SYNTAX',
+        'Use a finite set of keyword members in a typed Bun bundle.',
+      );
+    const types = keys.map((key) =>
+      t.tsLiteralType(t.stringLiteral(literal(namespace, key))),
+    );
+    path.replaceWith(types.length === 1 ? types[0]! : t.tsUnionType(types));
+  };
+
   const validateLiteral = (
     path: NodePath,
     value: string | null | undefined,
@@ -555,11 +580,11 @@ const analyze = (
         !path.node.options &&
         !path.node.typeArguments
       ) {
+        const index = indexedTypeKeys(query);
         if (route.keyword !== undefined)
-          inventory.add(route.namespace, route.keyword);
+          inlineQuery(query, route.namespace, [route.keyword]);
         else
-          for (const key of indexedTypeKeys(query)?.keys ?? [])
-            inventory.add(route.namespace, key);
+          inlineQuery(index?.path ?? query, route.namespace, index?.keys ?? []);
         return;
       }
       if (
@@ -582,7 +607,7 @@ const analyze = (
           'UNSUPPORTED_SYNTAX',
           'A deferred route exports only its default value.',
         );
-      inventory.add(route.namespace, route.keyword ?? name);
+      inlineQuery(query, route.namespace, [route.keyword ?? name]);
     },
     TSTypeQuery(path) {
       const expr = path.node.exprName,
@@ -608,7 +633,9 @@ const analyze = (
         occurrence(path, imported, expr.right.name, 'query');
       else {
         const index = indexedTypeKeys(path);
-        if (index?.keys.length === 1)
+        if (literal && index)
+          inlineQuery(index.path, imported.namespace, index.keys);
+        else if (index?.keys.length === 1)
           occurrence(index.path, imported, index.keys[0]!, 'query');
         else {
           retainedTypes.add(binding.identifier);
@@ -801,6 +828,61 @@ const preserveDevelopmentBindings = ({
       );
     }
   }
+};
+
+type KeywordLiteral = (namespace: Namespace, key: string) => string;
+
+// Bun checks the original TypeScript separately from the JS linker. Give both
+// passes the same lexical bindings, including names used only in type space.
+const lowerTypedBindings = (
+  program: NodePath<t.Program>,
+  current: ReturnType<typeof analyze>,
+  literal: KeywordLiteral,
+) => {
+  if (current.retainedTypes.size)
+    throw new KeywordError(
+      'UNSUPPORTED_SYNTAX',
+      'Use explicit keyword members in a typed Bun bundle.',
+    );
+  const declarations: t.VariableDeclaration[] = [];
+  const names = new Map<string, t.Identifier>();
+  const binding = (namespace: Namespace, key: string) => {
+    const value = literal(namespace, key);
+    let id = names.get(value);
+    if (!id) {
+      id = program.scope.generateUidIdentifier('v');
+      names.set(value, id);
+      declarations.push(
+        t.variableDeclaration('const', [
+          t.variableDeclarator(id, t.stringLiteral(value)),
+        ]),
+      );
+    }
+    return t.cloneNode(id);
+  };
+  for (const { path, imported, key, kind } of current.occurrences) {
+    const ns = imported.namespace;
+    const replacement =
+      kind === 'query'
+        ? t.tsLiteralType(t.stringLiteral(literal(ns, key)))
+        : kind === 'type-key'
+          ? t.stringLiteral(literal(ns, key))
+          : kind === 'jsx'
+            ? t.jsxIdentifier(binding(ns, key).name)
+            : binding(ns, key);
+    path.replaceWith(atSource(replacement, path.node));
+  }
+  for (const { path, namespace, keyword } of current.exports) {
+    for (const specifier of path.node.specifiers)
+      if (t.isExportSpecifier(specifier))
+        specifier.local = binding(
+          namespace,
+          exportedKeyword(specifier, keyword),
+        );
+    path.node.source = null;
+  }
+  for (const path of current.imports) path.remove();
+  program.unshiftContainer('body', declarations);
 };
 
 const lowerKeywordBindings = (
@@ -1006,6 +1088,8 @@ const lowerKeywordBindings = (
 };
 
 interface AnalysisContext {
+  readonly literal?: KeywordLiteral;
+  readonly dependency?: (specifier: string) => void;
   readonly published?: boolean;
   readonly preserveBindings?: boolean;
   readonly bindingRoute?: typeof keywordRoute;
@@ -1039,18 +1123,43 @@ const compile = (
     visitor: {
       Program(program) {
         context.prepare?.(program);
+        const dependency = context.dependency;
+        if (dependency)
+          program.traverse({
+            ImportDeclaration({ node }) {
+              dependency(node.source.value);
+            },
+            ExportNamedDeclaration({ node }) {
+              if (node.source) dependency(node.source.value);
+            },
+            ExportAllDeclaration({ node }) {
+              dependency(node.source.value);
+            },
+            TSImportType({ node }) {
+              dependency(node.source.value);
+            },
+            ImportExpression({ node }) {
+              if (t.isStringLiteral(node.source)) dependency(node.source.value);
+            },
+          });
         const current = analyze(
           program,
           id,
           context.published,
           context.checkObjects,
+          context.literal,
         );
         analysis = current;
         if (context.onImport)
           for (const path of current.imports)
             if (path.parentPath.isProgram()) context.onImport(path.node);
-        if (!transform || !current.relevant) return;
-        runtime = runtimeKeywords(current);
+        if (!current.relevant) return;
+        if (transform || dependency) runtime = runtimeKeywords(current);
+        if (!transform) return;
+        if (context.literal) {
+          lowerTypedBindings(program, current, context.literal);
+          return;
+        }
         if (context.preserveBindings) {
           preserveDevelopmentBindings(current);
           return;
@@ -1122,6 +1231,18 @@ const compile = (
 // Escapes can spell the tilde without leaving a literal "~keywords".
 export const keywordCandidate =
   /~(?:k|['"\x60\\])|\\(?:x7[eE]|u007[eE]|u\{0*7[eE]\}|176)/;
+
+export const inspectTypedSource = (
+  code: string,
+  id: string,
+  dependency: (specifier: string) => void,
+) => compile(code, id, false, { checkObjects: true, dependency });
+
+export const emitTypedSource = (
+  code: string,
+  id: string,
+  literal: KeywordLiteral,
+) => compile(code, id, true, { literal })!.code;
 
 export const transformWithBindings = (
   code: string,
