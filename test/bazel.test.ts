@@ -7,6 +7,7 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
+  appendFile,
   cp,
   mkdir,
   mkdtemp,
@@ -288,12 +289,20 @@ use_repo(typescript, "npm_typescript")
         },
       );
     }
-    const consumerManifest = join(root, 'package.json');
-    const consumerPackage = JSON.parse(
-      await readFile(consumerManifest, 'utf8'),
+    // The fixture is installed outside this workspace. Use the exact tools
+    // under test without a second set of version pins.
+    const catalog = ['catalog:'];
+    for (const name of ['rolldown', 'rollup', 'typescript']) {
+      const manifest = new URL(import.meta.resolve(`${name}/package.json`));
+      const { version } = JSON.parse(await readFile(manifest, 'utf8')) as {
+        version: string;
+      };
+      catalog.push(`  ${name}: ${version}`);
+    }
+    await appendFile(
+      join(root, 'pnpm-workspace.yaml'),
+      `\n${catalog.join('\n')}\n`,
     );
-    consumerPackage.devDependencies = { typescript: compilerVersion };
-    await writeFile(consumerManifest, JSON.stringify(consumerPackage));
     execFileSync(
       'pnpm',
       ['install', '--lockfile-only', '--ignore-scripts', '--prefer-offline'],

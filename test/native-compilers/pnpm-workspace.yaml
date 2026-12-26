@@ -1,4 +1,28 @@
 packages: []
+
+catalog:
+  '@astrojs/compiler-rs': 0.3.2
+  '@astrojs/node': 11.2.2
+  '@astrojs/react': 7.1.11
+  '@mdx-js/mdx': 3.1.1
+  '@mdx-js/rollup': 3.1.1
+  '@rsbuild/core': 2.3.10
+  '@rspack/core': 2.3.7
+  '@sveltejs/vite-plugin-svelte': 7.4.0
+  '@vitejs/plugin-react': 6.4.0
+  '@vitejs/plugin-vue': 6.1.2
+  '@vue/compiler-sfc': 3.5.48
+  astro: 7.5.3
+  playwright-core: 1.66.1
+  react: 19.2.8
+  react-dom: 19.2.8
+  svelte: 5.56.7
+  vite: 8.4.2
+  vue: 3.5.48
+  webpack: 5.112.2
+
+catalogMode: strict
+
 overrides:
   css-select@6>css-what: 8.1.0
   svgo>css-what: 8.1.0

@@ -4,6 +4,66 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+catalogs:
+  default:
+    '@astrojs/compiler-rs':
+      specifier: 0.3.2
+      version: 0.3.2
+    '@astrojs/node':
+      specifier: 11.2.2
+      version: 11.2.2
+    '@astrojs/react':
+      specifier: 7.1.11
+      version: 7.1.11
+    '@mdx-js/mdx':
+      specifier: 3.1.1
+      version: 3.1.1
+    '@mdx-js/rollup':
+      specifier: 3.1.1
+      version: 3.1.1
+    '@rsbuild/core':
+      specifier: 2.3.10
+      version: 2.3.10
+    '@rspack/core':
+      specifier: 2.3.7
+      version: 2.3.7
+    '@sveltejs/vite-plugin-svelte':
+      specifier: 7.4.0
+      version: 7.4.0
+    '@vitejs/plugin-react':
+      specifier: 6.4.0
+      version: 6.4.0
+    '@vitejs/plugin-vue':
+      specifier: 6.1.2
+      version: 6.1.2
+    '@vue/compiler-sfc':
+      specifier: 3.5.48
+      version: 3.5.48
+    astro:
+      specifier: 7.5.3
+      version: 7.5.3
+    playwright-core:
+      specifier: 1.66.1
+      version: 1.66.1
+    react:
+      specifier: 19.2.8
+      version: 19.2.8
+    react-dom:
+      specifier: 19.2.8
+      version: 19.2.8
+    svelte:
+      specifier: 5.56.7
+      version: 5.56.7
+    vite:
+      specifier: 8.4.2
+      version: 8.4.2
+    vue:
+      specifier: 3.5.48
+      version: 3.5.48
+    webpack:
+      specifier: 5.112.2
+      version: 5.112.2
+
 overrides:
   css-select@6>css-what: 8.1.0
   svgo>css-what: 8.1.0
@@ -13,61 +73,61 @@ importers:
   .:
     devDependencies:
       '@astrojs/compiler-rs':
-        specifier: 0.3.2
+        specifier: 'catalog:'
         version: 0.3.2(@emnapi/core@2.0.0-beta.3)(@emnapi/runtime@2.0.0-beta.3)
       '@astrojs/node':
-        specifier: 11.2.2
+        specifier: 'catalog:'
         version: 11.2.2(astro@7.5.3(@types/node@26.6.11)(terser@5.51.4)(yaml@2.9.1))(supports-color@8.1.1)
       '@astrojs/react':
-        specifier: 7.1.11
+        specifier: 'catalog:'
         version: 7.1.11(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(astro@7.5.3(@types/node@26.6.11)(terser@5.51.4)(yaml@2.9.1))(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(vite@8.4.2(@types/node@26.6.11)(terser@5.51.4)(yaml@2.9.1))
       '@mdx-js/mdx':
-        specifier: 3.1.1
+        specifier: 'catalog:'
         version: 3.1.1(supports-color@8.1.1)
       '@mdx-js/rollup':
-        specifier: 3.1.1
+        specifier: 'catalog:'
         version: 3.1.1(rollup@4.70.2)(supports-color@8.1.1)
       '@rsbuild/core':
-        specifier: 2.3.10
+        specifier: 'catalog:'
         version: 2.3.10
       '@rspack/core':
-        specifier: 2.3.7
+        specifier: 'catalog:'
         version: 2.3.7(@swc/helpers@0.5.24)
       '@sveltejs/vite-plugin-svelte':
-        specifier: 7.4.0
+        specifier: 'catalog:'
         version: 7.4.0(svelte@5.56.7)(vite@8.4.2(@types/node@26.6.11)(terser@5.51.4)(yaml@2.9.1))
       '@vitejs/plugin-react':
-        specifier: 6.4.0
+        specifier: 'catalog:'
         version: 6.4.0(vite@8.4.2(@types/node@26.6.11)(terser@5.51.4)(yaml@2.9.1))
       '@vitejs/plugin-vue':
-        specifier: 6.1.2
+        specifier: 'catalog:'
         version: 6.1.2(vite@8.4.2(@types/node@26.6.11)(terser@5.51.4)(yaml@2.9.1))(vue@3.5.48)
       '@vue/compiler-sfc':
-        specifier: 3.5.48
+        specifier: 'catalog:'
         version: 3.5.48
       astro:
-        specifier: 7.5.3
+        specifier: 'catalog:'
         version: 7.5.3(@types/node@26.6.11)(terser@5.51.4)(yaml@2.9.1)
       playwright-core:
-        specifier: 1.66.1
+        specifier: 'catalog:'
         version: 1.66.1
       react:
-        specifier: 19.2.8
+        specifier: 'catalog:'
         version: 19.2.8
       react-dom:
-        specifier: 19.2.8
+        specifier: 'catalog:'
         version: 19.2.8(react@19.2.8)
       svelte:
-        specifier: 5.56.7
+        specifier: 'catalog:'
         version: 5.56.7
       vite:
-        specifier: 8.4.2
+        specifier: 'catalog:'
         version: 8.4.2(@types/node@26.6.11)(terser@5.51.4)(yaml@2.9.1)
       vue:
-        specifier: 3.5.48
+        specifier: 'catalog:'
         version: 3.5.48
       webpack:
-        specifier: 5.112.2
+        specifier: 'catalog:'
         version: 5.112.2(csso@5.0.5)(lightningcss@1.33.0)(postcss@8.5.35)(sharp@0.35.6(@types/node@26.6.11))(svgo@4.1.0)
 
 packages:

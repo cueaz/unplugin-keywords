@@ -7,7 +7,10 @@
     "fixture-left": "file:left.tgz",
     "fixture-right": "file:right.tgz",
     "fixture-plain": "file:plain.tgz",
-    "rolldown": "1.3.4",
-    "rollup": "4.62.2"
+    "rolldown": "catalog:",
+    "rollup": "catalog:"
+  },
+  "devDependencies": {
+    "typescript": "catalog:"
   }
 }
