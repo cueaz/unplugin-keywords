@@ -29,27 +29,28 @@ jobs:
       - uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
         id: release
         if: github.event_name == 'push'
+      # Use the workflow commit, never executable code from the release candidate.
+      - &trusted
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /tools/release.ts
+            /.node-version
+            /package.json
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
       - id: resume
         if: github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_ID: ${{ inputs.release_id }}
-        shell: bash
-        run: |
-          [[ "$RELEASE_ID" =~ ^[0-9]+$ ]]
-          repo="repos/$GITHUB_REPOSITORY"
-          gh api "$repo/releases/$RELEASE_ID" > release.json
-          jq -e '.draft and (.prerelease | not)' release.json
-          tag=$(jq -er '.tag_name' release.json)
-          sha=$(jq -er '.target_commitish' release.json)
-          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$sha" =~ ^[a-f0-9]{40}$ ]]
-          gh api "$repo/git/ref/tags/$tag" |
-            jq -e --arg sha "$sha" '.object.type == "commit" and .object.sha == $sha'
-          gh api "$repo/compare/$sha...$GITHUB_SHA" |
-            jq -e --arg sha "$sha" '.merge_base_commit.sha == $sha'
-          echo "id=$RELEASE_ID" >> "$GITHUB_OUTPUT"
-          echo "tag_name=$tag" >> "$GITHUB_OUTPUT"
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+        run: node tools/release.ts resume
 
   verify:
     needs: prepare
@@ -72,6 +73,8 @@ jobs:
       RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
       DIGEST: ${{ needs.verify.outputs.digest }}
     steps:
+      - *trusted
+      - *node
       - &download
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -79,36 +82,9 @@ jobs:
           merge-multiple: true
           digest-mismatch: error
           path: ${{ runner.temp }}/candidate
-      - &verify
-        working-directory: ${{ runner.temp }}/candidate
+      - run: node tools/release.ts preflight
         env:
           GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          [[ "$DIGEST" =~ ^[a-f0-9]{64}$ ]]
-          [[ "$RELEASE_ID" =~ ^[0-9]+$ ]]
-          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          sha256sum unplugin-keywords.tgz unplugin-keywords-bazel.tar.gz > SHA256SUMS
-          echo "$DIGEST  SHA256SUMS" | sha256sum --check
-          tar -xOf unplugin-keywords.tgz package/package.json |
-            jq -e '.name == "unplugin-keywords" and ("v" + .version) == env.RELEASE_TAG and (has("scripts") | not) and (has("publishConfig") | not)'
-          gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG" |
-            jq -e '.object.type == "commit" and .object.sha == env.RELEASE_SHA'
-      - &draft
-        working-directory: ${{ runner.temp }}/candidate
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" > release.json
-          jq -e '.tag_name == env.RELEASE_TAG and .target_commitish == env.RELEASE_SHA' release.json
-          archive=unplugin-keywords-bazel.tar.gz
-          sha256sum "$archive" > "$archive.sha256"
-          for file in "$archive" "$archive.sha256"; do
-            digest="sha256:$(sha256sum "$file" | cut -d ' ' -f1)"
-            jq -e --arg name "$file" --arg digest "$digest" \
-              'all(.assets[] | select(.name == $name); .digest == $digest)' release.json
-          done
 
   publish:
     needs: [prepare, verify, preflight]
@@ -118,35 +94,13 @@ jobs:
       id-token: write
     env: *identity
     steps:
+      - *trusted
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        with:
-          version: ${{ needs.verify.outputs.pnpm }}
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: ${{ needs.verify.outputs.node }}
-          package-manager-cache: false
+      - *node
       - *download
-      - *verify
-      - working-directory: ${{ runner.temp }}/candidate
-        shell: bash
-        run: |
-          archive=unplugin-keywords.tgz
-          url="https://registry.npmjs.org/unplugin-keywords/${RELEASE_TAG#v}"
-          integrity="sha512-$(openssl dgst -sha512 -binary "$archive" | openssl base64 -A)"
-          # A cached pre-publication 404 must not trigger a second publish on retry.
-          status=$(curl -sS --max-time 30 -o metadata.json -w '%{http_code}' "$url?check=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT")
-          if [[ "$status" == 404 ]]; then
-            pnpm publish "$archive" --no-git-checks
-            # Allow for registry replication and negative caching. Retry only reads.
-            curl -fsS --max-time 30 --retry 9 --retry-max-time 600 --retry-all-errors \
-              -o metadata.json "$url?published=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          elif [[ "$status" != 200 ]]; then
-            exit 1
-          fi
-          jq -e --arg expected "$integrity" '.dist.integrity == $expected' metadata.json
-          curl -fsS --max-time 30 --retry 9 --retry-max-time 600 --retry-all-errors \
-            -o published.tgz "https://registry.npmjs.org/unplugin-keywords/-/unplugin-keywords-${RELEASE_TAG#v}.tgz"
-          cmp "$archive" published.tgz
+      - run: node tools/release.ts publish
+        env:
+          GH_TOKEN: ${{ github.token }}
 
   assets:
     needs: [prepare, verify, publish]
@@ -155,28 +109,9 @@ jobs:
       contents: write
     env: *identity
     steps:
+      - *trusted
+      - *node
       - *download
-      - *verify
-      - *draft
-      - working-directory: ${{ runner.temp }}/candidate
+      - run: node tools/release.ts assets
         env:
           GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          repo="repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID"
-          archive=unplugin-keywords-bazel.tar.gz
-          for file in "$archive" "$archive.sha256"; do
-            digest="sha256:$(sha256sum "$file" | cut -d ' ' -f1)"
-            existing=$(gh api "$repo" | jq -r --arg name "$file" '.assets[] | select(.name == $name) | .digest')
-            if [[ -z "$existing" ]]; then
-              existing=$(curl -fsS -H "Authorization: Bearer $GH_TOKEN" -H 'Content-Type: application/octet-stream' \
-                --data-binary "@$file" "https://uploads.github.com/$repo/assets?name=$file" | jq -er '.digest')
-            fi
-            test "$existing" = "$digest"
-          done
-          draft=$(gh api "$repo" | jq -r '.draft')
-          if [[ "$draft" == true ]]; then
-            gh api --method PATCH "$repo" -F draft=false | jq -e '.draft == false'
-          else
-            test "$draft" = false
-          fi

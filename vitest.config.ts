@@ -20,6 +20,12 @@ export default defineConfig({
       },
       {
         test: {
+          name: 'release',
+          include: ['test/release.test.ts'],
+        },
+      },
+      {
+        test: {
           name: 'integration',
           include: ['test/bazel.test.ts', 'test/native-compilers/*.test.ts'],
           testTimeout: 600_000,

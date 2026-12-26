@@ -15,7 +15,7 @@
       "customType": "regex",
       "managerFilePatterns": ["/^\\.github\\/workflows\\/check\\.yaml$/"],
       "matchStrings": [
-        "go run (?<depName>github\\.com/bazel-contrib/buildtools/v10)/buildifier@(?<currentValue>v\\d+\\.\\d+\\.\\d+)"
+        "buildifier (?<depName>github\\.com/bazel-contrib/buildtools/v10)/buildifier@(?<currentValue>v\\d+\\.\\d+\\.\\d+)"
       ],
       "datasourceTemplate": "go",
       "versioningTemplate": "semver"

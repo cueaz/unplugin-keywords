@@ -71,6 +71,7 @@
     "build": "tsdown",
     "build:demo": "pnpm --filter \"./demo/*\" build",
     "test": "vitest run --project unit",
+    "test:release": "vitest run --project release",
     "test:integration": "vitest run --project integration",
     "test:demo": "pnpm --filter \"./demo/*\" test"
   },

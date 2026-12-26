@@ -17,7 +17,7 @@ Run `pnpm run check`, `pnpm run test`, `pnpm run test:demo` and `pnpm run build:
 ```bash
 scratch=$(mktemp -d)
 KEYWORDS_RELEASE_DIR="$scratch/release" pnpm run test:integration
-bash test/release.sh "$scratch/release"
+KEYWORDS_RELEASE_DIR="$scratch/release" pnpm run test:release
 ```
 
-The drill mocks GitHub, curl and pnpm publication. It exercises the workflow shell blocks using copies of the tested archives. It cannot verify hosted credentials, organization policies or service availability.
+The drill exercises the promotion code using copies of the tested archives and mocks GitHub, registry requests and pnpm publication. It cannot verify hosted credentials, organization policies or service availability.
