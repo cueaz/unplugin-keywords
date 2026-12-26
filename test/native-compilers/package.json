@@ -15,7 +15,7 @@
     "@vitejs/plugin-vue": "6.1.2",
     "@vue/compiler-sfc": "3.5.48",
     "astro": "7.5.3",
-    "playwright-core": "1.62.1",
+    "playwright-core": "1.66.1",
     "react": "19.2.8",
     "react-dom": "19.2.8",
     "svelte": "5.56.7",

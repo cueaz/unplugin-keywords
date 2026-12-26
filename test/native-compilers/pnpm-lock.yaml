@@ -49,8 +49,8 @@ importers:
         specifier: 7.5.3
         version: 7.5.3(@types/node@26.6.11)(terser@5.51.4)(yaml@2.9.1)
       playwright-core:
-        specifier: 1.62.1
-        version: 1.62.1
+        specifier: 1.66.1
+        version: 1.66.1
       react:
         specifier: 19.2.8
         version: 19.2.8
@@ -2057,8 +2057,8 @@ packages:
     resolution: {integrity: sha512-qcJu88Q2IWqJsDD529JKMdwGm/dvInW4HvQnRwiH9JtihJvzGOscDtHE3x1pBKeUOTysQ8kVmLnJ2kJu7yhcGA==}
     engines: {node: '>=12'}
 
-  playwright-core@1.62.1:
-    resolution: {integrity: sha512-wPYSwEBJY9GHraISXqyqtx0na0LpO3XEX7jNDhntbex7tzUS7kLnZsOlFruFJB4Hi/rhDMjXGqHewDZ68nYZVw==}
+  playwright-core@1.66.1:
+    resolution: {integrity: sha512-lP5efAl+gYWinAxY57w9Nmrx84KG5xTxwNkMp+wygEFVXHLLjSIoVqRqW0DgJlLcTdr4qOKjyiyMb3tLHxJBAg==}
     engines: {node: '>=20'}
     hasBin: true
 
@@ -4519,7 +4519,7 @@ snapshots:
 
   picomatch@4.0.7: {}
 
-  playwright-core@1.62.1: {}
+  playwright-core@1.66.1: {}
 
   postcss@8.5.35:
     dependencies:
