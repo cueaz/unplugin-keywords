@@ -17,7 +17,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { deflateRawSync, inflateRawSync } from 'node:zlib';
 import { KeywordError } from './diagnostics.js';
-import { isMissing, READ_BUFFER_BUDGET, writeText } from './io.js';
+import { writeText } from './generated-files.js';
+import { isMissing, READ_BUFFER_BUDGET } from './io.js';
 import { type KeywordBinding, parseKeywordBinding } from './modules.js';
 import { viteDevelopmentId } from './virtual-keywords.js';
 

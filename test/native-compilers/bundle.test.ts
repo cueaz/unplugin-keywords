@@ -98,6 +98,7 @@ interface FixtureOptions {
   external?: boolean;
   exportMap?: string;
   cacheDirectory?: string;
+  memory?: boolean;
   isDev?: boolean;
   child?: boolean;
   lateKeywordAsset?: boolean;
@@ -207,9 +208,11 @@ describe('native-compilers/bundle', () => {
       createCompiler: (root: string, options: FixtureOptions = {}) =>
         webpack({
           ...bundlerOptions(root, options.emitOnErrors),
-          cache: options.cacheDirectory
-            ? { type: 'filesystem', cacheDirectory: options.cacheDirectory }
-            : false,
+          cache: options.memory
+            ? true
+            : options.cacheDirectory
+              ? { type: 'filesystem', cacheDirectory: options.cacheDirectory }
+              : false,
           ...(options.external && {
             externalsType: 'commonjs',
             externals: externalKeywords,
@@ -254,15 +257,17 @@ describe('native-compilers/bundle', () => {
       createCompiler: (root: string, options: FixtureOptions = {}) =>
         rspack({
           ...bundlerOptions(root, options.emitOnErrors),
-          cache: options.cacheDirectory
-            ? {
-                type: 'persistent',
-                storage: {
-                  type: 'filesystem',
-                  directory: options.cacheDirectory,
-                },
-              }
-            : false,
+          cache: options.memory
+            ? true
+            : options.cacheDirectory
+              ? {
+                  type: 'persistent',
+                  storage: {
+                    type: 'filesystem',
+                    directory: options.cacheDirectory,
+                  },
+                }
+              : false,
           ...(options.external && {
             externalsType: 'commonjs',
             externals: externalKeywords,
@@ -416,14 +421,16 @@ describe('native-compilers/bundle', () => {
 
     it.for(
       [false, true].flatMap((isDev) =>
-        [false, true].map((child) => ({ isDev, child })),
+        [false, true].flatMap((child) =>
+          [false, true].map((memory) => ({ isDev, child, memory })),
+        ),
       ),
     )(
-      `${name} publishes the same keywords and diagnostics in watch and cold builds (isDev: $isDev, child: $child)`,
-      async ({ isDev, child }, context) => {
+      `${name} publishes the same keywords and diagnostics in watch and cold builds (isDev: $isDev, child: $child, memory: $memory)`,
+      async ({ isDev, child, memory }, context) => {
         const root = await project(context);
         const entry = join(root, 'entry.mjs');
-        const compiler = createCompiler(root, { isDev, child });
+        const compiler = createCompiler(root, { isDev, child, memory });
         const fixed = wireToken + (isDev ? '' : '.publicWireField');
         const changed = [
           "import * as K from '~keywords';",
@@ -542,6 +549,53 @@ describe('native-compilers/bundle', () => {
       await verifyNoOutput(root);
     });
 
+    it(`${name} reconciles cached declarations when an import disappears and returns`, async (context) => {
+      const root = await project(context);
+      const compiler = createCompiler(root, { memory: true });
+      const entry = join(root, 'entry.mjs');
+      const original = await readFile(entry, 'utf8');
+      const library = join(root, 'library.mjs');
+      await writeFile(
+        library,
+        `${await readFile(library, 'utf8')}\nconsole.log(K.libraryOnly);`,
+      );
+      const run = async () => {
+        const stats = await new Promise<Stats>((resolve, reject) => {
+          compiler.run((error, stats) => {
+            if (error || !stats)
+              reject(error ?? new Error('Missing compiler stats'));
+            else resolve(stats);
+          });
+        });
+        expect(stats.toString({ all: false, errors: true })).toBe('');
+        return readFile(
+          join(root, 'node_modules', '~keywords', 'index.d.ts'),
+          'utf8',
+        );
+      };
+      try {
+        const initial = await run();
+        expect(initial).toContain('libraryOnly');
+        replaceEntry(
+          root,
+          "import * as K from '~keywords'; export const result = K.replacement;",
+        );
+        const reduced = await run();
+        expect(reduced).toContain('replacement');
+        expect(reduced).not.toMatch(/libraryOnly|privateFieldA/);
+        replaceEntry(root, original);
+        expect(await run()).toBe(initial);
+        replaceEntry(root, 'export const result = 0;');
+        expect(await run()).not.toMatch(
+          /libraryOnly|privateFieldA|replacement/,
+        );
+      } finally {
+        await new Promise<void>((resolve, reject) =>
+          compiler.close((error) => (error ? reject(error) : resolve())),
+        );
+      }
+    });
+
     it(`${name} preserves finalized output with a persistent cache across compiler instances`, async (context) => {
       const root = await project(context);
       const cache = join(root, 'cache');
@@ -573,6 +627,33 @@ describe('native-compilers/bundle', () => {
       expect(await bundle()).toEqual(changed);
     });
   }
+
+  it('keeps physical files on the webpack watch list and drops only keyword virtual resources', async (context) => {
+    const root = await project(context);
+    const real = await realpath(root);
+    const file = '_virtual_user.mjs';
+    await writeFile(join(root, file), 'console.log("real");');
+    replaceEntry(
+      root,
+      `import './${file}'; import * as K from '~keywords'; console.log(K.active);`,
+    );
+    const compiler = webpack({
+      ...bundlerOptions(root),
+      plugins: [webpackKeywords(pluginOptions(root))],
+    });
+    const dependencies = new Set<string>();
+    compiler.hooks.afterCompile.tap('watch-fixture', (compilation) => {
+      for (const path of compilation.fileDependencies) dependencies.add(path);
+    });
+    expect((await compile(compiler)).hasErrors()).toBe(false);
+    expect(dependencies).toContain(join(real, file));
+    expect(dependencies).toContain(join(real, 'entry.mjs'));
+    expect(
+      [...dependencies].filter((path) =>
+        path.startsWith(join(real, '_virtual_')),
+      ),
+    ).toEqual([join(real, file)]);
+  });
 
   const rsbuildFixture = async (root: string, options: FixtureOptions = {}) => {
     const { entry, output, optimization } = bundlerOptions(root);

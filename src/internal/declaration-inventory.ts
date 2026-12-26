@@ -4,12 +4,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-import {
-  type KeywordSet,
-  type KeywordSnapshot,
-  type Namespace,
-  namespaces,
-} from './model.js';
+import { type KeywordSnapshot, type Namespace, namespaces } from './model.js';
 import { hasPublishedDeclarations, writeGraphDeclarations } from './typegen.js';
 
 // Each distinct (namespace, key) owns one string and counter. A module
@@ -40,7 +35,7 @@ export class DeclarationInventory {
     ) => Promise<void>,
   ) {}
 
-  update(id: string, keywords?: KeywordSet): void {
+  update(id: string, keywords?: KeywordSnapshot): void {
     const previous = this.#modules.get(id);
     // Acquire before releasing so a key retained by this module never
     // transiently reaches zero and triggers an unnecessary publication.
@@ -72,16 +67,14 @@ export class DeclarationInventory {
     else this.#modules.delete(id);
   }
 
-  retain(ids: Iterable<string>, scope?: string): void {
-    if (this.#modules.size === 0) return;
+  // Commit a successful graph in one operation. Removed imports need not
+  // produce a file deletion event, and cached modules may skip transform.
+  replace(modules: ReadonlyMap<string, KeywordSnapshot>, scope?: string): void {
     const prefix = scope === undefined ? '' : `${scope}\0`;
-    const active = new Set<string>();
-    for (const id of ids) {
-      const key = `${prefix}${id}`;
-      if (this.#modules.has(key)) active.add(key);
-    }
+    for (const [id, keys] of modules) this.update(prefix + id, keys);
     for (const id of this.#modules.keys()) {
-      if (id.startsWith(prefix) && !active.has(id)) this.update(id);
+      if (id.startsWith(prefix) && !modules.has(id.slice(prefix.length)))
+        this.update(id);
     }
   }
 

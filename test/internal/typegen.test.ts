@@ -26,7 +26,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { writeEditorDeclarations } from '../../src/internal/bazel/editor.js';
 import { DeclarationInventory } from '../../src/internal/declaration-inventory.js';
 import { publishDeclarations } from '../../src/internal/declaration-publication.js';
-import * as io from '../../src/internal/io.js';
+import * as generatedFiles from '../../src/internal/generated-files.js';
 import { mergeManifest } from '../../src/internal/keyword-manifest.js';
 import {
   emptyKeywords,
@@ -132,7 +132,12 @@ describe('internal/typegen', () => {
       public: [],
       raw: ['same'],
     });
-    inventory.retain(['0', '1']);
+    inventory.replace(
+      new Map([
+        ['0', keys],
+        ['1', { ...emptyKeywords(), local: new Set(['same']) }],
+      ]),
+    );
     inventory.update('0', keys);
     await inventory.flush();
     expect(publish).toHaveBeenCalledTimes(2);
@@ -499,7 +504,7 @@ describe('internal/typegen', () => {
     const local = join(directory, 'index.d.ts');
     const publicTypes = join(directory, 'public.d.ts');
     const writer = vi
-      .spyOn(io, 'writeTextSet')
+      .spyOn(generatedFiles, 'writeTextSet')
       .mockImplementation(async (directory, files) => {
         for (const [name, input] of files) {
           const text = typeof input === 'string' ? input : [...input].join('');

@@ -6,7 +6,7 @@
 
 import * as path from 'node:path';
 import type { ParsedCommandLine, RawCompilerOptions } from 'typescript/proto';
-import { writeText } from '../io.js';
+import { writeText } from '../generated-files.js';
 import { declarationAliases } from '../typegen.js';
 
 const relativePath = (from: string, to: string): string => {

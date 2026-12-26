@@ -11,10 +11,18 @@ import type { Plugin, ResolvedConfig } from 'vite';
 import { VIRTUAL_MODULE_ID } from './internal/constants.js';
 import { DeclarationInventory } from './internal/declaration-inventory.js';
 import { KeywordError } from './internal/diagnostics.js';
+import { keywordSnapshot } from './internal/model.js';
 import type { Options } from './internal/options.js';
 import { createKeywordPlugin, unpluginFactory } from './internal/plugin.js';
-import { VUE_TEMPLATE_REQUEST } from './internal/source-id.js';
-import { keywordCandidate } from './internal/transform.js';
+import {
+  DECLARATION_FILE,
+  TYPED_SOURCE_FILE,
+  VUE_TEMPLATE_REQUEST,
+} from './internal/source-id.js';
+import {
+  extractSourceKeywords,
+  keywordCandidate,
+} from './internal/transform.js';
 import {
   KEYWORD_VIRTUAL_ID,
   SOURCE_KEYWORD_MODULE,
@@ -27,6 +35,7 @@ import {
   captureViteWorkerOutput,
   ViteWorkerOutputs,
 } from './internal/vite-worker-output.js';
+import { WatchAnalysis } from './internal/watch-analysis.js';
 
 // Vite currently strips worker ownership fields from its public typings.
 // Refuse to merge independent graphs if the host changes this contract.
@@ -132,8 +141,39 @@ const keywords = (options: Options): Plugin => {
   };
   registration.applyToEnvironment = (environment) => {
     const config = environment.getTopLevelConfig();
+    const { build } = environment.config;
+    const analysis =
+      config.command === 'build' && build.watch
+        ? new WatchAnalysis()
+        : undefined;
     const sourceModules: Plugin = {
       name: `${registration.name}:source-modules`,
+      // Inspect the loaded TypeScript before Vite erases type-only references.
+      // Do not re-open a file which may already have changed on disk.
+      transform: {
+        order: 'pre',
+        filter: {
+          id: { include: TYPED_SOURCE_FILE, exclude: DECLARATION_FILE },
+        },
+        async handler(code, id) {
+          if (
+            process.env.JS_BINARY__TARGET ||
+            id.includes('?') ||
+            id.startsWith('\0')
+          )
+            return;
+          const keys = keywordCandidate.test(code)
+            ? await (analysis
+                ? analysis.source(id, code)
+                : extractSourceKeywords(code, id))
+            : undefined;
+          return {
+            meta: {
+              keywordSource: keys ? keywordSnapshot(keys) : null,
+            },
+          };
+        },
+      },
       resolveId: {
         order: 'pre',
         filter: { id: [SOURCE_KEYWORD_MODULE, VUE_TEMPLATE_REQUEST] },
@@ -182,7 +222,6 @@ const keywords = (options: Options): Plugin => {
       const stem = file.slice(0, file.length - extension.length);
       exportMap = `${stem}.${scope}${extension}`;
     }
-    const { build } = environment.config;
     let outputPlugin: Plugin | undefined;
     const create = createUnplugin<Options, false>((selected, meta) =>
       createKeywordPlugin(selected, meta, {
@@ -194,6 +233,7 @@ const keywords = (options: Options): Plugin => {
             : undefined,
         inventory,
         inventoryScope: scope,
+        ...(analysis && { analysis }),
         deferInventory: config.isWorker,
         onError: (error) => config.logger.error(String(error)),
         ...(config.command === 'build' &&

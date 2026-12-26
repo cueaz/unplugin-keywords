@@ -7,7 +7,8 @@
 import { constants } from 'node:fs';
 import { lstat, open, opendir, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
-import { fileDigest, isMissing } from './io.js';
+import { fileDigest } from './generated-files.js';
+import { isMissing } from './io.js';
 
 // A hash-shaped name alone does not establish ownership of a file.
 const generated = async (file: string, manifest: boolean): Promise<boolean> => {

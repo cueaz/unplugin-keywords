@@ -47,6 +47,14 @@ export class VirtualKeywords {
     return this.#bindings.get(id);
   }
 
+  retain(active: ReadonlySet<string>): void {
+    for (const [specifier, id] of this.#ids) {
+      if (active.has(id)) continue;
+      this.#ids.delete(specifier);
+      this.#bindings.delete(id);
+    }
+  }
+
   #id(specifier: string): string {
     return `\0m/v${keywordDigest(this.secret, 'virtual/v3', specifier).slice(0, 40)}`;
   }

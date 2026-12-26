@@ -18,12 +18,12 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+import { writeText } from '../../src/internal/generated-files.js';
 import {
   forEachInput,
   MAX_LINE_CHARACTERS,
   readLines,
   readText,
-  writeText,
 } from '../../src/internal/io.js';
 
 vi.mock(import('node:fs/promises'), { spy: true });

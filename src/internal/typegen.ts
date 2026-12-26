@@ -15,11 +15,10 @@ import {
   chunks,
   discardInterruptedStages,
   fileDigest,
-  isMissing,
-  readText,
   writeTextSet,
   writeTextVersion,
-} from './io.js';
+} from './generated-files.js';
+import { isMissing, readText } from './io.js';
 import { manifestText, mergeManifest } from './keyword-manifest.js';
 import {
   declarationValue,

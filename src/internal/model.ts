@@ -70,6 +70,13 @@ export function assertKeyword(key: unknown): asserts key is string {
   }
 }
 
+// Set instances do not survive all host metadata serialization boundaries.
+export const keywordSnapshot = (keys: KeywordSet) => ({
+  local: [...keys.local],
+  public: [...keys.public],
+  raw: [...keys.raw],
+});
+
 export const emptyKeywords = (): KeywordSet => ({
   local: new Set(),
   public: new Set(),
@@ -91,7 +98,7 @@ export class KeywordInventory {
   }
 }
 
-export const mergeKeywords = (sets: Iterable<KeywordSet>): KeywordSet => {
+export const mergeKeywords = (sets: Iterable<KeywordSnapshot>): KeywordSet => {
   const inventory = new KeywordInventory();
   for (const keys of sets) inventory.merge(keys);
   return inventory.keywords;

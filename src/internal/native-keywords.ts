@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: MIT
  */
 
+import type { NativeBuildContext } from 'unplugin';
 import { KeywordAllocation } from './allocation.js';
 import { PLUGIN_NAME } from './constants.js';
 import { KeywordError } from './diagnostics.js';
@@ -11,22 +12,24 @@ import {
   checkForwardedProperties,
   type Forwarded,
 } from './forwarded-properties.js';
+import { KeywordGraph, type ModuleFacts } from './graph.js';
 import { forEachInput } from './io.js';
 import { type LateKeywords, verifyFinalKeywords } from './late-keywords.js';
-import { emptyKeywords, type ObjectPropertyGraph } from './model.js';
+import { type KeywordSnapshot, keywordSnapshot } from './model.js';
 import {
-  addBinding,
   type KeywordBinding,
   parseKeywordBinding,
   renderBinding,
 } from './modules.js';
 import { externalKeyword, isKeywordRequest } from './output-guards.js';
+import { keywordCandidate, type transformWithBindings } from './transform.js';
 import {
   KEYWORD_VIRTUAL_ID,
   type VirtualKeywords,
 } from './virtual-keywords.js';
+import { WatchAnalysis } from './watch-analysis.js';
 
-interface NativeCompilation {
+export interface NativeCompilation {
   children?: readonly NativeCompilation[];
   errors: Error[];
   hooks: {
@@ -44,15 +47,13 @@ interface NativeCompilation {
   };
 }
 
-export interface NativeModuleMetadata {
-  buildInfo?: {
-    keywordForwarded?: Forwarded;
-    keywordObjectGraph?: ObjectPropertyGraph | undefined;
-  };
+interface NativeModuleMetadata {
+  identifier(): string;
+  buildInfo?: { keywordFacts?: ModuleFacts | null; keywordVirtual?: boolean };
 }
 
 interface GraphModule extends NativeModuleMetadata {
-  identifier(): string;
+  readonly resource?: string;
   originalSource?(): { source(): string | Uint8Array } | null;
 }
 
@@ -247,11 +248,14 @@ const guardNativeOutputs = (
 interface CompilationKeywords {
   plan: KeywordAllocation;
   sources: Map<string, string>;
+  declarations?: Map<string, KeywordSnapshot>;
+  virtualFiles?: Set<string>;
   finalized: boolean;
 }
 
 export class NativeKeywordBuild {
   readonly #compilations = new WeakMap<object, CompilationKeywords>();
+  readonly #watch = new WeakMap<object, WatchAnalysis>();
   readonly #blocked = new WeakSet<object>();
 
   constructor(
@@ -278,11 +282,89 @@ export class NativeKeywordBuild {
     return this.#state(compilation).plan;
   }
 
+  // Persistent caches must not persist opaque requests, but the same watch
+  // compiler can still reuse the pure transform across its compilations.
+  #analysis(compiler: object): WatchAnalysis {
+    let cache = this.#watch.get(compiler);
+    if (!cache) {
+      cache = new WatchAnalysis();
+      this.#watch.set(compiler, cache);
+    }
+    return cache;
+  }
+
+  transform(
+    native: Extract<NativeBuildContext, { framework: 'webpack' | 'rspack' }>,
+    code: string,
+    run: () => ReturnType<typeof transformWithBindings>,
+  ) {
+    const { compiler, loaderContext } = native;
+    const module = loaderContext?._module as NativeModuleMetadata | undefined;
+    const cache = compiler.options.cache;
+    const memory = typeof cache === 'object' && cache?.type === 'memory';
+    const result =
+      compiler.watchMode && !memory && module && keywordCandidate.test(code)
+        ? this.#analysis(compiler).transform(module.identifier(), code, run)
+        : run();
+    const metadata = module?.buildInfo;
+    // Rspack retains custom buildInfo fields across rebuilds. Invalidate
+    // the previous facts when the final keyword disappears.
+    if (!result) {
+      if (metadata?.keywordFacts) metadata.keywordFacts = null;
+      return null;
+    }
+    if (metadata)
+      metadata.keywordFacts = {
+        keywordInventory: keywordSnapshot(result.keywords),
+        keywordForwarded: result.forwarded,
+        keywordObjectGraph: result.objectChecks ?? null,
+      };
+    // Opaque virtual bindings are valid only inside this compiler instance.
+    if (!metadata || !memory) loaderContext?.cacheable(false);
+    return { code: result.code, map: result.map };
+  }
+
+  declarations(compilation: NativeCompilation): Map<string, KeywordSnapshot> {
+    const root = this.#compilations.get(compilation)?.declarations;
+    if (root && !compilation.children?.length) return root;
+    const combined = new Map<string, KeywordSnapshot>();
+    const pending = [compilation];
+    let index = 0;
+    while (pending.length) {
+      const current = pending.pop()!;
+      const modules = this.#compilations.get(current)?.declarations;
+      if (modules) {
+        for (const [id, keys] of modules) combined.set(`${index}\0${id}`, keys);
+      }
+      index++;
+      pending.push(...(current.children ?? []));
+    }
+    return combined;
+  }
+
+  // Webpack includes virtual resources in the physical watch list. Polling
+  // then repeatedly reports them deleted. Only the importing files can change
+  // their contents. Leave real sources and other plugins' resources alone.
+  removeVirtualFiles(compilation: {
+    fileDependencies: { delete(path: string): unknown };
+  }): void {
+    const virtual = this.#compilations.get(compilation)?.virtualFiles;
+    if (virtual)
+      for (const path of virtual) compilation.fileDependencies.delete(path);
+  }
+
   block(compilation: object): void {
     this.#blocked.add(compilation);
   }
 
-  render(compilation: object, id: string, route: KeywordBinding): string {
+  render(
+    compilation: object,
+    id: string,
+    route: KeywordBinding,
+    loader?: { _module?: NativeModuleMetadata },
+  ): string {
+    if (loader?._module?.buildInfo)
+      loader._module.buildInfo.keywordVirtual = true;
     const { plan, sources, finalized } = this.#state(compilation);
     const source = finalized
       ? renderBinding(route, (namespace, key) =>
@@ -305,7 +387,7 @@ export class NativeKeywordBuild {
       async (compilation) => {
         const state = this.#state(compilation);
         const { plan, sources } = state;
-        const keys = emptyKeywords();
+        const graph = new KeywordGraph(plan);
         const leaves = new Map<string, GraphModule>();
         try {
           const modules = reachableModules(compilation, (target, request) => {
@@ -324,19 +406,23 @@ export class NativeKeywordBuild {
               target instanceof compiler.webpack.ExternalModule
             )
               throw externalKeyword();
+            if (target.resource && target.buildInfo?.keywordVirtual) {
+              state.virtualFiles ??= new Set();
+              state.virtualFiles.add(target.resource);
+            }
             if (leaves.has(id)) return;
             leaves.set(id, target);
-            addBinding(keys, route);
+            graph.binding(route);
           });
-          const roots = new Map<string, Forwarded>();
           for (const module of modules) {
-            const exports = module.buildInfo?.keywordForwarded;
-            if (exports?.length) roots.set(module.identifier(), exports);
-            const graph = module.buildInfo?.keywordObjectGraph;
-            if (graph) plan.setObjectChecks(module.identifier(), graph);
+            const facts = module.buildInfo?.keywordFacts;
+            if (facts) graph.module(module.identifier(), facts);
           }
-          if (roots.size) await checkNativeExports(compilation, plan, roots);
-          plan.complete(keys, 'prefix');
+          this.#watch.get(compiler)?.retain(graph.declarations);
+          if (graph.forwarded.size)
+            await checkNativeExports(compilation, plan, graph.forwarded);
+          plan.complete(graph.runtime, 'prefix');
+          state.declarations = graph.declarations;
           state.finalized = true;
           await forEachInput(leaves, async ([id, module]) => {
             const source = renderBinding(
@@ -355,6 +441,7 @@ export class NativeKeywordBuild {
             });
           });
         } catch (error) {
+          this.#watch.get(compiler)?.retain();
           if (!(error instanceof KeywordError)) throw error;
           this.block(compilation);
           compilation.errors.push(error);

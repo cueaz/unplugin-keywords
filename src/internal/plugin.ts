@@ -4,46 +4,33 @@
  * SPDX-License-Identifier: MIT
  */
 
-import { SourceMap, type SourceMapPayload } from 'node:module';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import type { SourceMapPayload } from 'node:module';
+import { join, resolve } from 'node:path';
 import type { UnpluginFactory } from 'unplugin';
 import { KeywordAllocation } from './allocation.js';
 import { setupBunKeywords } from './bun-keywords.js';
-import {
-  extractComponentKeywords,
-  inspectVueComponent,
-} from './component-keywords.js';
 import { PLUGIN_NAME, VIRTUAL_MODULE_ID } from './constants.js';
 import { DeclarationInventory } from './declaration-inventory.js';
 import { KeywordError } from './diagnostics.js';
 import { getKeywordifiedDependencies } from './discovery.js';
 import {
   checkForwardedProperties,
-  type Forwarded,
   type ForwardedModule,
 } from './forwarded-properties.js';
-import { isMissing, readText, writeText } from './io.js';
+import { writeText } from './generated-files.js';
+import { KeywordGraph, type ModuleFacts } from './graph.js';
 import { LateKeywords } from './late-keywords.js';
+import { keywordSnapshot, mergeKeywords, type Namespace } from './model.js';
 import {
-  emptyKeywords,
-  type KeywordSet,
-  mergeKeywords,
-  type Namespace,
-  namespaces,
-  type ObjectPropertyGraph,
-} from './model.js';
-import {
-  addBinding,
   keywordGroupRoute,
   keywordRoute,
   parseKeywordBinding,
   renderBinding,
 } from './modules.js';
 import {
+  type NativeCompilation,
   type NativeCompiler,
   NativeKeywordBuild,
-  type NativeModuleMetadata,
 } from './native-keywords.js';
 import { type Options, validateOptions } from './options.js';
 import {
@@ -68,8 +55,6 @@ import {
   VUE_TEMPLATE_REQUEST,
 } from './source-id.js';
 import {
-  extractSourceKeywords,
-  keywordCandidate,
   transformAotSource,
   transformDevelopmentCode,
   transformWithBindings,
@@ -82,6 +67,8 @@ import {
   viteDevelopmentId,
 } from './virtual-keywords.js';
 import type { ViteKeywords } from './vite-keywords.js';
+import { originalObjectChecks, viteSource } from './vite-source.js';
+import { WatchAnalysis } from './watch-analysis.js';
 
 export type { Options } from './options.js';
 
@@ -90,6 +77,7 @@ const NATIVE_MODULE = /^~keywords(?:-internal)?(?:\/|$)/;
 const VITE_DEV_MODULE = /^\0~keywords-internal\//;
 
 type Scope = {
+  meta?: { watchMode?: boolean };
   environment?: { config?: { consumer?: string } };
   resolve?: (
     source: string,
@@ -102,42 +90,8 @@ type Scope = {
         framework: string;
         compilation?: object | undefined;
         build?: object | undefined;
-        loaderContext?: { _module?: NativeModuleMetadata } | undefined;
       })
     | undefined;
-};
-
-const originalObjectChecks = (
-  graph: ObjectPropertyGraph,
-  context: Scope,
-): ObjectPropertyGraph => {
-  try {
-    const payload = context.getCombinedSourcemap?.();
-    if (!payload?.mappings) return graph;
-    const map = new SourceMap(payload);
-    return {
-      ...graph,
-      objects: graph.objects.map((object) => {
-        if (object.line === undefined) return object;
-        const entry = map.findEntry(object.line - 1, object.column ?? 0);
-        if (!('originalSource' in entry) || !entry.originalSource)
-          return object;
-        const source = entry.originalSource;
-        const file = source.startsWith('file:')
-          ? fileURLToPath(source)
-          : resolve(dirname(graph.file), source);
-        return {
-          ...object,
-          file,
-          line: entry.originalLine + 1,
-          column: entry.originalColumn,
-        };
-      }),
-    };
-  } catch {
-    // A bad map from another transform must not hide a collision diagnostic.
-    return graph;
-  }
 };
 
 interface KeywordProject {
@@ -151,6 +105,7 @@ interface KeywordProject {
   registration?: SetupPlugin;
   live?: ViteKeywords | undefined;
   configureOutput?: ConfigureOutput;
+  analysis?: WatchAnalysis;
 }
 
 export const createKeywordPlugin = (
@@ -166,6 +121,7 @@ export const createKeywordPlugin = (
     );
   const { isDev, secret, exportMap = false } = options;
   const live = project?.live;
+  let analysis = project?.analysis;
   let keywordifiedDependencies: string[] = [];
   let root = project?.root ?? process.cwd();
   let serve = project?.serve ?? false;
@@ -267,33 +223,34 @@ export const createKeywordPlugin = (
   ): Promise<void> => {
     if (serve) return;
     const plan = allocation(context);
-    const keys = emptyKeywords();
-    const forwarded = new Map<string, Forwarded>();
+    const graph = new KeywordGraph(plan);
+    // Rollup restores cached resolutions explicitly. Rolldown replays its
+    // transforms. Raw shared registrations have no single owning graph.
+    const active =
+      project && context.meta?.watchMode ? new Set<string>() : undefined;
     for (const id of ids) {
       const route = virtualKeywords.get(id);
-      if (route) addBinding(keys, route);
+      if (route) {
+        active?.add(id);
+        graph.binding(route);
+      }
       const info = context.getModuleInfo?.(id) as
-        | {
-            meta?: {
-              keywordForwarded?: Forwarded;
-              keywordObjectGraph?: ObjectPropertyGraph | null;
-            };
-          }
+        | { meta?: ModuleFacts }
         | undefined;
-      if (info?.meta?.keywordForwarded?.length)
-        forwarded.set(id, info.meta.keywordForwarded);
-      const graph = info?.meta?.keywordObjectGraph;
-      if (graph) plan.setObjectChecks(id, graph);
+      graph.module(id, info?.meta);
     }
-    if (forwarded.size)
+    if (active) virtualKeywords.retain(active);
+    analysis?.retain(graph.declarations);
+    if (graph.forwarded.size)
       await checkForwardedProperties(
         plan,
-        forwarded,
+        graph.forwarded,
         (id) => context.getModuleInfo?.(id) as ForwardedModule | null,
         async (source, id) => (await context.resolve?.(source, id))?.id,
       );
-    plan.complete(keys, 'counter');
-    late.prepare(plan, keys.local);
+    plan.complete(graph.runtime, 'counter');
+    late.prepare(plan, graph.runtime.local);
+    inventoryForBuild()?.replace(graph.declarations, project?.inventoryScope);
   };
   const fixedOrLate = (
     plan: KeywordAllocation,
@@ -322,13 +279,9 @@ export const createKeywordPlugin = (
     ((error: unknown): void => {
       console.warn(error);
     });
-  const flushDeclarations = async (
-    error?: unknown,
-    ids?: Iterable<string>,
-  ): Promise<void> => {
+  const flushDeclarations = async (error?: unknown): Promise<void> => {
     const inventory = inventoryForBuild();
     if (error || !inventory) return;
-    if (ids && !serve) inventory.retain(ids, project?.inventoryScope);
     if (!project?.deferInventory) await inventory.flush();
   };
   const mapPath = (projectRoot = root): string | undefined =>
@@ -356,30 +309,21 @@ export const createKeywordPlugin = (
     writeMap,
     publishMap: Boolean(exportMap),
   });
-  const rememberParsed = ({
-    id,
-    meta: data,
-  }: {
-    id: string;
-    meta: Record<string, unknown>;
-  }): void => {
-    const inventory = inventoryForBuild();
-    if (!inventory) return;
-    const keys = data.keywordInventory as
-      | Record<keyof KeywordSet, readonly string[]>
-      | undefined;
-    if (keys)
-      inventory.update(inventoryId(id), {
-        local: new Set(keys.local),
-        public: new Set(keys.public),
-        raw: new Set(keys.raw),
-      });
-  };
+  async function finishOutput(
+    this: Scope & { getModuleIds(): Iterable<string> },
+    error?: unknown,
+  ) {
+    if (!error) await completeOutput(this, this.getModuleIds());
+    else analysis?.retain();
+    await flushDeclarations(error);
+  }
   return {
     // These hosts can include the unplugin name in their emitted namespace.
     name: !isDev && framework === 'bun' ? 'virtual-modules' : PLUGIN_NAME,
     enforce: 'post',
     buildStart() {
+      if (framework === 'rolldown' && (this as Scope).meta?.watchMode)
+        analysis ??= new WatchAnalysis();
       const scope = buildScope(this);
       if (scope && !nativeEngine) scopes.set(scope, createAllocation());
       else allocationForBuild = createAllocation();
@@ -393,32 +337,23 @@ export const createKeywordPlugin = (
     async buildEnd(error?: unknown) {
       if (framework === 'bun' || error) return;
       const native = (this as Scope).getNativeBuildContext?.();
-      const compilation = native?.compilation as
-        | { errors?: readonly unknown[] }
-        | undefined;
+      const compilation = native?.compilation as NativeCompilation | undefined;
       if (compilation?.errors?.length) return;
+      if (nativeBuild && compilation)
+        inventoryForBuild()?.replace(nativeBuild.declarations(compilation));
       await flushDeclarations();
       await writeMap(this);
     },
     rollup: {
-      moduleParsed: rememberParsed,
       shouldTransformCachedModule: restoreCachedRoutes,
       ...outputHooks,
-      async buildEnd(error) {
-        if (!error) await completeOutput(this, this.getModuleIds());
-        return flushDeclarations(error, this.getModuleIds());
-      },
+      buildEnd: finishOutput,
     },
     rolldown: {
-      moduleParsed: rememberParsed,
       ...outputHooks,
-      async buildEnd(error) {
-        if (!error) await completeOutput(this, this.getModuleIds());
-        return flushDeclarations(error, this.getModuleIds());
-      },
+      buildEnd: finishOutput,
     },
     vite: {
-      moduleParsed: rememberParsed,
       shouldTransformCachedModule({ meta }) {
         return !serve && meta.keywordInventory ? true : null;
       },
@@ -481,10 +416,7 @@ export const createKeywordPlugin = (
           verifyExportMap(mapPath(), { dir: config.publicDir });
         onError = (error) => config.logger.error(String(error));
       },
-      async buildEnd(error) {
-        if (!error) await completeOutput(this, this.getModuleIds());
-        return flushDeclarations(error, this.getModuleIds());
-      },
+      buildEnd: finishOutput,
     },
     bun: {
       setup(build) {
@@ -508,6 +440,12 @@ export const createKeywordPlugin = (
     },
     webpack(compiler) {
       nativeBuild?.register(compiler, () => verifyNativeMap(compiler));
+      compiler.hooks.afterCompile.tap(
+        PLUGIN_NAME,
+        (compilation: { fileDependencies: Set<string> }) => {
+          nativeBuild?.removeVirtualFiles(compilation);
+        },
+      );
       compiler.hooks.normalModuleFactory.tap(
         PLUGIN_NAME,
         (factory: {
@@ -620,7 +558,15 @@ export const createKeywordPlugin = (
           if (nativeBuild) {
             const compilation = buildScope(this);
             if (!compilation) throw externalKeyword();
-            return nativeBuild.render(compilation, id, route);
+            const native = this.getNativeBuildContext?.();
+            return nativeBuild.render(
+              compilation,
+              id,
+              route,
+              native?.framework === 'webpack'
+                ? native.loaderContext
+                : undefined,
+            );
           }
           const values = allocation(this);
           if (outputEngine && !serve) {
@@ -656,54 +602,27 @@ export const createKeywordPlugin = (
       async handler(code, id) {
         const file = id.split('?')[0]!;
         try {
-          let aot = false;
-          if (framework === 'bun') {
-            const build = (this as Scope).getNativeBuildContext?.()?.build;
-            if (build) aot = bunConfigurations.get(build)?.() ?? false;
-          }
-          const inventory = inventoryForBuild();
+          const native = this.getNativeBuildContext?.();
+          const development = serve || isDev;
+          const aot =
+            native?.framework === 'bun' &&
+            bunConfigurations.get(native.build)?.();
+          const inventory = nativeBuild ? undefined : inventoryForBuild();
           const component = COMPONENT_FILE.test(file) && !file.endsWith('.mdx');
           const vueTemplate = VUE_TEMPLATE_REQUEST.test(id);
-          const template = vueTemplate
-            ? ((this as Scope).getModuleInfo?.(id) as
-                | { meta?: { keywordVueOwner?: string } }
-                | undefined)
-            : undefined;
-          const owner = template?.meta?.keywordVueOwner;
-          const vue =
+          const authored =
             framework === 'vite' &&
-            (owner !== undefined || file.endsWith('.vue'));
-          const authoredFile = owner ?? file;
-          if (owner) this.addWatchFile(owner);
-          const original =
-            framework === 'vite' &&
-            isAbsolute(authoredFile) &&
-            (vue ||
-              (id === file &&
-                ((inventory && (component || TYPED_SOURCE_FILE.test(file))) ||
-                  (file.endsWith('.astro') && keywordCandidate.test(code)))))
-              ? await readText(authoredFile, {
-                  skipUnmarkedLargeSource: true,
-                }).catch((error: unknown) => {
-                  if (isMissing(error)) return undefined;
-                  throw error;
-                })
+            (component || vueTemplate || TYPED_SOURCE_FILE.test(file))
+              ? await viteSource(
+                  this as Scope & typeof this,
+                  root,
+                  id,
+                  code,
+                  !!inventory,
+                )
               : undefined;
-          const source =
-            original !== undefined &&
-            original !== code &&
-            keywordCandidate.test(original)
-              ? original
-              : undefined;
-          const vueSource =
-            vue && source !== undefined
-              ? await inspectVueComponent(authoredFile, source, root)
-              : undefined;
-          const templateBindings = vueSource?.bindings.size
-            ? { bindings: vueSource.bindings, separateModule: vueTemplate }
-            : undefined;
-          const development = serve || isDev;
-          const result =
+          const templateBindings = authored?.bindings;
+          const transform = () =>
             aot && TYPED_SOURCE_FILE.test(file)
               ? transformAotSource(code, file, nativeBindingRoute!)
               : development
@@ -715,6 +634,15 @@ export const createKeywordPlugin = (
                     nativeGroupRoute,
                     templateBindings,
                   );
+          if (
+            nativeBuild &&
+            (native?.framework === 'webpack' || native?.framework === 'rspack')
+          )
+            return nativeBuild.transform(native, code, transform);
+          const result =
+            analysis && !component && !vueTemplate
+              ? analysis.transform(id, code, transform)
+              : transform();
           let objectChecks = result?.objectChecks;
           if (
             objectChecks &&
@@ -732,54 +660,29 @@ export const createKeywordPlugin = (
                 ? { runtimeKeywords: result.runtimeKeywords, objectChecks }
                 : undefined,
             );
-          else if (nativeBuild) {
-            // Build metadata follows the host's module cache and compilation graph.
-            const metadata = (this as Scope).getNativeBuildContext?.()
-              ?.loaderContext?._module?.buildInfo;
-            if (metadata) {
-              if (result?.forwarded.length)
-                metadata.keywordForwarded = result.forwarded;
-              else delete metadata.keywordForwarded;
-              if (objectChecks) metadata.keywordObjectGraph = objectChecks;
-              else delete metadata.keywordObjectGraph;
-            }
-          } else if (!outputEngine || serve)
+          else if (!nativeBuild && (!outputEngine || serve))
             allocation(this).setObjectChecks(id, objectChecks);
           let keys = result?.keywords;
-          if (id === file && source !== undefined) {
-            // The framework may erase type-only uses in the file it compiled.
-            const authored =
-              vueSource?.keys ??
-              (component
-                ? await extractComponentKeywords(file, source, 'compiled', root)
-                : await extractSourceKeywords(source, file));
-            if (inventory)
-              keys = keys ? mergeKeywords([keys, authored]) : authored;
-          }
-          inventory?.update(inventoryId(id), keys);
+          if (inventory && authored?.keys)
+            keys = mergeKeywords(
+              keys ? [keys, authored.keys] : [authored.keys],
+            );
+          if (serve || framework === 'bun')
+            inventory?.update(inventoryId(id), keys);
           if (serve) inventory?.schedule(onError);
-          if (!result && !keys) return null;
-          const native = this.getNativeBuildContext?.();
-          if (
-            native?.framework === 'webpack' ||
-            native?.framework === 'rspack'
-          ) {
-            native.loaderContext?.cacheable(false);
-          }
+          if (!keys) return null;
+          if (framework === 'bun' || serve)
+            return { code: result?.code ?? code, map: result?.map };
           return {
             code: result?.code ?? code,
             map: result?.map,
-            meta: keys
-              ? {
-                  keywordAnalysisVersion: ANALYSIS_VERSION,
-                  keywordForwarded: result?.forwarded,
-                  keywordDevelopment: development,
-                  keywordObjectGraph: objectChecks ?? null,
-                  keywordInventory: Object.fromEntries(
-                    namespaces.map((ns) => [ns, [...keys[ns]]]),
-                  ),
-                }
-              : {},
+            meta: {
+              keywordAnalysisVersion: ANALYSIS_VERSION,
+              keywordDevelopment: development,
+              keywordInventory: keywordSnapshot(keys),
+              keywordForwarded: result?.forwarded ?? [],
+              keywordObjectGraph: objectChecks ?? null,
+            },
           };
         } catch (error) {
           flagNativeFailure(this as Scope, error);
@@ -791,10 +694,10 @@ export const createKeywordPlugin = (
     watchChange(id, { event }) {
       if (live) live.removeFile(id);
       else if (serve) allocation(this).removeObjectChecks(id);
-      if (event === 'delete') {
+      if (serve && event === 'delete') {
         const inventory = inventoryForBuild();
         inventory?.removeFile(inventoryId(id));
-        if (serve) inventory?.schedule(onError);
+        inventory?.schedule(onError);
       }
     },
   };

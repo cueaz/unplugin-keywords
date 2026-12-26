@@ -602,6 +602,40 @@ describe('internal/plugin', () => {
       }
     });
 
+    it('uses the TypeScript supplied by a Vite loader for erased references', async () => {
+      const root = await project();
+      const input = join(root, 'entry.ts');
+      await writeFile(
+        input,
+        "import * as K from '~keywords'; export type Key = typeof K.onDisk;",
+      );
+      await viteBuild({
+        root,
+        logLevel: 'silent',
+        configFile: false,
+        plugins: [
+          {
+            name: 'in-memory-typescript',
+            enforce: 'pre',
+            load(id) {
+              if (id === input)
+                return "import * as K from '~keywords'; export type Key = typeof K.fromLoader; console.log(K.runtime);";
+              return null;
+            },
+          },
+          viteKeywords({ isDev: false, secret: 'test-only' }),
+        ],
+        build: { write: false, rolldownOptions: { input } },
+      });
+      const types = await readFile(
+        join(root, 'node_modules/~keywords/index.d.ts'),
+        'utf8',
+      );
+      expect(types).toContain('fromLoader');
+      expect(types).toContain('runtime');
+      expect(types).not.toContain('onDisk');
+    });
+
     it('refreshes real declaration modules during Vite dev, including erased TypeScript uses', async () => {
       const root = await project();
       const source = join(root, 'entry.ts');
