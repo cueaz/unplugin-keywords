@@ -64,8 +64,8 @@ const action = {
 };
 ```
 
-**2. AST Transformation:**
-During the build phase, the plugin traverses the AST, resolving bindings and statically resolving member expressions. It replaces valid identifier access with a generated AST node pointing to a minimal lexical sequence (or a deterministic hash, depending on the module).
+**2. Build-time transformation:**
+The plugin identifies keyword references through their imports. Within a bundle, every use of the same local keyword gets the same short string, even across packages.
 
 **3. Minified Output (Production):**
 The bundler receives the transformed code and processes the obfuscated literals. Depending on the frequency of usage, the minifier will either inline the short strings directly or assign them to variables to save bytes.
@@ -77,10 +77,6 @@ const _="b";const a={a:_,c:data};
 <!-- prettier-ignore-end -->
 
 ## Integration
-
-Use Node.js 22.18 or later in the 22.x series, or Node.js 24.11 or later.
-
-Upgrading an existing project? See the [2.x to 3.x migration guide](MIGRATION.md).
 
 Install the package:
 
@@ -194,7 +190,7 @@ When you depend on a library with `"keywordified": true`, its declarations can s
 `unplugin-keywords` provides three virtual modules. In practice, `~keywords` alone covers the vast majority of use cases—including library exports (see [Library Integration](#library-integration)).
 
 - **`~keywords` (Local Keys):**
-  Generates short identifiers (min length: 1, e.g., `"a"`, `"b"`). This is the **default and recommended module** for all use cases: internal state, private members, public API surfaces, and library exports. When the application and its libraries are bundled together, they share the same dictionary.\
+  Generates short identifiers (min length: 1, e.g., `"a"`, `"b"`). Use this module by default. An application and the libraries bundled with it share one dictionary.\
   _Convention:_ `import * as K from '~keywords';`
 
 - **`~keywords/public` (Stable Hash):**
@@ -208,15 +204,13 @@ When you depend on a library with `"keywordified": true`, its declarations can s
 Independent builds only check their own inputs. If deployments share public keys, check their combined set of public names and reserved literals for collisions before release.
 
 **Choosing a Module:**
-Use `K` by default. The decision to reach for `PK` should be driven by a single question: _"Can both sides of this contract be bundled together?"_ If yes, use `K`. If no (e.g., two separately deployed services communicating via RPC), use `PK`.
-
-Use `PK` for message keys shared between an application and a separately bundled Web Worker.
+Can both sides of a contract be bundled together? Use `K` if they can. Use `PK` if they cannot, for example when an application exchanges messages with a separately bundled Web Worker.
 
 **Mixing fixed and keyword properties**
 
-Write fixed keys as usual in object literals (e.g., `{ click: onClick, [K.state]: 0 }`). The plugin skips conflicting local keys and reports collisions with public tokens. It also checks statically known keys in spreads, frozen objects, and object literals copied into a fresh object with `Object.assign`. For classes, it checks static and instance members separately.
+Import `K` where you create the object. Write fixed keys as usual, for example `{ click: onClick, [K.state]: 0 }`. The plugin skips conflicting local keys and reports collisions with public tokens.
 
-Import keywords directly where you construct the object. If you add a fixed key later, reserve it with `RK` (e.g., `handlers[RK.click] = onClick`). If the keys are unknown until runtime, keep keyword properties in a separate object.
+For a fixed key added later, use `handlers[RK.click] = onClick` to reserve `"click"`. Keep keys known only at runtime in a separate object.
 
 ## Library Integration
 
