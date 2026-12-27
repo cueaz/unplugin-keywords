@@ -177,7 +177,9 @@ Choose the module by asking where the string will be read. Start with `K` for co
 
 Independent builds only check their own inputs. If deployments share public keys, check their combined set of public names and reserved literals for collisions before release.
 
-**Mixing fixed and keyword properties**
+**Raw keys (`RK`)** preserve the original string and reserve it across the build. For example, `RK.click` evaluates to `"click"`. No local key can take that value, and a public hash collision with it fails the build.
+
+### Mixing fixed and keyword properties
 
 Import `K` where you create the object and write fixed keys as usual.
 
@@ -187,7 +189,7 @@ const handlers = { click: onClick, [K.state]: 0 };
 
 The plugin can see both keys here, so it won’t assign `"click"` to `K.state`. If a public hash collides with a fixed key, the build fails.
 
-**Raw keys (`RK`)** are useful when you add a fixed key later. For example, if you register the click handler elsewhere, `handlers[RK.click] = onClick` reserves `"click"` across the build. Local keys skip it and a conflicting public token fails the build. If you only learn the keys at runtime, keep them in a separate object.
+If you add a second handler later in another module, use `handlers[RK.focus] = onFocus` to reserve `"focus"`. If you only learn the keys at runtime, keep them in a separate object.
 
 ## TypeScript and IDEs
 
