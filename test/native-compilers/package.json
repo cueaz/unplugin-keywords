@@ -8,7 +8,6 @@
     "@astrojs/react": "catalog:",
     "@mdx-js/mdx": "catalog:",
     "@mdx-js/rollup": "catalog:",
-    "@rsbuild/core": "catalog:",
     "@rspack/core": "catalog:",
     "@sveltejs/vite-plugin-svelte": "catalog:",
     "@vitejs/plugin-react": "catalog:",

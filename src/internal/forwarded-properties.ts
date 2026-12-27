@@ -19,7 +19,7 @@ export type Forwarded = readonly [string, ObjectKeyword][];
 export interface ForwardedModule {
   code: string | null;
   importers: readonly string[];
-  importedIds: readonly string[];
+  importedIds: readonly string[] | ReadonlyMap<string, string>;
 }
 
 const nameOf = (name: t.Identifier | t.StringLiteral) =>
@@ -47,7 +47,7 @@ type Resolve = (
 const readLinks = async (
   id: string,
   module: ForwardedModule,
-  resolve: Resolve,
+  resolve?: Resolve,
 ): Promise<Links | undefined> => {
   const sources = new Map<string, string | undefined>();
   const exports = new Map<string, Reference>();
@@ -74,6 +74,8 @@ const readLinks = async (
     });
     if (!program) return;
     const body = program.get('body');
+    const importsById = module.importedIds;
+    const allowed = 'get' in importsById ? undefined : new Set(importsById);
     const imports = new Map<string, Reference>();
     const keys = new Map<t.Node, Reference>();
     const objects: NodePath<t.ObjectExpression>[] = [];
@@ -103,14 +105,19 @@ const readLinks = async (
       const source = node.source.value;
       if (source.startsWith('~keywords-internal/')) continue;
       if (!sources.has(source)) {
-        const target =
-          module.importedIds.length === 1
-            ? module.importedIds[0]
-            : await resolve(source, id);
-        sources.set(
-          source,
-          target && module.importedIds.includes(target) ? target : undefined,
-        );
+        // Native compilers expose the original request and exact resolved
+        // target. Rollup-style hosts only expose the set of imported ids.
+        if ('get' in importsById) sources.set(source, importsById.get(source));
+        else {
+          const target =
+            importsById.length === 1
+              ? importsById[0]
+              : await resolve?.(source, id);
+          sources.set(
+            source,
+            target && allowed?.has(target) ? target : undefined,
+          );
+        }
       }
       const target = sources.get(source);
       if (!target) continue;
@@ -189,7 +196,7 @@ export const checkForwardedProperties = async (
   plan: KeywordAllocation,
   roots: ReadonlyMap<string, Forwarded>,
   info: (id: string) => ForwardedModule | null,
-  resolve: Resolve,
+  resolve?: Resolve,
 ) => {
   const bindings = new Map<string, Map<string, ObjectKeyword>>();
   const pending = new Set<string>();

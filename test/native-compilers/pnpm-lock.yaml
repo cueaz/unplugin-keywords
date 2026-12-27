@@ -21,9 +21,6 @@ catalogs:
     '@mdx-js/rollup':
       specifier: 3.1.1
       version: 3.1.1
-    '@rsbuild/core':
-      specifier: 2.3.10
-      version: 2.3.10
     '@rspack/core':
       specifier: 2.3.7
       version: 2.3.7
@@ -87,9 +84,6 @@ importers:
       '@mdx-js/rollup':
         specifier: 'catalog:'
         version: 3.1.1(rollup@4.70.2)(supports-color@8.1.1)
-      '@rsbuild/core':
-        specifier: 'catalog:'
-        version: 2.3.10
       '@rspack/core':
         specifier: 'catalog:'
         version: 2.3.7(@swc/helpers@0.5.24)
@@ -994,16 +988,6 @@ packages:
     resolution: {integrity: sha512-X7FT0rNtt+BsMBV4A3pIK2TRbyfS1LwslTz0qw7cThJ4FUQntijz4DdMpFHE+Xf3bs+L+v1wofO59bSFCNDvHA==}
     cpu: [x64]
     os: [win32]
-
-  '@rsbuild/core@2.3.10':
-    resolution: {integrity: sha512-XNxlOagAU9yMszSZLmOOO1CSNbSEErg7Y4S8PxjE8OreJCjWb5PFfEc/xtpzULtM2ZqFShMLzQ5XsAD7BwIE2A==}
-    engines: {node: ^20.19.0 || >=22.12.0}
-    hasBin: true
-    peerDependencies:
-      core-js: '>= 3.0.0'
-    peerDependenciesMeta:
-      core-js:
-        optional: true
 
   '@rspack/binding-darwin-arm64@2.3.7':
     resolution: {integrity: sha512-Xr9mO9ZYPOXXBvpBAxguJbtpCfdG28LOviejGN6ocyB4I8xDcxvaw84m9vY1I3LFqx+tT+CdmF5UQ0HBFDUyJg==}
@@ -3250,13 +3234,6 @@ snapshots:
   '@rollup/rollup-win32-x64-msvc@4.70.2':
     optional: true
 
-  '@rsbuild/core@2.3.10':
-    dependencies:
-      '@rspack/core': 2.3.7(@swc/helpers@0.5.24)
-      '@swc/helpers': 0.5.24
-    transitivePeerDependencies:
-      - '@module-federation/runtime-tools'
-
   '@rspack/binding-darwin-arm64@2.3.7':
     optional: true
 
@@ -3377,7 +3354,8 @@ snapshots:
       vite: 8.4.2(@types/node@26.6.11)(terser@5.51.4)(yaml@2.9.1)
       vitefu: 1.1.4(vite@8.4.2(@types/node@26.6.11)(terser@5.51.4)(yaml@2.9.1))
 
-  '@swc/helpers@0.5.24': {}
+  '@swc/helpers@0.5.24':
+    optional: true
 
   '@tybys/wasm-util@0.10.5':
     dependencies:
@@ -3581,8 +3559,8 @@ snapshots:
 
   acorn@8.19.0: {}
 
-  ajv-formats@3.0.1:
-    dependencies:
+  ajv-formats@3.0.1(ajv@8.20.0):
+    optionalDependencies:
       ajv: 8.20.0
 
   ajv-keywords@5.1.0(ajv@8.20.0):
@@ -4780,7 +4758,7 @@ snapshots:
     dependencies:
       '@types/json-schema': 7.0.15
       ajv: 8.20.0
-      ajv-formats: 3.0.1
+      ajv-formats: 3.0.1(ajv@8.20.0)
       ajv-keywords: 5.1.0(ajv@8.20.0)
     optionalDependencies:
       webpack: 5.112.2(csso@5.0.5)(lightningcss@1.33.0)(postcss@8.5.35)(sharp@0.35.6(@types/node@26.6.11))(svgo@4.1.0)

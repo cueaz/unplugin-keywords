@@ -88,7 +88,7 @@ Install the package:
 npm install -D unplugin-keywords
 ```
 
-The plugin handles keyword imports in JavaScript and TypeScript, including JSX and TSX. It is built on [unplugin](https://github.com/unjs/unplugin) and provides adapters for Vite, Rollup, Rolldown, webpack, Rspack, Rsbuild, and Bun.
+The plugin handles keyword imports in JavaScript and TypeScript, including JSX and TSX. It is built on [unplugin](https://github.com/unjs/unplugin) and provides adapters for Vite, Rollup, Rolldown, webpack, Rspack, and Bun.
 
 Configure your bundler. Example for Vite:
 

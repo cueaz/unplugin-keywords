@@ -177,7 +177,7 @@ const captureOutputFiles = (
     if (removed?.has(item.fileName)) continue;
     files.add(item.fileName);
     urls.add(`${prefix}${item.fileName}`);
-    if (item.type !== 'chunk') continue;
+    if (!options.ssrManifest || item.type !== 'chunk') continue;
     for (const id of Object.keys(item.modules)) {
       if (KEYWORD_VIRTUAL_ID.test(id)) continue;
       const module = relative(options.root, id);
@@ -301,8 +301,10 @@ export const viteOutputPruner = (
       const derived = new Set<string>();
       if (manifest && client) derived.add(client.fileName);
       if (ssr && server) derived.add(server.fileName);
-      if (options.ssrManifest) {
-        const before = captureOutputFiles(bundle, output, options);
+      const before = options.ssrManifest
+        ? captureOutputFiles(bundle, output, options)
+        : undefined;
+      if (before) {
         for (const key of before.modules) known.modules.add(key);
         for (const url of before.urls) known.urls.add(url);
       }
@@ -314,7 +316,10 @@ export const viteOutputPruner = (
         derived,
       );
       if (!options.manifest && !options.ssrManifest) return;
-      const current = captureOutputFiles(bundle, output, options, removed);
+      const current =
+        before && !removed?.size
+          ? before
+          : captureOutputFiles(bundle, output, options, removed);
       const outputs = [...publishedOutputs]
         .filter(([variant]) => variant !== output)
         .map(([, files]) => files);

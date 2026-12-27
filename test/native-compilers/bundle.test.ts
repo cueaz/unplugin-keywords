@@ -18,7 +18,6 @@ import {
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createRsbuild } from '@rsbuild/core';
 import { type Compiler as RspackCompiler, rspack } from '@rspack/core';
 import { describe, expect, it, type TestContext } from 'vitest';
 import webpack from 'webpack';
@@ -372,6 +371,22 @@ describe('native-compilers/bundle', () => {
       await verifyBundle(root);
     });
 
+    it(`${name} leaves ordinary data modules alone alongside keyword bindings`, async (context) => {
+      const root = await project(context);
+      replaceEntry(
+        root,
+        [
+          `import 'data:,//v${'a'.repeat(40)}';`,
+          "import { value } from 'data:text/javascript,export%20const%20value%3D42';",
+          "import * as K from '~keywords';",
+          'export const result = {[K.field]: value}[K.field];',
+        ].join('\n'),
+      );
+      const stats = await compile(createCompiler(root));
+      expect(stats.toString({ all: false, errors: true })).toBe('');
+      expect(require(join(root, 'dist', 'bundle.cjs')).result).toBe(42);
+    });
+
     it(`${name} rejects external keyword bindings before publishing artifacts`, async (context) => {
       const root = await project(context);
       const compiler = createCompiler(root, { external: true });
@@ -401,6 +416,33 @@ describe('native-compilers/bundle', () => {
         /\[COLLISION\]/,
       );
       await verifyNoOutput(root);
+    });
+
+    it(`${name} follows the right barrel when imports have identical export names`, async (context) => {
+      const root = await project(context);
+      await writeFile(
+        join(root, 'keys.mjs'),
+        "export { publicWireField as token } from '~keywords/public';",
+      );
+      await writeFile(join(root, 'barrel.mjs'), "export * from './keys.mjs';");
+      await writeFile(join(root, 'plain.mjs'), "export const token = 'other';");
+      const entry = (key: string) =>
+        writeFile(
+          join(root, 'entry.mjs'),
+          [
+            "import { token as wire } from './barrel.mjs';",
+            "import { token as plain } from './plain.mjs';",
+            `export const table = { "${wireToken}": 1, [${key}]: 2 };`,
+            'export const values = [wire, plain];',
+          ].join('\n'),
+        );
+      await entry('wire');
+      const report = await compile(createCompiler(root));
+      expect(report.toString({ all: false, errors: true })).toContain(
+        '[COLLISION]',
+      );
+      await entry('plain');
+      expect((await compile(createCompiler(root))).hasErrors()).toBe(false);
     });
 
     it(`${name} reports a fixed property collision before publishing artifacts`, async (context) => {
@@ -468,18 +510,21 @@ describe('native-compilers/bundle', () => {
             try {
               const outputs = snapshot();
               const hasErrors = stats.hasErrors();
-              // An initial scan can also queue a build without the pending edit.
+              // A watcher can report the same compilation again before
+              // consuming an atomic save. Require identical diagnostics and
+              // artifacts for replays, and advance only on a state change.
+              const report = { errors: errors(stats), hasErrors, outputs };
+              const previous = reports.at(-1);
               if (
-                !hasErrors &&
-                ((reports.length === 1 && !outputs.map.includes('"earlier"')) ||
-                  reports.length === 2)
+                previous &&
+                previous.hasErrors === hasErrors &&
+                previous.outputs.map === outputs.map
               ) {
-                expect(outputs).toEqual(reports.at(-1)?.outputs);
+                expect(report).toEqual(previous);
                 return;
               }
               const next = edits[reports.length];
-              // Rspack keeps detailed statistics only for the current compilation.
-              reports.push({ errors: errors(stats), hasErrors, outputs });
+              reports.push(report);
               // Finish each edit before the next parent and child compilation starts.
               if (next !== undefined) replaceEntry(root, next);
             } catch (error) {
@@ -654,123 +699,4 @@ describe('native-compilers/bundle', () => {
       ),
     ).toEqual([join(real, file)]);
   });
-
-  const rsbuildFixture = async (root: string, options: FixtureOptions = {}) => {
-    const { entry, output, optimization } = bundlerOptions(root);
-    return createRsbuild({
-      cwd: root,
-      config: {
-        logLevel: 'silent',
-        plugins: [keywords.rsbuild(pluginOptions(root, options))],
-        source: { entry: { bundle: entry } },
-        output: { target: 'node', distPath: { root: output.path } },
-        tools: {
-          rspack(config) {
-            Object.assign(config.output, output);
-            config.optimization = { ...config.optimization, ...optimization };
-            config.devtool = false;
-            config.watchOptions = { poll: 25, aggregateTimeout: 10 };
-            if (options.external) config.externals = externalKeywords;
-          },
-        },
-      },
-    });
-  };
-
-  const buildRsbuild = async (root: string, external = false) => {
-    const rsbuild = await rsbuildFixture(root, { external });
-    const failedBuild: { stats: Stats | undefined } = { stats: undefined };
-    rsbuild.onAfterBuild((result) => {
-      failedBuild.stats = result.stats;
-    });
-    if (external) {
-      await expect(rsbuild.build()).rejects.toThrow(/Rspack build failed/);
-      const { stats } = failedBuild;
-      expect.assert(stats);
-      expect(stats.hasErrors()).toBeTruthy();
-      expect(stats.toString({ all: false, errors: true })).toMatch(
-        invalidExternal,
-      );
-      return;
-    }
-    const result = await rsbuild.build();
-    try {
-      expect(result.stats && !result.stats.hasErrors()).toBeTruthy();
-    } finally {
-      await result.close();
-    }
-  };
-
-  it('Rsbuild uses the same linked-root adapter as Rspack', async (context) => {
-    const root = await project(context);
-    await buildRsbuild(root);
-    await verifyBundle(root);
-  });
-
-  it('Rsbuild rejects external keyword bindings without writing artifacts', async (context) => {
-    const root = await project(context);
-    await buildRsbuild(root, true);
-    await verifyNoOutput(root);
-  });
-
-  it.for([false, true])(
-    'Rsbuild watch and cold builds agree after a collision and recovery (isDev: %s)',
-    async (isDev, context) => {
-      const root = await project(context);
-      const entry = join(root, 'entry.mjs');
-      const source = await readFile(entry, 'utf8');
-      const fixed = wireToken + (isDev ? '' : '.publicWireField');
-      const invalid = `import * as PK from '~keywords/public';\nexport const result = { "${fixed}": 1, [PK.publicWireField]: 2 };`;
-      const diagnostic = (stats: Stats) =>
-        stats
-          .toString({ all: false, errors: true })
-          .match(/\[COLLISION\].*one object[^\n]*/)?.[0];
-      const bundle = join(root, 'dist', 'bundle.cjs');
-      // Capture stats and bytes together. A later watch compilation may
-      // invalidate Rspack's stats and replace the output before the test polls.
-      const reports: {
-        errors: string;
-        collision?: string | undefined;
-        bytes: Buffer;
-      }[] = [];
-      const watch = await rsbuildFixture(root, { isDev });
-      watch.onAfterBuild(({ stats }) => {
-        if (!stats) return;
-        const errors = stats.toString({ all: false, errors: true });
-        const bytes = readFileSync(bundle);
-        const previous = reports.at(-1);
-        if (previous?.errors === errors && previous.bytes.equals(bytes)) return;
-        reports.push({ errors, collision: diagnostic(stats), bytes });
-      });
-      const report = async (index: number) => {
-        await expect
-          .poll(() => reports[index], { timeout: 10_000 })
-          .toBeDefined();
-        return reports[index]!;
-      };
-      const watcher = await watch.build({ watch: true });
-      let warmError: string | undefined;
-      try {
-        const first = await report(0);
-        expect(first.errors).toBe('');
-        replaceEntry(root, invalid);
-        const failed = await report(1);
-        warmError = failed.collision;
-        expect(warmError, failed.errors).toBeDefined();
-        expect(failed.bytes).toEqual(first.bytes);
-        replaceEntry(root, source);
-        expect(await report(2)).toEqual(first);
-      } finally {
-        await watcher.close();
-      }
-      await writeFile(entry, invalid);
-      const cold = await rsbuildFixture(root, { isDev });
-      let coldError: string | undefined;
-      cold.onAfterBuild(({ stats }) => {
-        if (stats) coldError = diagnostic(stats);
-      });
-      await expect(cold.build()).rejects.toThrow(/Rspack build failed/);
-      expect(coldError).toBe(warmError);
-    },
-  );
 });

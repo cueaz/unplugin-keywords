@@ -223,7 +223,9 @@ describe('internal/editor', () => {
         },
       });
       expect(await diagnostics()).toMatchObject({ items: [{ code: 2339 }] });
-      if (client) expect(subscriptions.size).toBeGreaterThan(0);
+      // Dynamic registration is a separate LSP request and can arrive after diagnostics.
+      if (client)
+        await expect.poll(() => subscriptions.size).toBeGreaterThan(0);
       await writeFile(file, edited);
       send({ method: 'textDocument/didSave', params: { textDocument } });
       await expect

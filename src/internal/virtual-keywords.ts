@@ -16,7 +16,10 @@ export const viteDevelopmentId =
 
 export class VirtualKeywords {
   readonly #ids = new Map<string, string>();
-  readonly #bindings = new Map<string, KeywordBinding>();
+  readonly #bindings = new Map<
+    string,
+    { specifier: string; binding: KeywordBinding }
+  >();
   constructor(private readonly secret: string) {}
 
   resolve(specifier: string, binding: KeywordBinding): string {
@@ -44,7 +47,11 @@ export class VirtualKeywords {
   }
 
   get(id: string): KeywordBinding | undefined {
-    return this.#bindings.get(id);
+    return this.#bindings.get(id)?.binding;
+  }
+
+  specifier(id: string) {
+    return this.#bindings.get(id)?.specifier;
   }
 
   retain(active: ReadonlySet<string>): void {
@@ -61,6 +68,6 @@ export class VirtualKeywords {
 
   #register(specifier: string, id: string, binding: KeywordBinding): void {
     this.#ids.set(specifier, id);
-    this.#bindings.set(id, binding);
+    this.#bindings.set(id, { specifier, binding });
   }
 }

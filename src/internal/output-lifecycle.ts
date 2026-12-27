@@ -46,30 +46,30 @@ export const createOutputHooks = <Context>({
   writeMap,
   publishMap,
 }: OutputOptions<Context>) => {
-  const discardedImports = new WeakMap<object, Map<string, Set<string>>>();
-  const projectedImports = new WeakMap<
+  const outputs = new WeakMap<
     object,
-    ReturnType<typeof projectKeywordImports>
+    {
+      discarded: Map<string, Set<string>>;
+      projected?: ReturnType<typeof projectKeywordImports>;
+    }
   >();
   const outputPruner: OutputPruner = {
     project(output, bundle) {
-      const discarded = discardedImports.get(output);
-      if (!discarded?.size) return false;
-      const projected = projectKeywordImports(bundle, discarded);
+      const state = outputs.get(output);
+      if (!state?.discarded.size) return false;
+      const projected = projectKeywordImports(bundle, state.discarded);
       if (!projected.size) return false;
-      projectedImports.set(output, projected);
+      state.projected = projected;
       return true;
     },
     prune(output, bundle, resources, inventories) {
-      const discarded = discardedImports.get(output);
-      if (!discarded?.size) return;
-      const projected = projectedImports.get(output);
-      discardedImports.delete(output);
-      projectedImports.delete(output);
+      const state = outputs.get(output);
+      outputs.delete(output);
+      if (!state?.discarded.size) return;
       return reconcileKeywordImports(
         bundle,
-        discarded,
-        projected,
+        state.discarded,
+        state.projected,
         resources,
         inventories,
       );
@@ -84,8 +84,7 @@ export const createOutputHooks = <Context>({
       output: { format: string; plugins: readonly unknown[] },
       input: { treeshake?: unknown; plugins: readonly unknown[] },
     ) {
-      discardedImports.delete(output);
-      projectedImports.delete(output);
+      outputs.delete(output);
       const plugins = [...input.plugins, ...output.plugins];
       const isKeywordPlugin = (plugin: unknown): boolean =>
         typeof plugin === 'object' &&
@@ -114,7 +113,7 @@ export const createOutputHooks = <Context>({
           );
         })
       )
-        discardedImports.set(output, new Map());
+        outputs.set(output, { discarded: new Map() });
     },
     renderChunk: {
       order: 'pre' as const,
@@ -125,7 +124,7 @@ export const createOutputHooks = <Context>({
         options: { sourcemap?: boolean | string },
         output?: { chunks?: Readonly<Record<string, unknown>> },
       ) {
-        const discarded = discardedImports.get(options);
+        const discarded = outputs.get(options)?.discarded;
         return late.replace(
           code,
           chunk.fileName,

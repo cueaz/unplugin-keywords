@@ -5,38 +5,11 @@
  */
 
 import type { Plugin } from 'rollup';
-import { createUnplugin } from 'unplugin';
-import { replaceBuildPlugin } from './internal/build-plugin.js';
-import { PLUGIN_NAME } from './internal/constants.js';
-import { type Options, validateOptions } from './internal/options.js';
-import { createKeywordPlugin } from './internal/plugin.js';
+import { buildPlugin } from './internal/build-plugin.js';
+import type { Options } from './internal/options.js';
 
-const keywords = (options: Options): Plugin => {
-  validateOptions(options);
-  const registration: Plugin = {
-    name: PLUGIN_NAME,
-    options: {
-      order: 'post',
-      async handler(input) {
-        const root = process.cwd();
-        const create = createUnplugin<Options, false>((selected, meta) =>
-          createKeywordPlugin(selected, meta, {
-            root,
-            treeshake: input.treeshake !== false,
-          }),
-        ).rollup;
-        return {
-          ...input,
-          plugins: await replaceBuildPlugin<Plugin>(
-            input.plugins,
-            registration,
-            create(options),
-          ),
-        };
-      },
-    },
-  };
-  return registration;
-};
+const keywords = (options: Options): Plugin =>
+  buildPlugin<Plugin>(options, (plugins) => plugins.rollup);
+
 export default keywords;
 export type { Options };

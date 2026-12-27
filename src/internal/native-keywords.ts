@@ -16,11 +16,7 @@ import { KeywordGraph, type ModuleFacts } from './graph.js';
 import { forEachInput } from './io.js';
 import { type LateKeywords, verifyFinalKeywords } from './late-keywords.js';
 import { type KeywordSnapshot, keywordSnapshot } from './model.js';
-import {
-  type KeywordBinding,
-  parseKeywordBinding,
-  renderBinding,
-} from './modules.js';
+import { parseKeywordBinding, renderBinding } from './modules.js';
 import { externalKeyword, isKeywordRequest } from './output-guards.js';
 import { keywordCandidate, type transformWithBindings } from './transform.js';
 import {
@@ -41,6 +37,9 @@ export interface NativeCompilation {
         ) => void,
       ): void;
     };
+    stillValidModule: {
+      tap(name: string, callback: (module: GraphModule) => void): void;
+    };
     finishModules: {
       tap(name: string, callback: (modules: Iterable<object>) => void): void;
     };
@@ -49,11 +48,10 @@ export interface NativeCompilation {
 
 interface NativeModuleMetadata {
   identifier(): string;
-  buildInfo?: { keywordFacts?: ModuleFacts | null; keywordVirtual?: boolean };
+  buildInfo?: { keywordFacts?: ModuleFacts | null };
 }
 
 interface GraphModule extends NativeModuleMetadata {
-  readonly resource?: string;
   originalSource?(): { source(): string | Uint8Array } | null;
 }
 
@@ -67,6 +65,10 @@ interface BuildCompilation extends NativeCompilation {
   >;
   moduleGraph: {
     getModule(dependency: object): GraphModule | null;
+    getIncomingConnections(module: GraphModule): Iterable<{
+      originModule?: GraphModule | null;
+      dependency?: { request?: string } | null;
+    }>;
     getOutgoingConnections(module: GraphModule): Iterable<{
       dependency?: { request?: string } | null;
       module: GraphModule | null;
@@ -78,13 +80,17 @@ interface BuildCompilation extends NativeCompilation {
   ): void;
 }
 
-const reachableModules = function* (
+const reachableModules = (
   compilation: BuildCompilation,
-  visitRequest: (module: GraphModule | null, request: string) => void,
-) {
+  visitRequest: (
+    owner: GraphModule,
+    module: GraphModule | null,
+    request: string,
+  ) => void,
+) => {
   const graph = compilation.moduleGraph;
   const pending: GraphModule[] = [];
-  const seen = new Set<string>();
+  const seen = new Map<string, GraphModule>();
   for (const entry of compilation.entries.values()) {
     for (const dependency of [
       ...entry.dependencies,
@@ -98,68 +104,82 @@ const reachableModules = function* (
     const module = pending.pop()!;
     const id = module.identifier();
     if (seen.has(id)) continue;
-    seen.add(id);
-    yield module;
+    seen.set(id, module);
     for (const connection of graph.getOutgoingConnections(module)) {
       const target = connection.module;
       const request = connection.dependency?.request;
-      if (typeof request === 'string') visitRequest(target, request);
+      if (typeof request === 'string') visitRequest(module, target, request);
       if (target) pending.push(target);
     }
   }
+  return seen;
 };
 
-// Build the reverse edges only for compilations that actually forward keys.
-// Resolve against the compilation's dependency requests, including loader aliases.
+// Query only importers of forwarded keys. Native graphs can retain detached
+// modules, so intersect incoming edges with this compilation's reachable set.
 const checkNativeExports = async (
-  compilation: BuildCompilation,
+  { moduleGraph }: BuildCompilation,
+  modules: ReadonlyMap<string, GraphModule>,
   plan: KeywordAllocation,
   roots: Map<string, Forwarded>,
 ) => {
-  const graph = new Map<
-    string,
-    { module: GraphModule; imports: Map<string, string> }
-  >();
-  const importers = new Map<string, Set<string>>();
-  for (const module of reachableModules(compilation, () => {})) {
-    const id = module.identifier();
-    const imports = new Map<string, string>();
-    graph.set(id, { module, imports });
-    for (const edge of compilation.moduleGraph.getOutgoingConnections(module)) {
-      const request = edge.dependency?.request;
-      if (!edge.module || typeof request !== 'string') continue;
-      const target = edge.module.identifier();
-      imports.set(request, target);
-      let parents = importers.get(target);
-      if (!parents) {
-        parents = new Set();
-        importers.set(target, parents);
-      }
-      parents.add(id);
-    }
-  }
-  await checkForwardedProperties(
-    plan,
-    roots,
-    (id) => {
-      const entry = graph.get(id);
-      if (!entry) return null;
-      return {
-        get code() {
-          const value = entry.module.originalSource?.()?.source();
-          return value === undefined
-            ? null
-            : typeof value === 'string'
-              ? value
-              : Buffer.from(value).toString();
-        },
-        importedIds: [...entry.imports.values()],
-        importers: [...(importers.get(id) ?? [])],
-      };
-    },
-    async (request, id) => graph.get(id)?.imports.get(request),
-  );
+  await checkForwardedProperties(plan, roots, (id) => {
+    const module = modules.get(id);
+    if (!module) return null;
+    return {
+      get code() {
+        const value = module.originalSource?.()?.source();
+        return value === undefined
+          ? null
+          : typeof value === 'string'
+            ? value
+            : Buffer.from(value).toString();
+      },
+      get importedIds() {
+        const imports = new Map<string, string>();
+        for (const edge of moduleGraph.getOutgoingConnections(module)) {
+          const request = edge.dependency?.request;
+          if (edge.module && typeof request === 'string')
+            imports.set(request, edge.module.identifier());
+        }
+        return imports;
+      },
+      get importers() {
+        const parents = new Set<string>();
+        for (const edge of moduleGraph.getIncomingConnections(module)) {
+          const parent = edge.originModule?.identifier();
+          if (
+            parent &&
+            modules.has(parent) &&
+            typeof edge.dependency?.request === 'string'
+          )
+            parents.add(parent);
+        }
+        return [...parents];
+      },
+    };
+  });
 };
+
+// A JS data module has no filesystem identity or watcher. The transform
+// replaces its empty body before parsing, including in child compilations.
+export const nativeResource = /^data:,\/\/v([0-9a-f]{40})$/;
+
+interface Factory {
+  hooks: {
+    resolve: {
+      tap(name: string, callback: (data: { request: string }) => void): void;
+    };
+    resolveForScheme: {
+      for(scheme: string): {
+        tap(
+          name: string,
+          callback: (data: { resource: string; path?: string }) => void,
+        ): void;
+      };
+    };
+  };
+}
 
 export interface NativeCompiler {
   context: string;
@@ -177,7 +197,10 @@ export interface NativeCompiler {
     compilation: {
       tap(
         name: string,
-        callback: (compilation: NativeCompilation) => void,
+        callback: (
+          compilation: NativeCompilation,
+          params: { normalModuleFactory: Factory },
+        ) => void,
       ): void;
     };
     finishMake: {
@@ -249,13 +272,16 @@ interface CompilationKeywords {
   plan: KeywordAllocation;
   sources: Map<string, string>;
   declarations?: Map<string, KeywordSnapshot>;
-  virtualFiles?: Set<string>;
+  active?: Set<string>;
   finalized: boolean;
 }
 
 export class NativeKeywordBuild {
   readonly #compilations = new WeakMap<object, CompilationKeywords>();
   readonly #watch = new WeakMap<object, WatchAnalysis>();
+  // A module can return from the host's memory cache after leaving the
+  // active graph. Keep restoration data only as long as its buildInfo lives.
+  readonly #cached = new WeakMap<object, Map<string, string>>();
   readonly #blocked = new WeakSet<object>();
 
   constructor(
@@ -307,6 +333,7 @@ export class NativeKeywordBuild {
         ? this.#analysis(compiler).transform(module.identifier(), code, run)
         : run();
     const metadata = module?.buildInfo;
+    if (metadata) this.#cached.delete(metadata);
     // Rspack retains custom buildInfo fields across rebuilds. Invalidate
     // the previous facts when the final keyword disappears.
     if (!result) {
@@ -324,47 +351,41 @@ export class NativeKeywordBuild {
     return { code: result.code, map: result.map };
   }
 
-  declarations(compilation: NativeCompilation): Map<string, KeywordSnapshot> {
-    const root = this.#compilations.get(compilation)?.declarations;
-    if (root && !compilation.children?.length) return root;
+  // Emit runs on the owning compiler after child compilations have finished.
+  // A child must never evict another compilation's bindings.
+  finish(compilation: NativeCompilation): Map<string, KeywordSnapshot> {
+    const root = this.#compilations.get(compilation);
+    if (root?.active && root.declarations && !compilation.children?.length) {
+      this.virtualKeywords.retain(root.active);
+      return root.declarations;
+    }
+    const active = new Set<string>();
     const combined = new Map<string, KeywordSnapshot>();
     const pending = [compilation];
     let index = 0;
     while (pending.length) {
       const current = pending.pop()!;
-      const modules = this.#compilations.get(current)?.declarations;
+      const state = this.#compilations.get(current);
+      if (state?.active) for (const id of state.active) active.add(id);
+      const modules = state?.declarations;
       if (modules) {
         for (const [id, keys] of modules) combined.set(`${index}\0${id}`, keys);
       }
       index++;
       pending.push(...(current.children ?? []));
     }
+    this.virtualKeywords.retain(active);
     return combined;
-  }
-
-  // Webpack includes virtual resources in the physical watch list. Polling
-  // then repeatedly reports them deleted. Only the importing files can change
-  // their contents. Leave real sources and other plugins' resources alone.
-  removeVirtualFiles(compilation: {
-    fileDependencies: { delete(path: string): unknown };
-  }): void {
-    const virtual = this.#compilations.get(compilation)?.virtualFiles;
-    if (virtual)
-      for (const path of virtual) compilation.fileDependencies.delete(path);
   }
 
   block(compilation: object): void {
     this.#blocked.add(compilation);
   }
 
-  render(
-    compilation: object,
-    id: string,
-    route: KeywordBinding,
-    loader?: { _module?: NativeModuleMetadata },
-  ): string {
-    if (loader?._module?.buildInfo)
-      loader._module.buildInfo.keywordVirtual = true;
+  render(compilation: object, digest: string): string | null {
+    const id = `\0m/v${digest}`;
+    const route = this.virtualKeywords.get(id);
+    if (!route) return null;
     const { plan, sources, finalized } = this.#state(compilation);
     const source = finalized
       ? renderBinding(route, (namespace, key) =>
@@ -380,8 +401,46 @@ export class NativeKeywordBuild {
     return source;
   }
 
+  #resolve(request: string): string {
+    if (KEYWORD_VIRTUAL_ID.test(request)) {
+      if (!this.virtualKeywords.get(request)) throw externalKeyword();
+      return request;
+    }
+    const binding = parseKeywordBinding(request, this.isDev);
+    if (!binding) throw externalKeyword();
+    return this.virtualKeywords.resolve(request, binding);
+  }
+
   register(compiler: NativeCompiler, verifyMap: () => void): void {
     guardNativeOutputs(compiler, verifyMap, this.#blocked);
+    compiler.hooks.compilation.tap(
+      PLUGIN_NAME,
+      (compilation, { normalModuleFactory }) => {
+        compilation.hooks.stillValidModule.tap(PLUGIN_NAME, (module) => {
+          const cached = module.buildInfo && this.#cached.get(module.buildInfo);
+          if (!cached) return;
+          for (const [id, specifier] of cached) {
+            if (
+              !this.virtualKeywords.get(id) &&
+              !this.virtualKeywords.restore(specifier, id, this.isDev)
+            )
+              throw externalKeyword();
+          }
+        });
+        const { resolve, resolveForScheme } = normalModuleFactory.hooks;
+        resolve.tap(PLUGIN_NAME, (data) => {
+          if (!isKeywordRequest(data.request)) return;
+          const id = this.#resolve(data.request);
+          data.request = `data:,//v${id.slice(4)}`;
+        });
+        // webpack matches loader rules against path, which data URLs normally lack.
+        resolveForScheme.for('data').tap(PLUGIN_NAME, (data) => {
+          const match = nativeResource.exec(data.resource);
+          if (match && this.virtualKeywords.get(`\0m/v${match[1]}`))
+            data.path = data.resource;
+        });
+      },
+    );
     compiler.hooks.finishMake.tapPromise(
       { name: PLUGIN_NAME, stage: 2_147_483_647 },
       async (compilation) => {
@@ -390,38 +449,41 @@ export class NativeKeywordBuild {
         const graph = new KeywordGraph(plan);
         const leaves = new Map<string, GraphModule>();
         try {
-          const modules = reachableModules(compilation, (target, request) => {
-            // Graph dependencies retain the original specifier after resolution.
-            let id = request;
-            if (!KEYWORD_VIRTUAL_ID.test(request)) {
+          const modules = reachableModules(
+            compilation,
+            (owner, target, request) => {
+              // Graph dependencies retain the original specifier after resolution.
               if (!isKeywordRequest(request)) return;
-              const route = parseKeywordBinding(request, this.isDev);
-              if (!route) throw externalKeyword();
-              id = this.virtualKeywords.resolve(request, route);
-            }
-            const route = this.virtualKeywords.get(id);
-            if (
-              !route ||
-              !target ||
-              target instanceof compiler.webpack.ExternalModule
-            )
-              throw externalKeyword();
-            if (target.resource && target.buildInfo?.keywordVirtual) {
-              state.virtualFiles ??= new Set();
-              state.virtualFiles.add(target.resource);
-            }
-            if (leaves.has(id)) return;
-            leaves.set(id, target);
-            graph.binding(route);
-          });
-          for (const module of modules) {
+              if (!target || target instanceof compiler.webpack.ExternalModule)
+                throw externalKeyword();
+              const id = this.#resolve(request);
+              if (owner.buildInfo && KEYWORD_VIRTUAL_ID.test(request)) {
+                let routes = this.#cached.get(owner.buildInfo);
+                if (!routes) {
+                  routes = new Map();
+                  this.#cached.set(owner.buildInfo, routes);
+                }
+                routes.set(id, this.virtualKeywords.specifier(id)!);
+              }
+              if (leaves.has(id)) return;
+              leaves.set(id, target);
+              graph.binding(this.virtualKeywords.get(id)!);
+            },
+          );
+          for (const module of modules.values()) {
             const facts = module.buildInfo?.keywordFacts;
             if (facts) graph.module(module.identifier(), facts);
           }
           this.#watch.get(compiler)?.retain(graph.declarations);
           if (graph.forwarded.size)
-            await checkNativeExports(compilation, plan, graph.forwarded);
+            await checkNativeExports(
+              compilation,
+              modules,
+              plan,
+              graph.forwarded,
+            );
           plan.complete(graph.runtime, 'prefix');
+          state.active = new Set(leaves.keys());
           state.declarations = graph.declarations;
           state.finalized = true;
           await forEachInput(leaves, async ([id, module]) => {

@@ -45,7 +45,7 @@ describe('native-compilers/vite', () => {
       }).map(([file, source]) => writeFile(join(root, file), source)),
     );
     const browser = await chromium.launch();
-    onTestFinished(() => browser.close());
+    onTestFinished(() => browser.close(), 30_000);
     for (const cssCodeSplit of [true, false]) {
       const outDir = `dist-${cssCodeSplit}`;
       await build({
@@ -133,7 +133,7 @@ describe('native-compilers/vite', () => {
     });
     onTestFinished(() => server.close());
     const browser = await chromium.launch();
-    onTestFinished(() => browser.close());
+    onTestFinished(() => browser.close(), 30_000);
     const page = await browser.newPage();
     await page.goto(server.resolvedUrls!.local[0]!);
     await expect
@@ -228,7 +228,7 @@ describe('native-compilers/vite', () => {
     await server.listen();
     const origin = server.resolvedUrls!.local[0]!;
     const browser = await chromium.launch();
-    onTestFinished(() => browser.close());
+    onTestFinished(() => browser.close(), 30_000);
     const page = await browser.newPage();
     const initialSocket = page.waitForEvent('websocket');
     await page.goto(origin);

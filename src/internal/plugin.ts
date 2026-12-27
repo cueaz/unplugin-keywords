@@ -31,19 +31,18 @@ import {
   type NativeCompilation,
   type NativeCompiler,
   NativeKeywordBuild,
+  nativeResource,
 } from './native-keywords.js';
 import { type Options, validateOptions } from './options.js';
 import {
   checkServedMaps,
   externalKeyword,
-  isKeywordRequest,
   mapHeader,
   rejectKeywordExternals,
   verifyExportMap,
 } from './output-guards.js';
 import { type ConfigureOutput, createOutputHooks } from './output-lifecycle.js';
 import { type SetupPlugin, supportsFramework } from './registration.js';
-import { provideRspackChildVirtualModules } from './rspack-child.js';
 import {
   COMPONENT_FILE,
   COMPONENT_SOURCE_ID,
@@ -122,7 +121,7 @@ export const createKeywordPlugin = (
   const { isDev, secret, exportMap = false } = options;
   const live = project?.live;
   let analysis = project?.analysis;
-  let keywordifiedDependencies: string[] = [];
+  let dependencies: (() => Promise<string[]>) | undefined;
   let root = project?.root ?? process.cwd();
   let serve = project?.serve ?? false;
   const sharedRollup = !project && framework === 'rollup';
@@ -339,8 +338,10 @@ export const createKeywordPlugin = (
       const native = (this as Scope).getNativeBuildContext?.();
       const compilation = native?.compilation as NativeCompilation | undefined;
       if (compilation?.errors?.length) return;
-      if (nativeBuild && compilation)
-        inventoryForBuild()?.replace(nativeBuild.declarations(compilation));
+      if (nativeBuild && compilation) {
+        const declarations = nativeBuild.finish(compilation);
+        inventoryForBuild()?.replace(declarations);
+      }
       await flushDeclarations();
       await writeMap(this);
     },
@@ -354,29 +355,27 @@ export const createKeywordPlugin = (
       buildEnd: finishOutput,
     },
     vite: {
-      shouldTransformCachedModule({ meta }) {
-        return !serve && meta.keywordInventory ? true : null;
-      },
       ...outputHooks,
-      async config(config) {
-        keywordifiedDependencies = [
-          ...new Set(
-            (
-              await getKeywordifiedDependencies(
-                resolve(config.root ?? process.cwd()),
-              )
-            ).flatMap((pkg) => pkg.names),
-          ),
-        ];
+      config(config) {
+        const directory = resolve(config.root ?? process.cwd());
+        let pending: Promise<string[]> | undefined;
+        dependencies = () =>
+          (pending ??= getKeywordifiedDependencies(directory).then(
+            (packages) => [...new Set(packages.flatMap((pkg) => pkg.names))],
+          ));
       },
       configEnvironment: {
         order: 'post',
-        handler(name, environment) {
+        async handler(name, environment, { command }) {
           const server =
             (environment.consumer ??
               (name === 'client' ? 'client' : 'server')) === 'server';
           const external = environment.resolve?.external;
           if (Array.isArray(external)) rejectKeywordExternals(external);
+          // Only the development optimizer and server externalization need
+          // package metadata. Ordinary client builds resolve imports directly.
+          if (!server && command === 'build') return;
+          const keywordifiedDependencies = (await dependencies?.()) ?? [];
           if (
             server &&
             keywordifiedDependencies.length &&
@@ -440,150 +439,110 @@ export const createKeywordPlugin = (
     },
     webpack(compiler) {
       nativeBuild?.register(compiler, () => verifyNativeMap(compiler));
-      compiler.hooks.afterCompile.tap(
-        PLUGIN_NAME,
-        (compilation: { fileDependencies: Set<string> }) => {
-          nativeBuild?.removeVirtualFiles(compilation);
-        },
-      );
-      compiler.hooks.normalModuleFactory.tap(
-        PLUGIN_NAME,
-        (factory: {
-          hooks: {
-            beforeResolve: {
-              tap(
-                name: string,
-                callback: (request: {
-                  request: string;
-                  cacheable?: boolean;
-                  resolveOptions?: object;
-                }) => void,
-              ): void;
-            };
-          };
-        }) => {
-          factory.hooks.beforeResolve.tap(PLUGIN_NAME, (request) => {
-            if (!isKeywordRequest(request.request)) return;
-            request.cacheable = false;
-            request.resolveOptions = {
-              ...request.resolveOptions,
-              cache: false,
-            };
-          });
-        },
-      );
     },
     rspack(compiler) {
       nativeBuild?.register(compiler, () => verifyNativeMap(compiler));
-      provideRspackChildVirtualModules(compiler, isKeywordRequest);
     },
-    resolveId: {
-      filter: {
-        id: {
-          include: nativeBindingRoute
-            ? [NATIVE_MODULE, KEYWORD_VIRTUAL_ID]
-            : NATIVE_MODULE,
+    ...(!nativeBuild && {
+      resolveId: {
+        filter: {
+          id: {
+            include: nativeBindingRoute
+              ? [NATIVE_MODULE, KEYWORD_VIRTUAL_ID]
+              : NATIVE_MODULE,
+          },
+        },
+        async handler(id) {
+          try {
+            // Vite's dependency scan can resolve the source import before
+            // transforms run. Only transformed bindings may actually load.
+            if (framework === 'vite' && SOURCE_KEYWORD_MODULE.test(id))
+              return UNRESOLVED_KEYWORD_MODULE;
+            live?.ensureActive();
+            if (nativeBindingRoute && KEYWORD_VIRTUAL_ID.test(id)) {
+              if (virtualKeywords.get(id)) return id;
+              throw new KeywordError(
+                'INVALID_MODULE',
+                'Unknown keyword binding.',
+              );
+            }
+            const route = parseKeywordBinding(id, serve || isDev);
+            if (!route) {
+              throw new KeywordError(
+                'INVALID_MODULE',
+                'Keyword imports require a static source binding.',
+              );
+            }
+            if (live) return live.developmentId(id);
+            // Server-side transforms can outlive this process in the runner cache.
+            // Browser modules use short URLs, even with large namespace imports.
+            if (
+              serve &&
+              (this as Scope).environment?.config?.consumer !== 'client'
+            )
+              return `\0${id}`;
+            // Bundlers may derive generated names and comments from the resolved ID.
+            return virtualKeywords.resolve(id, route);
+          } catch (error) {
+            flagNativeFailure(this as Scope, error);
+            this.error(String(error));
+            return null;
+          }
         },
       },
-      async handler(id) {
-        try {
-          // Vite's dependency scan can resolve the source import before
-          // transforms run. Only transformed bindings may actually load.
-          if (framework === 'vite' && SOURCE_KEYWORD_MODULE.test(id))
-            return UNRESOLVED_KEYWORD_MODULE;
-          live?.ensureActive();
-          if (nativeBindingRoute && KEYWORD_VIRTUAL_ID.test(id)) {
-            if (virtualKeywords.get(id)) return id;
-            throw new KeywordError(
-              'INVALID_MODULE',
-              'Unknown keyword binding.',
-            );
-          }
-          const route = parseKeywordBinding(id, serve || isDev);
-          if (!route) {
-            throw new KeywordError(
-              'INVALID_MODULE',
-              'Keyword imports require a static source binding.',
-            );
-          }
-          if (live) return await live.developmentId(id);
-          // Server-side transforms can outlive this process in the runner cache.
-          // Browser modules use short URLs, even with large namespace imports.
-          if (
-            serve &&
-            (this as Scope).environment?.config?.consumer !== 'client'
-          )
-            return `\0${id}`;
-          // Bundlers may derive generated names and comments from the resolved ID.
-          return virtualKeywords.resolve(id, route);
-        } catch (error) {
-          flagNativeFailure(this as Scope, error);
-          this.error(String(error));
-          return null;
-        }
-      },
-    },
-    load: {
-      filter: {
-        id: {
-          include: live
-            ? [viteDevelopmentId, UNRESOLVED_KEYWORD_MODULE]
-            : framework === 'vite'
-              ? [KEYWORD_VIRTUAL_ID, VITE_DEV_MODULE, UNRESOLVED_KEYWORD_MODULE]
-              : KEYWORD_VIRTUAL_ID,
+      load: {
+        filter: {
+          id: {
+            include: live
+              ? [viteDevelopmentId, UNRESOLVED_KEYWORD_MODULE]
+              : framework === 'vite'
+                ? [
+                    KEYWORD_VIRTUAL_ID,
+                    VITE_DEV_MODULE,
+                    UNRESOLVED_KEYWORD_MODULE,
+                  ]
+                : KEYWORD_VIRTUAL_ID,
+          },
         },
-      },
-      async handler(id) {
-        try {
-          if (id === UNRESOLVED_KEYWORD_MODULE)
-            throw new KeywordError(
-              'INVALID_MODULE',
-              'Keyword imports require a static source binding.',
-            );
-          if (live)
-            return await live.renderDevelopmentId(
-              id,
-              (this as Scope).environment?.config?.consumer === 'client',
-            );
-          const route =
-            serve && VITE_DEV_MODULE.test(id)
-              ? parseKeywordBinding(id.slice(1), true)
-              : virtualKeywords.get(id);
-          if (!route) {
-            throw new KeywordError(
-              'INVALID_MODULE',
-              'Cannot load an unresolved keyword binding.',
-            );
-          }
-          if (nativeBuild) {
-            const compilation = buildScope(this);
-            if (!compilation) throw externalKeyword();
-            const native = this.getNativeBuildContext?.();
-            return nativeBuild.render(
-              compilation,
-              id,
-              route,
-              native?.framework === 'webpack'
-                ? native.loaderContext
-                : undefined,
-            );
-          }
-          const values = allocation(this);
-          if (outputEngine && !serve) {
+        async handler(id) {
+          try {
+            if (id === UNRESOLVED_KEYWORD_MODULE)
+              throw new KeywordError(
+                'INVALID_MODULE',
+                'Keyword imports require a static source binding.',
+              );
+            if (live)
+              return live.renderDevelopmentId(
+                id,
+                (this as Scope).environment?.config?.consumer === 'client',
+              );
+            const route =
+              serve && VITE_DEV_MODULE.test(id)
+                ? parseKeywordBinding(id.slice(1), true)
+                : virtualKeywords.get(id);
+            if (!route) {
+              throw new KeywordError(
+                'INVALID_MODULE',
+                'Cannot load an unresolved keyword binding.',
+              );
+            }
+            const values = allocation(this);
+            if (outputEngine && !serve) {
+              return renderBinding(route, (namespace, key) =>
+                fixedOrLate(values, namespace, key),
+              );
+            }
             return renderBinding(route, (namespace, key) =>
-              fixedOrLate(values, namespace, key),
+              JSON.stringify(values.value(namespace, key)),
             );
+          } catch (error) {
+            flagNativeFailure(this as Scope, error);
+            this.error(String(error));
+            return null;
           }
-          return renderBinding(route, (namespace, key) =>
-            JSON.stringify(values.value(namespace, key)),
-          );
-        } catch (error) {
-          flagNativeFailure(this as Scope, error);
-          this.error(String(error));
-          return null;
-        }
+        },
       },
-    },
+    }),
     transform: {
       ...(outputEngine && framework !== 'vite' && { order: 'post' as const }),
       filter: {
@@ -597,12 +556,25 @@ export const createKeywordPlugin = (
                 ],
                 exclude: [DECLARATION_SOURCE_ID, NON_SCRIPT_COMPONENT_REQUEST],
               }
-            : { include: RUNTIME_SOURCE_ID, exclude: DECLARATION_SOURCE_ID },
+            : {
+                include: nativeBuild
+                  ? [RUNTIME_SOURCE_ID, nativeResource]
+                  : RUNTIME_SOURCE_ID,
+                exclude: DECLARATION_SOURCE_ID,
+              },
       },
       async handler(code, id) {
         const file = id.split('?')[0]!;
         try {
           const native = this.getNativeBuildContext?.();
+          if (nativeBuild) {
+            const resource = nativeResource.exec(id);
+            if (resource) {
+              const compilation = buildScope(this);
+              if (!compilation) throw externalKeyword();
+              return nativeBuild.render(compilation, resource[1]!);
+            }
+          }
           const development = serve || isDev;
           const aot =
             native?.framework === 'bun' &&

@@ -103,7 +103,6 @@ describe('internal/plugin', () => {
         'raw',
         'rolldown',
         'rollup',
-        'rsbuild',
         'rspack',
         'vite',
         'webpack',
@@ -427,6 +426,29 @@ describe('internal/plugin', () => {
       expect(maps).toHaveLength(1);
       expect(await readFile(join(root, maps[0]!), 'utf8')).toContain(
         'workerOnly',
+      );
+    });
+
+    it('skips dependency discovery for a client build but validates server dependencies', async () => {
+      const root = await project();
+      await writeFile(
+        join(root, 'package.json'),
+        JSON.stringify({ dependencies: { '../outside': '1' } }),
+      );
+      const config = (ssr: boolean) =>
+        resolveConfig(
+          {
+            root,
+            configFile: false,
+            logLevel: 'silent',
+            build: { ssr },
+            plugins: [viteKeywords({ isDev: false, secret: 'fixture' })],
+          },
+          'build',
+        );
+      await expect(config(false)).resolves.toMatchObject({ command: 'build' });
+      await expect(config(true)).rejects.toThrow(
+        'Invalid dependency package name',
       );
     });
 

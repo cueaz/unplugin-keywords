@@ -43,6 +43,5 @@ export interface KeywordPlugins {
   webpack(options: Options): ApplyPlugin;
   rspack(options: Options): ApplyPlugin;
   bun(options: Options): SetupPlugin;
-  rsbuild(options: Options): SetupPlugin;
   raw(options: Options, context: { framework: Framework }): NamedPlugin;
 }

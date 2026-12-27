@@ -10,15 +10,10 @@ import {
   randomBytes,
   timingSafeEqual,
 } from 'node:crypto';
-import { rmSync } from 'node:fs';
-import { mkdtemp, readFile } from 'node:fs/promises';
 import { maxHeaderSize } from 'node:http';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { deflateRawSync, inflateRawSync } from 'node:zlib';
 import { KeywordError } from './diagnostics.js';
-import { writeText } from './generated-files.js';
-import { isMissing, READ_BUFFER_BUDGET } from './io.js';
+import { READ_BUFFER_BUDGET } from './io.js';
 import { type KeywordBinding, parseKeywordBinding } from './modules.js';
 import { viteDevelopmentId } from './virtual-keywords.js';
 
@@ -33,31 +28,15 @@ const signature = (realm: string, id: string): Buffer => {
     .subarray(0, 16);
 };
 
-let routeDirectory: Promise<string> | undefined;
-const storedRoutes = (): Promise<string> => {
-  routeDirectory ??= mkdtemp(join(tmpdir(), 'keywords-vite-')).then(
-    (directory) => {
-      process.once('exit', () =>
-        rmSync(directory, { force: true, recursive: true }),
-      );
-      return directory;
-    },
-    (error: unknown) => {
-      routeDirectory = undefined;
-      throw error;
-    },
-  );
-  return routeDirectory;
-};
-
 const signedAddress = (realm: string, address: string): string =>
   `${address}.${signature(realm, address).toString('hex')}`;
 
-export const encodeDevelopmentId = async (
+export const encodeDevelopmentId = (
+  stored: Map<string, string>,
   realm: string,
   generation: string,
   specifier: string,
-): Promise<string> => {
+): string => {
   if (Buffer.byteLength(specifier) <= READ_BUFFER_BUDGET) {
     const data = deflateRawSync(specifier).toString('base64url');
     const address = signedAddress(realm, `\0m/d${generation}/${data}`);
@@ -65,15 +44,11 @@ export const encodeDevelopmentId = async (
     if (address.length <= maxHeaderSize / 2) return address;
   }
 
-  // The process outlives individual Vite servers. Store one descriptor for
-  // identical bindings across generations so an older URL can still link.
+  // Oversized routes must still link in a stale tab after Vite restarts.
+  // Their lifetime is the server session, including its successor generations.
   const digest = createHash('sha256').update(specifier).digest('hex');
-  const file = join(await storedRoutes(), digest);
-  const existing = await readFile(file, 'utf8').catch((error: unknown) => {
-    if (isMissing(error)) return undefined;
-    throw error;
-  });
-  if (existing === undefined) await writeText(file, specifier);
+  const existing = stored.get(digest);
+  if (existing === undefined) stored.set(digest, specifier);
   else if (existing !== specifier)
     throw new KeywordError(
       'COLLISION',
@@ -82,10 +57,11 @@ export const encodeDevelopmentId = async (
   return signedAddress(realm, `\0m/s${generation}/${digest}`);
 };
 
-export const decodeDevelopmentId = async (
+export const decodeDevelopmentId = (
+  stored: ReadonlyMap<string, string>,
   realm: string,
   id: string,
-): Promise<{ generation: string; binding: KeywordBinding }> => {
+): { generation: string; binding: KeywordBinding } => {
   const match = viteDevelopmentId.exec(id);
   if (match) {
     const [, kind, generation, data, tag] = match;
@@ -101,9 +77,7 @@ export const decodeDevelopmentId = async (
           ? inflateRawSync(Buffer.from(data!, 'base64url'), {
               maxOutputLength: READ_BUFFER_BUDGET,
             }).toString()
-          : /^[a-f0-9]{64}$/.test(data!) && routeDirectory
-            ? await readFile(join(await routeDirectory, data!), 'utf8')
-            : undefined;
+          : stored.get(data!);
       const binding = specifier && parseKeywordBinding(specifier, true);
       if (binding) return { generation: generation!, binding };
     }

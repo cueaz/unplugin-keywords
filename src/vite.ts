@@ -37,14 +37,11 @@ import {
 } from './internal/vite-worker-output.js';
 import { WatchAnalysis } from './internal/watch-analysis.js';
 
-// Vite currently strips worker ownership fields from its public typings.
-// Refuse to merge independent graphs if the host changes this contract.
-const workerOwner = (config: ResolvedConfig) => {
-  if (!config.isWorker) return { application: config };
+// Nested workers share the public worker options with the application.
+// Vite does not expose the full nested entry chain through environment.name.
+const workerChain = (config: ResolvedConfig): string[] | undefined => {
+  if (!config.isWorker) return;
   if (
-    !('mainConfig' in config) ||
-    !config.mainConfig ||
-    typeof config.mainConfig !== 'object' ||
     !('bundleChain' in config) ||
     !Array.isArray(config.bundleChain) ||
     !config.bundleChain.length ||
@@ -52,18 +49,18 @@ const workerOwner = (config: ResolvedConfig) => {
   )
     throw new KeywordError(
       'INVALID_OPTIONS',
-      'Vite did not expose the owner and entry of this worker.',
+      'Vite did not expose the entry of this worker.',
     );
-  return {
-    application: config.mainConfig as ResolvedConfig,
-    chain: config.bundleChain as string[],
-  };
+  return config.bundleChain;
 };
 
 const adapter = createUnplugin<Options, false>(unpluginFactory).vite;
 const keywords = (options: Options): Plugin => {
   const registration = adapter(options);
-  const inventories = new WeakMap<ResolvedConfig, DeclarationInventory>();
+  const inventories = new WeakMap<
+    ResolvedConfig['worker'],
+    DeclarationInventory
+  >();
   // Vite shares the application's resolved worker options with its workers.
   const workerOutputs = new WeakMap<
     ResolvedConfig['worker'],
@@ -136,7 +133,7 @@ const keywords = (options: Options): Plugin => {
     async handler({ config, environments }) {
       const inventory = createInventory(config.root);
       for (const environment of Object.values(environments))
-        inventories.set(environment.getTopLevelConfig(), inventory);
+        inventories.set(environment.getTopLevelConfig().worker, inventory);
     },
   };
   registration.applyToEnvironment = (environment) => {
@@ -194,12 +191,12 @@ const keywords = (options: Options): Plugin => {
         },
       },
     };
-    const { application, chain } = workerOwner(config);
+    const chain = workerChain(config);
     const inventory = () => {
-      let current = inventories.get(application);
+      let current = inventories.get(config.worker);
       if (!current) {
         current = createInventory(config.root);
-        inventories.set(application, current);
+        inventories.set(config.worker, current);
       }
       return current;
     };

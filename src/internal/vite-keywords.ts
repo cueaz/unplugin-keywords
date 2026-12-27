@@ -200,17 +200,22 @@ export class ViteKeywords {
     return browser ? this.#browserGuard() + source : source;
   }
 
-  developmentId(specifier: string): Promise<string> {
-    return encodeDevelopmentId(this.#realm(), this.generation, specifier);
+  developmentId(specifier: string): string {
+    return encodeDevelopmentId(
+      this.session.routes,
+      this.#realm(),
+      this.generation,
+      specifier,
+    );
   }
 
-  async renderDevelopmentId(id: string, browser: boolean): Promise<string> {
+  renderDevelopmentId(id: string, browser: boolean): string {
     this.ensureActive();
-    const { generation, binding } = await decodeDevelopmentId(
+    const { generation, binding } = decodeDevelopmentId(
+      this.session.routes,
       this.#realm(),
       id,
     );
-    this.ensureActive();
     if (generation === this.generation) return this.render(binding, browser);
     if (!browser) throw retryTransform();
     // Preserve the import's export names so ESM can link and run the reload.
@@ -239,6 +244,12 @@ interface Restart {
 
 const restartContext = new AsyncLocalStorage<Restart>();
 
+// Vite reuses inlineConfig when restarting the same server.
+const serverRoutes = new WeakMap<
+  ResolvedConfig['inlineConfig'],
+  Map<string, string>
+>();
+
 export class DevKeywordSession {
   readonly #environments = new Map<string, ViteKeywords>();
   #server: ViteDevServer | undefined;
@@ -248,9 +259,15 @@ export class DevKeywordSession {
   constructor(
     private readonly secret: string,
     readonly id: string,
+    readonly routes: Map<string, string>,
   ) {}
 
   static create(config: ResolvedConfig, secret: string): DevKeywordSession {
+    let routes = serverRoutes.get(config.inlineConfig);
+    if (!routes) {
+      routes = new Map();
+      serverRoutes.set(config.inlineConfig, routes);
+    }
     const transfer = restartContext.getStore();
     return transfer &&
       transfer.previousConfig !== config &&
@@ -262,6 +279,7 @@ export class DevKeywordSession {
           createHash('sha256')
             .update(JSON.stringify([config.root, config.base]))
             .digest('hex'),
+          routes,
         );
   }
 
@@ -297,7 +315,7 @@ export class DevKeywordSession {
     const affected = this.environment(name);
     const revision = affected.revision;
     this.transitioning = true;
-    const successor = new DevKeywordSession(this.secret, this.id);
+    const successor = new DevKeywordSession(this.secret, this.id, this.routes);
     this.#successor = successor;
     for (const [key, environment] of this.#environments)
       successor.#environments.set(
