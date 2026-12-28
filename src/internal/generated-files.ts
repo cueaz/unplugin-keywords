@@ -29,6 +29,7 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
+
 import { KeywordError } from './diagnostics.js';
 import { isMissing } from './io.js';
 
@@ -298,6 +299,7 @@ export const generatedFileState = (
   }
   return 'unrelated';
 };
+
 export const verifyGeneratedFile = (file: string, header: Buffer): void => {
   if (generatedFileState(file, header) !== 'unrelated') return;
   throw new KeywordError(
@@ -327,6 +329,7 @@ const publishNewFile = async (
   });
   if (!claim) return false;
   const owner = await claim.stat({ bigint: true }).finally(() => claim.close());
+
   const stillOwned = async () => {
     const current = await lstat(file, { bigint: true }).catch(
       (cause: unknown) => {
@@ -336,6 +339,7 @@ const publishNewFile = async (
     );
     return current?.dev === owner.dev && current.ino === owner.ino;
   };
+
   if (!(await stillOwned())) return false;
   try {
     await rename(staged, file);

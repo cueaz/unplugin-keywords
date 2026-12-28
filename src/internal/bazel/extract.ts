@@ -6,6 +6,7 @@
 
 import { mkdir, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
+
 import { readKeywordSource } from '../extract-files.js';
 import { writeText } from '../generated-files.js';
 import { forEachInput } from '../io.js';

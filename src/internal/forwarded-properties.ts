@@ -5,6 +5,7 @@
  */
 
 import { type NodePath, types as t, transformSync } from '@babel/core';
+
 import type { KeywordAllocation } from './allocation.js';
 import { sourceError } from './diagnostics.js';
 import type { ObjectKeyword, ObjectPropertyGraph } from './model.js';
@@ -16,6 +17,7 @@ import { staticString } from './static-string.js';
 import { bundleParserOptions } from './transform.js';
 
 export type Forwarded = readonly [string, ObjectKeyword][];
+
 export interface ForwardedModule {
   code: string | null;
   importers: readonly string[];
@@ -201,6 +203,7 @@ export const checkForwardedProperties = async (
   const bindings = new Map<string, Map<string, ObjectKeyword>>();
   const pending = new Set<string>();
   const changed = new Set<string>();
+
   const publish = (id: string, name: string, key: ObjectKeyword) => {
     let names = bindings.get(id);
     if (!names) {
@@ -211,12 +214,15 @@ export const checkForwardedProperties = async (
     names.set(name, key);
     changed.add(id);
   };
+
   for (const [id, entries] of roots)
     for (const [name, key] of entries) publish(id, name, key);
 
   const links = new Map<string, Links | undefined>();
+
   const lookup = ({ target, name }: Reference) =>
     bindings.get(target)?.get(name);
+
   while (changed.size || pending.size) {
     for (const source of changed)
       for (const importer of info(source)?.importers ?? [])

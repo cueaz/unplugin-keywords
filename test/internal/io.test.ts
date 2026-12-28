@@ -17,7 +17,9 @@ import {
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+
 import { describe, expect, it, vi } from 'vitest';
+
 import { writeText } from '../../src/internal/generated-files.js';
 import {
   forEachInput,
@@ -128,10 +130,12 @@ describe('internal/io', () => {
     onTestFinished(() => rm(root, { recursive: true, force: true }));
     const output = join(root, 'keywords.json');
     const header = 'generated-map\n';
+
     function* content() {
       writeFileSync(output, 'external file');
       yield header;
     }
+
     await expect(
       writeText(output, content(), Buffer.from(header)),
     ).rejects.toMatchObject({ code: 'INVALID_OPTIONS' });
@@ -142,6 +146,7 @@ describe('internal/io', () => {
   it('stops pulling files and closes the iterator after a failed batch', async () => {
     const visited: string[] = [];
     let closed = false;
+
     async function* files() {
       try {
         yield 'invalid.ts';
@@ -150,6 +155,7 @@ describe('internal/io', () => {
         closed = true;
       }
     }
+
     await expect(
       forEachInput(
         files(),

@@ -5,6 +5,7 @@
  */
 
 import { type NodePath, types as t } from '@babel/core';
+
 import type { ObjectPropertyGraph } from './model.js';
 
 export const isExpressionWrapper = (path: NodePath): boolean =>
@@ -144,6 +145,7 @@ export const collectLocalExports = <Key>(
     const key = keys.get(constantExpression(value).node);
     if (key) publish(name, key);
   };
+
   for (const statement of program.get('body')) {
     if (statement.isExportDefaultDeclaration()) {
       forward('default', statement.get('declaration'));
@@ -204,6 +206,7 @@ const readsOwnData = (
 // Deliberately avoid evaluating arbitrary code or expanding alias DAGs.
 const literalProperty = (input: NodePath): string | undefined => {
   let budget = 256;
+
   const visit = (
     path: NodePath,
   ): string | number | bigint | boolean | null | undefined => {
@@ -250,6 +253,7 @@ const literalProperty = (input: NodePath): string | undefined => {
     }
     return undefined;
   };
+
   const value = visit(input);
   return value === undefined ? undefined : String(value);
 };
@@ -316,6 +320,7 @@ export const collectObjectPropertyChecks = <Key>(
         : t.isIdentifier(callee.node.property, { name }))
     );
   };
+
   const frozenLiteral = (path: NodePath) => {
     if (!path.isCallExpression() || !objectMethod(path, 'freeze')) return;
     const [argument, ...rest] = path.get('arguments');
@@ -327,6 +332,7 @@ export const collectObjectPropertyChecks = <Key>(
   const assignments = new WeakMap<t.CallExpression, ObjectShape<Key>>();
   const spreadSnapshots = new WeakMap<t.Node, ObjectShape<Key>>();
   const spreadBindings = new Map<t.Identifier, boolean>();
+
   const canOnlySpread = (root: ConstBinding): boolean => {
     const visited = new Set([root]);
     for (const binding of visited) {
@@ -354,6 +360,7 @@ export const collectObjectPropertyChecks = <Key>(
     for (const binding of visited) spreadBindings.set(binding.identifier, true);
     return true;
   };
+
   const exported = (binding: ConstBinding): boolean =>
     binding.path.parentPath?.parentPath?.isExportNamedDeclaration() === true ||
     binding.referencePaths.some(
@@ -361,6 +368,7 @@ export const collectObjectPropertyChecks = <Key>(
         reference.isExportNamedDeclaration() ||
         reference.parentPath?.isExportSpecifier(),
     );
+
   const spreadObject = (argument: NodePath): ObjectShape<Key> | undefined => {
     let source = unwrap(argument);
     const visited = new Set<t.Identifier>();
@@ -398,7 +406,9 @@ export const collectObjectPropertyChecks = <Key>(
     }
     return undefined;
   };
+
   const shapes = new Map<t.ObjectExpression, ObjectShape<Key>>();
+
   const shapeOf = (node: t.ObjectExpression): ObjectShape<Key> => {
     const known = shapes.get(node);
     if (known) return known;
@@ -408,6 +418,7 @@ export const collectObjectPropertyChecks = <Key>(
   };
 
   const candidates = new Set<ObjectShape<Key>>();
+
   const linkCopy = (
     source: ObjectShape<Key>,
     destination: ObjectShape<Key>,
@@ -415,10 +426,12 @@ export const collectObjectPropertyChecks = <Key>(
     destination.spreads.add(source);
     source.spreadInto.add(destination);
   };
+
   const fixedName = (key: NodePath, computed: boolean): string | undefined => {
     if (!computed && key.isIdentifier()) return key.node.name;
     return staticString(key.node) ?? literalProperty(key);
   };
+
   const propertyKey = (
     shape: ObjectShape<Key>,
     keyPath: NodePath,
@@ -435,6 +448,7 @@ export const collectObjectPropertyChecks = <Key>(
     // Emitted local and public strings start with an ASCII letter.
     if (name !== undefined && /^[A-Za-z]/.test(name)) shape.fixed.add(name);
   };
+
   const staticAssignProperties = (
     object: NodePath<t.ObjectExpression>,
     target: boolean,

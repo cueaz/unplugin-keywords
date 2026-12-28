@@ -18,7 +18,9 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+
 import { afterEach, describe, expect, it, vi } from 'vitest';
+
 import { candidate, promote } from '../tools/release.js';
 
 const sha = 'a'.repeat(40);
@@ -35,23 +37,29 @@ const env = {
   GITHUB_REPOSITORY: 'owner/repo',
   GITHUB_SHA: 'b'.repeat(40),
 };
+
 const draft = {
   tag_name: env.RELEASE_TAG,
   target_commitish: sha,
   draft: true,
   prerelease: false,
 };
+
 const ref = (revision: string) =>
   Response.json({ object: { type: 'commit', sha: revision } });
+
 let dir: string;
+
 function fixture() {
   dir = mkdtempSync(join(tmpdir(), 'release-'));
   return dir;
 }
+
 afterEach(() => {
   vi.unstubAllGlobals();
   rmSync(dir, { recursive: true, force: true });
 });
+
 describe('release recovery', () => {
   it.each([
     'valid',
@@ -200,6 +208,7 @@ describe('release promotion', () => {
         },
       });
     });
+
     const run = async () => {
       for (const stage of ['preflight', 'publish', 'assets']) {
         await promote(
@@ -218,6 +227,7 @@ describe('release promotion', () => {
         );
       }
     };
+
     const success = new Map([
       ['new', ['publish', 'upload', 'upload', 'complete']],
       ['retry', ['complete']],

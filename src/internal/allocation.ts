@@ -5,7 +5,7 @@
  */
 
 import { DEBUG_SEPARATOR, PUBLIC_TOKEN_LENGTH } from './constants.js';
-import { KeywordError } from './diagnostics.js';
+import { KeywordError, type SourceLocation } from './diagnostics.js';
 import {
   canUseLocalToken,
   createHasher,
@@ -32,7 +32,6 @@ const debugSuffix = (key: string): string =>
 
 interface PendingPropertyCheck extends ObjectKeyword {
   readonly constraint: number;
-  readonly id: string;
   readonly graph: ObjectPropertyGraph;
   readonly fixed: ReadonlyMap<string, readonly number[]>;
   readonly objects: readonly number[];
@@ -62,15 +61,36 @@ const propertyCollision = (
   return undefined;
 };
 
-const verifyProperty = (check: PendingPropertyCheck, value: string): void => {
-  const location = propertyCollision(check, value);
-  if (location)
-    throw new KeywordError(
-      'COLLISION',
-      'A generated keyword and a fixed key produce the same property on one object.',
-      { location },
-    );
-};
+const propertyError = (location: SourceLocation) =>
+  new KeywordError(
+    'COLLISION',
+    'A generated keyword and a fixed key produce the same property on one object.',
+    { location },
+  );
+
+// Module load order must not determine which source location we report.
+function precedes(left: SourceLocation, right: SourceLocation): boolean {
+  if (left.file !== right.file) return left.file < right.file;
+  if (left.line !== right.line) return (left.line ?? 0) < (right.line ?? 0);
+  return (left.column ?? 0) < (right.column ?? 0);
+}
+
+type CheckIndex = Map<string, Set<PendingPropertyCheck>>;
+
+function addCheck(index: CheckIndex, key: string, check: PendingPropertyCheck) {
+  const checks = index.get(key);
+  if (checks) checks.add(check);
+  else index.set(key, new Set([check]));
+}
+
+function removeCheck(
+  index: CheckIndex,
+  key: string,
+  check: PendingPropertyCheck,
+) {
+  const checks = index.get(key);
+  if (checks?.delete(check) && !checks.size) index.delete(key);
+}
 
 const addIndex = (
   indexByKey: Map<string, number[]>,
@@ -81,6 +101,20 @@ const addIndex = (
   if (indices) indices.push(index);
   else indexByKey.set(key, [index]);
 };
+
+function indexProperties(graph: ObjectPropertyGraph) {
+  const fixed = new Map<string, number[]>();
+  const keywords = {
+    local: new Map<string, number[]>(),
+    public: new Map<string, number[]>(),
+  };
+  for (const [index, object] of graph.objects.entries()) {
+    for (const name of object.fixed) addIndex(fixed, name, index);
+    for (const { namespace, key } of object.keywords)
+      addIndex(keywords[namespace], key, index);
+  }
+  return { fixed, keywords };
+}
 
 export class KeywordAllocation {
   readonly #local;
@@ -116,20 +150,18 @@ export class KeywordAllocation {
 
   setObjectChecks(id: string, graph?: ObjectPropertyGraph): void {
     const previous = this.#modules.get(id);
-    if (previous) for (const check of previous) this.#removeCheck(check);
+    if (previous) {
+      for (const check of previous) {
+        removeCheck(this.#properties[check.namespace], check.key, check);
+      }
+      this.#modules.delete(id);
+    }
 
     if (!graph) return;
-    const fixed = new Map<string, number[]>();
-    const keywords = {
-      local: new Map<string, number[]>(),
-      public: new Map<string, number[]>(),
-    };
-    for (const [index, object] of graph.objects.entries()) {
-      for (const name of object.fixed) addIndex(fixed, name, index);
-      for (const { namespace, key } of object.keywords)
-        addIndex(keywords[namespace], key, index);
-    }
+    const { fixed, keywords } = indexProperties(graph);
+
     const constraints = new Map<string, number>();
+
     for (const namespace of ['local', 'public'] as const) {
       for (const [key, objects] of keywords[namespace]) {
         const signature = objects.join(',');
@@ -138,25 +170,18 @@ export class KeywordAllocation {
           constraint = this.#nextConstraint++;
           constraints.set(signature, constraint);
         }
-        const check = { constraint, id, namespace, key, graph, fixed, objects };
+        const check = { constraint, namespace, key, graph, fixed, objects };
         const value = this.#values[namespace].get(key);
         if (value !== undefined) {
-          verifyProperty(check, value);
-          verifyProperty(check, this.#debug(namespace, key, value));
+          const collision =
+            propertyCollision(check, value) ??
+            propertyCollision(check, this.#debug(namespace, key, value));
+          if (collision) throw propertyError(collision);
         }
+
         if (this.#complete) continue;
-        let siblings = this.#properties[namespace].get(key);
-        if (!siblings) {
-          siblings = new Set();
-          this.#properties[namespace].set(key, siblings);
-        }
-        siblings.add(check);
-        let module = this.#modules.get(id);
-        if (!module) {
-          module = new Set();
-          this.#modules.set(id, module);
-        }
-        module.add(check);
+        addCheck(this.#properties[namespace], key, check);
+        addCheck(this.#modules, id, check);
       }
     }
   }
@@ -166,44 +191,25 @@ export class KeywordAllocation {
       if (id === file || id.startsWith(`${file}?`)) this.setObjectChecks(id);
   }
 
-  #removeCheck(check: PendingPropertyCheck): void {
-    const properties = this.#properties[check.namespace];
-    const siblings = properties.get(check.key);
-    siblings?.delete(check);
-    if (!siblings?.size) properties.delete(check.key);
-    const module = this.#modules.get(check.id);
-    module?.delete(check);
-    if (!module?.size) this.#modules.delete(check.id);
-  }
-
-  #verifyObjects(namespace: Namespace, key: string, value: string): void {
+  #verifyObjects(
+    namespace: Namespace,
+    key: string,
+    base: string,
+    debug: string,
+  ): void {
     if (namespace === 'raw') return;
-    const properties = this.#properties[namespace];
-    const checks = properties.get(key);
+    const checks = this.#properties[namespace].get(key);
     if (!checks) return;
-    let first: ReturnType<typeof propertyCollision>;
+
+    let first: SourceLocation | undefined;
+    const tokens = [base, debug];
     for (const check of checks) {
-      for (const token of [value, this.#debug(namespace, key, value)]) {
+      for (const token of tokens) {
         const location = propertyCollision(check, token);
-        if (
-          location &&
-          (!first ||
-            location.file < first.file ||
-            (location.file === first.file &&
-              (location.line ?? 0) < (first.line ?? 0)) ||
-            (location.file === first.file &&
-              location.line === first.line &&
-              (location.column ?? 0) < (first.column ?? 0)))
-        )
-          first = location;
+        if (location && (!first || precedes(location, first))) first = location;
       }
     }
-    if (first)
-      throw new KeywordError(
-        'COLLISION',
-        'A generated keyword and a fixed key produce the same property on one object.',
-        { location: first },
-      );
+    if (first) throw propertyError(first);
   }
 
   #debug(namespace: Namespace, key: string, base: string): string {
@@ -271,12 +277,14 @@ export class KeywordAllocation {
         ? Array.from(checks, (check) => check.constraint).join(',')
         : undefined;
     let reusable = group !== undefined;
+
     const rejectedByShape = (candidate: string) => {
       if (checks)
         for (const check of checks)
           if (propertyCollision(check, candidate)) return true;
       return false;
     };
+
     if (
       group === undefined ||
       exclusions?.get(group) !== this.#skippedRevision
@@ -389,7 +397,7 @@ export class KeywordAllocation {
       );
     }
 
-    this.#verifyObjects(namespace, key, base);
+    this.#verifyObjects(namespace, key, base, debug);
     this.#baseTokens.add(base);
     this.#debugTokens.add(debug);
     this.#values[namespace].set(key, base);

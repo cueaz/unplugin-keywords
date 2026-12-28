@@ -4,10 +4,12 @@
  * SPDX-License-Identifier: MIT
  */
 
-import type { SourceMapPayload } from 'node:module';
 import { join, resolve } from 'node:path';
+
 import type { UnpluginFactory } from 'unplugin';
-import { KeywordAllocation } from './allocation.js';
+
+import type { KeywordAllocation } from './allocation.js';
+import { createBuildAllocations, type Scope } from './build-allocations.js';
 import { setupBunKeywords } from './bun-keywords.js';
 import { PLUGIN_NAME, VIRTUAL_MODULE_ID } from './constants.js';
 import { DeclarationInventory } from './declaration-inventory.js';
@@ -22,8 +24,7 @@ import { KeywordGraph, type ModuleFacts } from './graph.js';
 import { LateKeywords } from './late-keywords.js';
 import { keywordSnapshot, mergeKeywords, type Namespace } from './model.js';
 import {
-  keywordGroupRoute,
-  keywordRoute,
+  KEYWORD_MODULE,
   parseKeywordBinding,
   renderBinding,
 } from './modules.js';
@@ -38,6 +39,7 @@ import {
   checkServedMaps,
   externalKeyword,
   mapHeader,
+  rejectExternalPackages,
   rejectKeywordExternals,
   verifyExportMap,
 } from './output-guards.js';
@@ -67,31 +69,15 @@ import {
 } from './virtual-keywords.js';
 import type { ViteKeywords } from './vite-keywords.js';
 import { originalObjectChecks, viteSource } from './vite-source.js';
-import { WatchAnalysis } from './watch-analysis.js';
+import {
+  ANALYSIS_VERSION,
+  restoreCachedRoutes,
+  WatchAnalysis,
+} from './watch-analysis.js';
 
 export type { Options } from './options.js';
 
-const ANALYSIS_VERSION = 2;
-const NATIVE_MODULE = /^~keywords(?:-internal)?(?:\/|$)/;
 const VITE_DEV_MODULE = /^\0~keywords-internal\//;
-
-type Scope = {
-  meta?: { watchMode?: boolean };
-  environment?: { config?: { consumer?: string } };
-  resolve?: (
-    source: string,
-    importer: string,
-  ) => Promise<{ id: string } | null>;
-  getModuleInfo?: (id: string) => unknown;
-  getCombinedSourcemap?: () => SourceMapPayload;
-  getNativeBuildContext?:
-    | (() => {
-        framework: string;
-        compilation?: object | undefined;
-        build?: object | undefined;
-      })
-    | undefined;
-};
 
 interface KeywordProject {
   root: string;
@@ -118,12 +104,14 @@ export const createKeywordPlugin = (
       'INVALID_OPTIONS',
       `The ${framework} bundler is not supported.`,
     );
+
   const { isDev, secret, exportMap = false } = options;
   const live = project?.live;
   let analysis = project?.analysis;
   let dependencies: (() => Promise<string[]>) | undefined;
   let root = project?.root ?? process.cwd();
   let serve = project?.serve ?? false;
+
   const sharedRollup = !project && framework === 'rollup';
   const virtualKeywords = new VirtualKeywords(secret);
   const late = new LateKeywords(secret);
@@ -137,85 +125,21 @@ export const createKeywordPlugin = (
     object,
     ReturnType<typeof setupBunKeywords>
   >();
-  const usesOpaqueRequests = framework === 'bun' || nativeEngine;
-  const nativeBindingRoute = usesOpaqueRequests
-    ? (namespace: Namespace, keyword: string) =>
-        virtualKeywords.resolve(keywordRoute(namespace, keyword), {
-          namespace,
-          keyword,
-        })
-    : undefined;
-  const nativeGroupRoute = nativeBindingRoute
-    ? (namespace: Namespace, keys: Iterable<string>, table = false) => {
-        const ordered = [...keys];
-        return virtualKeywords.resolve(
-          keywordGroupRoute(namespace, ordered, table),
-          {
-            namespace,
-            keys: ordered,
-            ...(table ? { table: true } : { numbered: true }),
-          },
-        );
-      }
-    : undefined;
-  function restoreCachedRoutes({
-    resolvedSources,
-    meta: cached,
-  }: {
-    resolvedSources: Record<string, { id: string; external: boolean | string }>;
-    meta: Record<string, unknown>;
-  }): true | null {
-    if (
-      cached.keywordInventory &&
-      (cached.keywordAnalysisVersion !== ANALYSIS_VERSION ||
-        cached.keywordDevelopment !== isDev ||
-        !('keywordObjectGraph' in cached))
-    )
-      return true;
-    for (const [specifier, { id, external }] of Object.entries(
-      resolvedSources,
-    )) {
-      if (
-        !external &&
-        NATIVE_MODULE.test(specifier) &&
-        !virtualKeywords.restore(specifier, id, isDev)
-      ) {
-        return true;
-      }
-    }
-    return null;
-  }
-  const buildScope = (context: Scope): object | undefined => {
-    const native = context.getNativeBuildContext?.();
-    return (
-      native?.compilation ??
-      native?.build ??
-      context.environment ??
-      // Raw registrations may be shared. The public adapter creates a
-      // separate plugin instance for each build.
-      (sharedRollup ? context.getModuleInfo : undefined)
-    );
-  };
+
+  const { beginBuild, allocation, buildScope } = createBuildAllocations(
+    options,
+    nativeBuild,
+    sharedRollup,
+  );
+  const routes =
+    framework === 'bun' || nativeEngine ? virtualKeywords : undefined;
+
   const flagNativeFailure = (context: Scope, error: unknown): void => {
     if (!(error instanceof KeywordError)) return;
     const compilation = nativeBuild && buildScope(context);
     if (compilation) nativeBuild.block(compilation);
   };
-  const scopes = new WeakMap<object, KeywordAllocation>();
-  // Rollup and Rolldown can supply different hook contexts for the same build.
-  const createAllocation = () => new KeywordAllocation(secret, isDev);
-  let allocationForBuild = createAllocation();
-  const allocation = (context: Scope): KeywordAllocation => {
-    const scope = buildScope(context);
-    if (!scope) return allocationForBuild;
-    if (nativeBuild) return nativeBuild.allocation(scope);
-    let current = scopes.get(scope);
-    if (!current) {
-      current = createAllocation();
-      scopes.set(scope, current);
-    }
-    return current;
-  };
+
   const completeOutput = async (
     context: Scope,
     ids: Iterable<string>,
@@ -251,6 +175,7 @@ export const createKeywordPlugin = (
     late.prepare(plan, graph.runtime.local);
     inventoryForBuild()?.replace(graph.declarations, project?.inventoryScope);
   };
+
   const fixedOrLate = (
     plan: KeywordAllocation,
     namespace: Namespace,
@@ -259,10 +184,12 @@ export const createKeywordPlugin = (
     namespace === 'local'
       ? late.expression(key)
       : JSON.stringify(plan.fixedValue(namespace, key));
+
   // rules_js sets this for js_binary tools. keyword_ts_project produces
   // declarations as target outputs, so the bundle action owns no type files.
   const managedByBazel = Boolean(process.env.JS_BINARY__TARGET);
   let fallbackInventory: DeclarationInventory | undefined;
+
   const inventoryForBuild = (): DeclarationInventory | undefined => {
     if (managedByBazel) return;
     if (project?.inventory) return project.inventory();
@@ -271,18 +198,22 @@ export const createKeywordPlugin = (
     );
     return fallbackInventory;
   };
+
   const inventoryId = (id: string): string =>
     project?.inventoryScope ? `${project.inventoryScope}\0${id}` : id;
+
   let onError =
     project?.onError ??
     ((error: unknown): void => {
       console.warn(error);
     });
+
   const flushDeclarations = async (error?: unknown): Promise<void> => {
     const inventory = inventoryForBuild();
     if (error || !inventory) return;
     if (!project?.deferInventory) await inventory.flush();
   };
+
   const mapPath = (projectRoot = root): string | undefined =>
     exportMap && !serve
       ? resolve(
@@ -290,14 +221,17 @@ export const createKeywordPlugin = (
           typeof exportMap === 'string' ? exportMap : 'keywords.json',
         )
       : undefined;
+
   const verifyNativeMap = (compiler: NativeCompiler): void => {
     if (compiler.outputPath)
       verifyExportMap(mapPath(compiler.context), { dir: compiler.outputPath });
   };
+
   const writeMap = async (context: Scope): Promise<void> => {
     const file = mapPath();
     if (file) await writeText(file, allocation(context).mapText(), mapHeader);
   };
+
   const outputHooks = createOutputHooks({
     framework,
     treeshake: project?.treeshake !== false,
@@ -308,6 +242,7 @@ export const createKeywordPlugin = (
     writeMap,
     publishMap: Boolean(exportMap),
   });
+
   async function finishOutput(
     this: Scope & { getModuleIds(): Iterable<string> },
     error?: unknown,
@@ -316,6 +251,7 @@ export const createKeywordPlugin = (
     else analysis?.retain();
     await flushDeclarations(error);
   }
+
   return {
     // These hosts can include the unplugin name in their emitted namespace.
     name: !isDev && framework === 'bun' ? 'virtual-modules' : PLUGIN_NAME,
@@ -323,9 +259,8 @@ export const createKeywordPlugin = (
     buildStart() {
       if (framework === 'rolldown' && (this as Scope).meta?.watchMode)
         analysis ??= new WatchAnalysis();
-      const scope = buildScope(this);
-      if (scope && !nativeEngine) scopes.set(scope, createAllocation());
-      else allocationForBuild = createAllocation();
+      beginBuild(this);
+
       const native = this.getNativeBuildContext?.();
       if (native?.framework === 'webpack' || native?.framework === 'rspack') {
         root = resolve(native.compiler.context);
@@ -346,7 +281,9 @@ export const createKeywordPlugin = (
       await writeMap(this);
     },
     rollup: {
-      shouldTransformCachedModule: restoreCachedRoutes,
+      shouldTransformCachedModule(cached) {
+        return restoreCachedRoutes(cached, virtualKeywords, isDev);
+      },
       ...outputHooks,
       buildEnd: finishOutput,
     },
@@ -375,34 +312,20 @@ export const createKeywordPlugin = (
           // Only the development optimizer and server externalization need
           // package metadata. Ordinary client builds resolve imports directly.
           if (!server && command === 'build') return;
-          const keywordifiedDependencies = (await dependencies?.()) ?? [];
-          if (
-            server &&
-            keywordifiedDependencies.length &&
-            (external === true ||
-              external?.some((entry) =>
-                keywordifiedDependencies.some(
-                  (dependency) =>
-                    entry === dependency || entry.startsWith(`${dependency}/`),
-                ),
-              ))
-          ) {
-            throw new KeywordError(
-              'INVALID_OPTIONS',
-              'Keywordified dependencies must pass through the application bundler. Remove them from server externals.',
-            );
-          }
+          const packages = (await dependencies?.()) ?? [];
+          if (server) rejectExternalPackages(external, packages);
+
           return {
             optimizeDeps: {
               exclude: [
                 '~keywords',
                 '~keywords/public',
                 '~keywords/raw',
-                ...keywordifiedDependencies,
+                ...packages,
               ],
             },
             ...(server && {
-              resolve: { noExternal: keywordifiedDependencies },
+              resolve: { noExternal: packages },
             }),
           };
         },
@@ -447,9 +370,9 @@ export const createKeywordPlugin = (
       resolveId: {
         filter: {
           id: {
-            include: nativeBindingRoute
-              ? [NATIVE_MODULE, KEYWORD_VIRTUAL_ID]
-              : NATIVE_MODULE,
+            include: routes
+              ? [KEYWORD_MODULE, KEYWORD_VIRTUAL_ID]
+              : KEYWORD_MODULE,
           },
         },
         async handler(id) {
@@ -459,7 +382,7 @@ export const createKeywordPlugin = (
             if (framework === 'vite' && SOURCE_KEYWORD_MODULE.test(id))
               return UNRESOLVED_KEYWORD_MODULE;
             live?.ensureActive();
-            if (nativeBindingRoute && KEYWORD_VIRTUAL_ID.test(id)) {
+            if (routes && KEYWORD_VIRTUAL_ID.test(id)) {
               if (virtualKeywords.get(id)) return id;
               throw new KeywordError(
                 'INVALID_MODULE',
@@ -594,18 +517,22 @@ export const createKeywordPlugin = (
                 )
               : undefined;
           const templateBindings = authored?.bindings;
-          const transform = () =>
-            aot && TYPED_SOURCE_FILE.test(file)
-              ? transformAotSource(code, file, nativeBindingRoute!)
-              : development
-                ? transformDevelopmentCode(code, file, templateBindings)
-                : transformWithBindings(
-                    code,
-                    file,
-                    nativeBindingRoute,
-                    nativeGroupRoute,
-                    templateBindings,
-                  );
+
+          const transform = () => {
+            if (aot && routes && TYPED_SOURCE_FILE.test(file))
+              return transformAotSource(code, file, routes.single);
+            if (development)
+              return transformDevelopmentCode(code, file, templateBindings);
+
+            return transformWithBindings(
+              code,
+              file,
+              routes?.single,
+              routes?.group,
+              templateBindings,
+            );
+          };
+
           if (
             nativeBuild &&
             (native?.framework === 'webpack' || native?.framework === 'rspack')
@@ -639,15 +566,16 @@ export const createKeywordPlugin = (
             keys = mergeKeywords(
               keys ? [keys, authored.keys] : [authored.keys],
             );
-          if (serve || framework === 'bun')
-            inventory?.update(inventoryId(id), keys);
+          const immediate = serve || framework === 'bun';
+          if (immediate) inventory?.update(inventoryId(id), keys);
           if (serve) inventory?.schedule(onError);
           if (!keys) return null;
-          if (framework === 'bun' || serve)
-            return { code: result?.code ?? code, map: result?.map };
+
+          const transformed = { code: result?.code ?? code, map: result?.map };
+          if (immediate) return transformed;
+
           return {
-            code: result?.code ?? code,
-            map: result?.map,
+            ...transformed,
             meta: {
               keywordAnalysisVersion: ANALYSIS_VERSION,
               keywordDevelopment: development,

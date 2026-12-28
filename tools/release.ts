@@ -12,19 +12,24 @@ import { setTimeout } from 'node:timers/promises';
 
 const npm = 'unplugin-keywords.tgz';
 const bazel = 'unplugin-keywords-bazel.tar.gz';
+
 const checksum = (file: string, bytes: Buffer) =>
   `${hash('sha256', bytes)}  ${file}\n`;
+
 const requireMatch = (condition: unknown, message: string) => {
   if (!condition) throw new Error(message);
 };
+
 function field(env: NodeJS.ProcessEnv, key: string, pattern: RegExp) {
   const value = env[key];
   if (typeof value !== 'string' || !pattern.test(value))
     throw new Error(`Invalid ${key}`);
   return value;
 }
+
 const sha = /^[a-f0-9]{40}$/;
 const tag = /^v\d+\.\d+\.\d+$/;
+
 export function candidate(dir: string) {
   const archive = readFileSync(join(dir, npm));
   const module = readFileSync(join(dir, bazel));
@@ -65,6 +70,7 @@ export async function promote(
   const repo = field(env, 'GITHUB_REPOSITORY', /^[\w.-]+\/[\w.-]+$/);
   const id = field(env, 'RELEASE_ID', /^\d+$/);
   const release = `releases/${id}`;
+
   async function github(path: string, body?: Buffer | string) {
     const host = Buffer.isBuffer(body) ? 'uploads' : 'api';
     const response = await fetch(
@@ -89,6 +95,7 @@ export async function promote(
     if (!response.ok) throw new Error(`GitHub HTTP ${response.status}`);
     return response.json();
   }
+
   async function verifyTag(name: string, revision: string) {
     const { object } = await github(`git/ref/tags/${name}`);
     requireMatch(
@@ -96,6 +103,7 @@ export async function promote(
       'Tag mismatch',
     );
   }
+
   if (stage === 'resume') {
     const draft = await github(release);
     requireMatch(
@@ -170,6 +178,7 @@ export async function promote(
     [bazel, module],
     [`${bazel}.sha256`, Buffer.from(checksum(bazel, module))],
   ]);
+
   async function inspect() {
     const current = await github(release);
     requireMatch(
@@ -192,6 +201,7 @@ export async function promote(
     requireMatch(current.draft || !missing.size, 'Incomplete public release');
     return { missing, draft: current.draft };
   }
+
   const { missing } = await inspect();
   if (stage === 'preflight') return;
   for (const [file, bytes] of missing) {

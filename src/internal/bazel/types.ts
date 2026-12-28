@@ -5,6 +5,7 @@
  */
 
 import * as path from 'node:path';
+
 import { forEachInput } from '../io.js';
 import { mergeManifest } from '../keyword-manifest.js';
 import { KeywordInventory } from '../model.js';

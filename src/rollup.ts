@@ -5,6 +5,7 @@
  */
 
 import type { Plugin } from 'rollup';
+
 import { buildPlugin } from './internal/build-plugin.js';
 import type { Options } from './internal/options.js';
 

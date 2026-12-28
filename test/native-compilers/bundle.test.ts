@@ -18,9 +18,11 @@ import {
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+
 import { type Compiler as RspackCompiler, rspack } from '@rspack/core';
 import { describe, expect, it, type TestContext } from 'vitest';
 import webpack from 'webpack';
+
 import keywords from '../../dist/index.js';
 import rspackKeywords from '../../dist/rspack.js';
 import webpackKeywords from '../../dist/webpack.js';
@@ -337,6 +339,7 @@ describe('native-compilers/bundle', () => {
         readFile(pluginOptions(root).exportMap),
       ).rejects.toMatchObject({ code: 'ENOENT' });
     });
+
     it(`${name} finalizes a keyword used by both parent and child compilations`, async (context) => {
       const root = await project(context);
       await writeFile(
@@ -426,6 +429,7 @@ describe('native-compilers/bundle', () => {
       );
       await writeFile(join(root, 'barrel.mjs'), "export * from './keys.mjs';");
       await writeFile(join(root, 'plain.mjs'), "export const token = 'other';");
+
       const entry = (key: string) =>
         writeFile(
           join(root, 'entry.mjs'),
@@ -436,6 +440,7 @@ describe('native-compilers/bundle', () => {
             'export const values = [wire, plain];',
           ].join('\n'),
         );
+
       await entry('wire');
       const report = await compile(createCompiler(root));
       expect(report.toString({ all: false, errors: true })).toContain(
@@ -483,6 +488,7 @@ describe('native-compilers/bundle', () => {
           "import * as PK from '~keywords/public';",
           `export const result = { "${fixed}": 1, [PK.publicWireField]: 2 };`,
         ].join('\n');
+
         const snapshot = () => ({
           code: readFileSync(join(root, 'dist', 'bundle.cjs'), 'utf8'),
           map: readFileSync(pluginOptions(root).exportMap, 'utf8'),
@@ -490,10 +496,13 @@ describe('native-compilers/bundle', () => {
             ? readFileSync(join(root, 'dist', 'child.cjs'), 'utf8')
             : undefined,
         });
+
         const errors = (stats: Stats) =>
           stats.toString({ all: false, errors: true });
+
         const collision = (errors: string) =>
           errors.match(/\[COLLISION\].*fixed key.*one object[^\n]*/)?.[0];
+
         type WatchReport = {
           errors: string;
           hasErrors: boolean;
@@ -604,6 +613,7 @@ describe('native-compilers/bundle', () => {
         library,
         `${await readFile(library, 'utf8')}\nconsole.log(K.libraryOnly);`,
       );
+
       const run = async () => {
         const stats = await new Promise<Stats>((resolve, reject) => {
           compiler.run((error, stats) => {
@@ -618,6 +628,7 @@ describe('native-compilers/bundle', () => {
           'utf8',
         );
       };
+
       try {
         const initial = await run();
         expect(initial).toContain('libraryOnly');
@@ -646,7 +657,9 @@ describe('native-compilers/bundle', () => {
       const cache = join(root, 'cache');
       const map = pluginOptions(root).exportMap;
       const code = join(root, 'dist', 'bundle.cjs');
+
       const snapshot = () => Promise.all([readFile(code), readFile(map)]);
+
       const bundle = async (cacheDirectory?: string) => {
         const stats = await compile(
           createCompiler(root, {
@@ -657,6 +670,7 @@ describe('native-compilers/bundle', () => {
         expect(stats.toString({ all: false, errors: true })).toBe('');
         return snapshot();
       };
+
       const cold = await bundle(cache);
       expect(await readdir(cache)).not.toHaveLength(0);
       expect(await bundle(cache)).toEqual(cold);

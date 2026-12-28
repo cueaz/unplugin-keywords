@@ -14,7 +14,9 @@ import {
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
+
 import { describe, expect, it } from 'vitest';
+
 import { createRunner, runCli } from '../../src/internal/cli.js';
 import { KeywordError } from '../../src/internal/diagnostics.js';
 import { readKeywordSource } from '../../src/internal/extract-files.js';
@@ -31,6 +33,7 @@ describe('internal/cli', () => {
     expect(error.frame?.length).toBeLessThanOrEqual(8192);
     expect(error.location?.file).toBe(file);
   });
+
   it('refuses compiler-backed extraction without explicit trust', async ({
     onTestFinished,
   }) => {
@@ -47,6 +50,7 @@ describe('internal/cli', () => {
       createRunner({ root, silent: true, components: true }).collect(),
     ).rejects.toThrow(/Install Vue/);
   });
+
   it('reads a BOM-prefixed response file with a path containing spaces', async ({
     onTestFinished,
   }) => {
@@ -71,6 +75,7 @@ describe('internal/cli', () => {
       location: { file },
     });
   });
+
   it('uses nested ignore scopes with root exclusions and local exceptions', async ({
     onTestFinished,
   }) => {

@@ -5,6 +5,7 @@
  */
 
 import type { NativeBuildContext } from 'unplugin';
+
 import { KeywordAllocation } from './allocation.js';
 import { PLUGIN_NAME } from './constants.js';
 import { KeywordError } from './diagnostics.js';
@@ -230,10 +231,12 @@ const guardNativeOutputs = (
       return undefined;
     },
   );
+
   const report = (compilation: NativeCompilation, error: KeywordError) => {
     blocked.add(compilation);
     compilation.errors.push(error);
   };
+
   compiler.hooks.compilation.tap(PLUGIN_NAME, (compilation) => {
     verifyMap();
     compilation.hooks.afterProcessAssets.tap(PLUGIN_NAME, (assets) => {

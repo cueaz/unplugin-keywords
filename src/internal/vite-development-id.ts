@@ -12,12 +12,14 @@ import {
 } from 'node:crypto';
 import { maxHeaderSize } from 'node:http';
 import { deflateRawSync, inflateRawSync } from 'node:zlib';
+
 import { KeywordError } from './diagnostics.js';
 import { READ_BUFFER_BUDGET } from './io.js';
 import { type KeywordBinding, parseKeywordBinding } from './modules.js';
 import { viteDevelopmentId } from './virtual-keywords.js';
 
 let key: Buffer | undefined;
+
 const signature = (realm: string, id: string): Buffer => {
   key ??= randomBytes(32);
   return createHmac('sha256', key)

@@ -15,10 +15,12 @@ if (!root || !key) throw new Error('Missing publisher arguments');
 // Throwing instead would exercise rollback and finally blocks, not recovery.
 if (fault) {
   const { rename, writeFile } = fs;
+
   const stop = (file: unknown) => {
     if (typeof file === 'string' && basename(file) === fault)
       process.kill(process.pid, 'SIGKILL');
   };
+
   fs.rename = async (from, to) => {
     await rename(from, to);
     stop(to);

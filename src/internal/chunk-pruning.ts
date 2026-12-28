@@ -5,12 +5,14 @@
  */
 
 import { posix } from 'node:path';
+
 import { parseSync, types as t } from '@babel/core';
 import type {
   OutputBundle as RolldownBundle,
   OutputChunk as RolldownChunk,
 } from 'rolldown';
 import type { OutputBundle, OutputChunk } from 'rollup';
+
 import { bundleParserOptions } from './transform.js';
 
 export type GeneratedBundle = OutputBundle | RolldownBundle;
@@ -32,6 +34,7 @@ export interface OutputPruner {
     inventories?: ReadonlySet<string>,
   ): ReadonlySet<string> | undefined;
 }
+
 type GeneratedChunk = OutputChunk | RolldownChunk;
 
 const chunksOf = (bundle: GeneratedBundle): GeneratedChunk[] =>
@@ -47,6 +50,7 @@ export const literalSpecifier = (source: t.Node): string | undefined => {
 };
 
 const PORTABLE_FILE_NAME = /^[\w.~-]+$/;
+
 const decodePathCharacters = (value: string): string =>
   value.replace(/%([\da-f]{2})/gi, (encoded, hex: string) => {
     const character = String.fromCharCode(Number.parseInt(hex, 16));
@@ -324,6 +328,7 @@ const removeDiscardedChunks = (
   inventories?: ReadonlySet<string>,
 ): Set<string> => {
   const removed = new Set<string>();
+
   const links = (file: string): string[] => {
     const item = bundle[file];
     return [
@@ -331,6 +336,7 @@ const removeDiscardedChunks = (
       ...(resources?.links.get(file) ?? []),
     ];
   };
+
   const candidates = reachable(discarded, links);
   const prunable = new Set<string>();
   const roots = new Set(resources?.entryAssets);

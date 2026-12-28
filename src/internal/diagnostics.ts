@@ -39,6 +39,7 @@ export class KeywordError extends Error {
   readonly category: (typeof diagnosticDefinitions)[DiagnosticCode];
   readonly location: SourceLocation | undefined;
   readonly frame: string | undefined;
+
   constructor(
     readonly code: DiagnosticCode,
     readonly detail: string,

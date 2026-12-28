@@ -21,6 +21,7 @@ import {
 } from 'node:fs/promises';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+
 import { gzipSync } from 'fflate';
 import { rolldown } from 'rolldown';
 
@@ -155,8 +156,10 @@ try {
       'utf8',
     ),
   ) as { version: string };
+
   const copy = (source: string, target = source) =>
     cp(join(root, source), join(stage, target), { recursive: true });
+
   await mkdir(join(stage, 'bazel'));
   await Promise.all([
     copy('REPO.bazel'),

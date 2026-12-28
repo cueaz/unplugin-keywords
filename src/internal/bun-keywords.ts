@@ -5,6 +5,7 @@
  */
 
 import { resolve } from 'node:path';
+
 import type { KeywordAllocation } from './allocation.js';
 import { PLUGIN_NAME } from './constants.js';
 import { KeywordError } from './diagnostics.js';
@@ -63,6 +64,7 @@ interface BunKeywords {
 export const setupBunKeywords = (build: BunBuild, keywords: BunKeywords) => {
   const { config } = build;
   const namespace = keywords.isDev ? PLUGIN_NAME : 'virtual-modules';
+
   const checkConfiguration = (): boolean => {
     if (config.dts)
       throw new KeywordError(
@@ -88,12 +90,14 @@ export const setupBunKeywords = (build: BunBuild, keywords: BunKeywords) => {
     });
     return toDisk;
   };
+
   let toDisk = checkConfiguration();
   let configurationChecked = false;
   const keys = emptyKeywords();
 
   const isAot = () =>
     typeof config.compile === 'object' && config.compile?.aot === true;
+
   let completion: { ok: true } | { ok: false; error: unknown } | undefined;
 
   build.onLoad(

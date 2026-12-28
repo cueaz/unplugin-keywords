@@ -5,6 +5,7 @@
  */
 
 import { createBunPlugin } from 'unplugin';
+
 import { PLUGIN_NAME } from './internal/constants.js';
 import { type Options, validateOptions } from './internal/options.js';
 import { createKeywordPlugin } from './internal/plugin.js';
@@ -54,5 +55,6 @@ const keywords = (options: Options): SetupPlugin => {
   };
   return registration;
 };
+
 export default keywords;
 export type { Options };

@@ -19,6 +19,7 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+
 import mdx from '@mdx-js/rollup';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import react from '@vitejs/plugin-react';
@@ -32,6 +33,7 @@ import {
   preview,
 } from 'vite';
 import { describe, expect, it, vi } from 'vitest';
+
 import { createHasher } from '../../dist/api.js';
 import keywords from '../../dist/vite.js';
 
@@ -43,8 +45,10 @@ const bridgeKey = 'componentWireBridge';
 const url = { host: '127.0.0.1', port: 0 };
 const shell =
   '<!doctype html><div id="app"></div><script type="module" src="/client.js"></script>';
+
 const renderIn = (html: string, content: string) =>
   html.replace('<div id="app"></div>', `<div id="app">${content}</div>`);
+
 const wire = (key: string, development: boolean) =>
   `${createHasher(secret)(key)}${development ? `.${key}` : ''}`;
 
@@ -83,7 +87,9 @@ const observeHmr = async (page: Page) => {
       socket.send(message);
     });
   });
+
   const ready = () => (connected === current ? connected : undefined);
+
   return async () => {
     await expect.poll(ready, { timeout: 10_000 }).toBeDefined();
     const previous = connected!;
@@ -155,6 +161,7 @@ const vueFixture: ComponentFixture = {
     export const render = () => renderToString(createSSRApp(Widget));`,
   counterAfterEdit: 1,
 };
+
 const fixtures: ComponentFixture[] = [
   vueFixture,
   {
@@ -231,12 +238,14 @@ describe('native-compilers/component-runtime', () => {
           writeFile(join(root, file), source),
         ),
       );
+
       const config = () => ({
         root,
         configFile: false as const,
         logLevel: 'silent' as const,
         plugins: [...fixture.plugins(), keywords({ secret, isDev: false })],
       });
+
       const logger = createLogger('silent');
       const warn = vi.spyOn(logger, 'warn');
       const server = await createServer({
@@ -277,6 +286,7 @@ describe('native-compilers/component-runtime', () => {
         if (message.type() === 'error') errors.push(message.text());
       });
       const button = page.locator('button');
+
       const expectButton = async (text: string, key: string) => {
         await expect
           .poll(
@@ -293,7 +303,9 @@ describe('native-compilers/component-runtime', () => {
             'getterState',
           );
       };
+
       const edited = fixture.editable ?? fixture.component;
+
       const edit = (key: string) =>
         writeFile(
           join(root, edited),
@@ -302,6 +314,7 @@ describe('native-compilers/component-runtime', () => {
             'after edit',
           ),
         );
+
       try {
         await server.listen();
         const address = new URL('/render', server.resolvedUrls!.local[0]!);
@@ -503,12 +516,14 @@ export default function Island({ id, payload }) {
       process.once('SIGTERM', async () => { await server.stop(); process.exit(0); });
     }
   `;
+
     const args = (mode: string) => [
       '--input-type=module',
       '--eval',
       command,
       mode,
     ];
+
     const start = async (mode: 'dev' | 'preview') => {
       const child = spawn(process.execPath, args(mode), {
         cwd: root,
@@ -516,10 +531,12 @@ export default function Island({ id, payload }) {
         stdio: ['ignore', 'pipe', 'pipe'],
       });
       const exited = once(child, 'exit');
+
       const stop = async () => {
         if (child.exitCode === null && child.signalCode === null) child.kill();
         await exited;
       };
+
       onTestFinished(stop);
       let output = '';
       for (const stream of [child.stdout, child.stderr])
@@ -534,6 +551,7 @@ export default function Island({ id, payload }) {
       const port = listening.exec(output)![1];
       return { base: `http://127.0.0.1:${port}`, stop };
     };
+
     const browser = await chromium.launch();
     onTestFinished(() => browser.close(), 30_000);
     const page = await browser.newPage();
@@ -547,9 +565,12 @@ export default function Island({ id, payload }) {
       if (message.type() === 'error') errors.push(message.text());
     });
     const button = page.locator('#runtime');
+
     const islandSelector = (name: string) => `#island-${name}`;
+
     const rootOf = (name: string) =>
       page.locator(`astro-island:has(${islandSelector(name)})`);
+
     const verifyIslands = async (address: URL, token: string) => {
       const label = address.searchParams.get('label');
       await ssrPage.goto(address.href);
@@ -561,6 +582,7 @@ export default function Island({ id, payload }) {
       expect(await ssrPage.locator(islandSelector('only')).count()).toBe(0);
       await page.setViewportSize({ width: 1100, height: 700 });
       await page.goto(address.href);
+
       const verify = async (name: string) => {
         await expect
           .poll(
@@ -577,6 +599,7 @@ export default function Island({ id, payload }) {
         await islandButton.click();
         await expect.poll(() => islandButton.textContent()).toBe('1');
       };
+
       for (const name of ['load', 'idle', 'only']) await verify(name);
       for (const name of ['media', 'visible'])
         expect(await rootOf(name).getAttribute('ssr')).not.toBeNull();
@@ -585,6 +608,7 @@ export default function Island({ id, payload }) {
       await page.locator(islandSelector('visible')).scrollIntoViewIfNeeded();
       await verify('visible');
     };
+
     const expectWire = async (key: string, development: boolean) => {
       await expect
         .poll(() => button.getAttribute('data-client'), { timeout: 10_000 })
@@ -593,6 +617,7 @@ export default function Island({ id, payload }) {
         wire(key, development),
       );
     };
+
     const dev = await start('dev');
     try {
       const address = new URL('/?label=runtime', dev.base);

@@ -5,6 +5,7 @@
  */
 
 import { type NodePath, types as t } from '@babel/core';
+
 import { type DiagnosticCode, KeywordError } from './diagnostics.js';
 import {
   containsDeclarationMarker,
@@ -24,6 +25,7 @@ import {
 import { staticString } from './static-string.js';
 
 type Binding = NonNullable<ReturnType<NodePath['scope']['getBinding']>>;
+
 interface Imported {
   readonly declaration: t.ImportDeclaration;
   readonly local: t.Identifier;
@@ -185,6 +187,7 @@ export const analyze = (
   let hasDirectEval = false;
   const classes: NodePath<t.ClassBody>[] = [];
   let relevant = false;
+
   const occurrence = (
     path: NodePath,
     imported: Imported,
@@ -227,6 +230,7 @@ export const analyze = (
       }
     }
   };
+
   const statements = program.get('body');
   for (const statement of statements) {
     if (statement.isTSModuleDeclaration()) {
@@ -367,6 +371,7 @@ export const analyze = (
         'Export an explicit set of keyword bindings.',
       );
   }
+
   const readReference = (
     reference: NodePath,
     binding: Binding,
@@ -459,11 +464,13 @@ export const analyze = (
     path: NodePath<t.TSPropertySignature | t.TSMethodSignature>,
   ): void => {
     if (!path.node.computed) return;
+
     const read = (reference: NodePath<t.Identifier | t.JSXIdentifier>) => {
       const binding = reference.scope.getBinding(reference.node.name);
       const imported = binding && bindings.get(binding);
       if (binding && imported) readReference(reference, binding, imported);
     };
+
     // Babel's scope collector skips TSTypeAnnotation subtrees.
     const key = path.get('key');
     if (key.isReferencedIdentifier()) read(key);
@@ -503,6 +510,7 @@ export const analyze = (
       );
     }
   };
+
   program.traverse({
     'ParenthesizedExpression|TSNonNullExpression|TSAsExpression|TSSatisfiesExpression|TSTypeAssertion'(
       path: NodePath<

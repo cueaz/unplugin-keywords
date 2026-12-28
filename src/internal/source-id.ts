@@ -19,12 +19,15 @@ export const JSX_SOURCE_FILE = /\.[jt]sx$/;
 export const RUNTIME_SOURCE_ID = new RegExp(
   String.raw`^\0(?:[^?]*[/\\])?[^./\\?]+(?:\?.*)?$|${SOURCE_EXTENSION}(?:$|\?)`,
 );
+
 export const DECLARATION_SOURCE_ID = new RegExp(
   String.raw`${DECLARATION_EXTENSION}(?:$|\?)`,
 );
+
 export const COMPONENT_SOURCE_ID = new RegExp(
   String.raw`${COMPONENT_EXTENSION}(?:$|\?)`,
 );
+
 export const NON_SCRIPT_COMPONENT_REQUEST = new RegExp(
   String.raw`${COMPONENT_EXTENSION}\?(?:[^#]*&)?(?:type=(?:style|custom)(?=&|$)|(?:raw|url)(?=[=&]|$))`,
 );

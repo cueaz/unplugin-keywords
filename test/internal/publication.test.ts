@@ -10,12 +10,14 @@ import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+
 import { describe, expect, it, type TestContext } from 'vitest';
 
 async function workspace({ onTestFinished }: TestContext) {
   const root = await mkdtemp(join(tmpdir(), 'kw-publication-'));
   const destination = join(root, 'node_modules', '~keywords');
   onTestFinished(() => rm(root, { recursive: true, force: true }));
+
   async function publish(key: string, fault?: string) {
     const child = spawn(
       process.execPath,
@@ -36,6 +38,7 @@ async function workspace({ onTestFinished }: TestContext) {
       fault ? [null, 'SIGKILL'] : [0, null],
     );
   }
+
   async function read(wait = 0) {
     const record = JSON.parse(
       await readFile(join(destination, 'package.json'), 'utf8'),
@@ -55,6 +58,7 @@ async function workspace({ onTestFinished }: TestContext) {
     expect(new Set(keys).size).toBe(1);
     return keys[0];
   }
+
   async function checkStore() {
     expect(
       (await readdir(destination)).filter((name) =>
@@ -63,6 +67,7 @@ async function workspace({ onTestFinished }: TestContext) {
     ).toEqual([]);
     expect(await readdir(join(destination, '.snapshots'))).toHaveLength(13);
   }
+
   return { publish, read, checkStore };
 }
 
@@ -88,6 +93,7 @@ describe('internal/publication', () => {
     expect(await read()).toBe('RECOVERED');
     await checkStore();
   }, 30000);
+
   it('serializes competing writers while a reader opens all four published paths', async (ctx) => {
     const { publish, read, checkStore } = await workspace(ctx);
     await publish('FIRST');

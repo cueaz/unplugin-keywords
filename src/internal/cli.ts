@@ -5,6 +5,7 @@
  */
 
 import * as path from 'node:path';
+
 import { editorInputs, writeEditorDeclarations } from './bazel/editor.js';
 import { DeclarationInventory } from './declaration-inventory.js';
 import { KeywordError } from './diagnostics.js';
@@ -105,13 +106,17 @@ const runnerFor = (
       path.join(output, file),
     ),
   );
+
   const collect = () =>
     files
       ? extractFiles([...files], components ? project : undefined)
       : collectKeywordsFromRoot(project, silent, components, generated);
+
   const publish = files ? writeEditorDeclarations : writeWorkspaceDeclarations;
+
   const save = (keywords: KeywordSet) =>
     publish(output, packages ? mergeKeywords([packages, keywords]) : keywords);
+
   return {
     collect,
     watch: (
@@ -164,7 +169,9 @@ export const runCli = async (input: readonly string[]): Promise<void> => {
     });
     if (!input.includes('--watch')) return runner.run();
     const controller = new AbortController();
+
     const stop = () => controller.abort();
+
     process.once('SIGINT', stop);
     process.once('SIGTERM', stop);
     try {
@@ -177,11 +184,13 @@ export const runCli = async (input: readonly string[]): Promise<void> => {
     }
     return;
   }
+
   const usage = () =>
     new KeywordError(
       'INVALID_OPTIONS',
       'Usage: keywords [--watch] [--components] | keywords --check DECLARATION ...',
     );
+
   const [first] = input;
   if (editor || (input.length === 1 && first === '@')) throw usage();
   const args =

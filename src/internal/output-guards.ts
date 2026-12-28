@@ -16,7 +16,9 @@ import {
   resolve,
   sep,
 } from 'node:path';
+
 import { parseSync, types as t } from '@babel/core';
+
 import { KEYWORD_MAP_HEADER } from './allocation.js';
 import { literalSpecifier } from './chunk-pruning.js';
 import { KeywordError } from './diagnostics.js';
@@ -86,6 +88,25 @@ export const rejectKeywordExternals = (external?: readonly string[]): void => {
     );
   }
 };
+
+export function rejectExternalPackages(
+  external: boolean | readonly string[] | undefined,
+  packages: readonly string[],
+): void {
+  if (!external || !packages.length) return;
+
+  const excluded =
+    external === true ||
+    external.some((entry) =>
+      packages.some((name) => entry === name || entry.startsWith(`${name}/`)),
+    );
+  if (excluded) {
+    throw new KeywordError(
+      'INVALID_OPTIONS',
+      'Keywordified dependencies must pass through the application bundler. Remove them from server externals.',
+    );
+  }
+}
 
 export type OutputBundle = Record<
   string,

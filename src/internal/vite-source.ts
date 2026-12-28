@@ -7,6 +7,7 @@
 import { SourceMap, type SourceMapPayload } from 'node:module';
 import { dirname, isAbsolute, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+
 import {
   extractComponentKeywords,
   inspectVueComponent,

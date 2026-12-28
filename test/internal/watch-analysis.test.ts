@@ -5,19 +5,27 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
+
 import { keywordRoute } from '../../src/internal/modules.js';
 import { transformWithBindings } from '../../src/internal/transform.js';
 import { VirtualKeywords } from '../../src/internal/virtual-keywords.js';
-import { WatchAnalysis } from '../../src/internal/watch-analysis.js';
+import {
+  ANALYSIS_VERSION,
+  restoreCachedRoutes,
+  WatchAnalysis,
+} from '../../src/internal/watch-analysis.js';
 
 describe('internal/watch-analysis', () => {
   const id = 'entry.ts';
   const source = "import * as K from '~keywords'; console.log(K.first)";
+
   it('reuses only matching input and evicts disconnected modules', () => {
     const cache = new WatchAnalysis();
     const compile = vi.fn((code: string) => transformWithBindings(code, id));
+
     const transform = (code: string) =>
       cache.transform(id, code, () => compile(code));
+
     const first = transform(source);
     expect(first?.keywords.local).toEqual(new Set(['first']));
     cache.retain(new Map([[id, true]]));
@@ -49,6 +57,39 @@ describe('internal/watch-analysis', () => {
     expect(routes.restore(request, live, false)).toBe(false);
     expect(routes.restore(request, detached, false)).toBe(true);
     expect(routes.get(detached)).toEqual(binding);
+  });
+
+  it('defers to other cache hooks only when all local routes can be restored', () => {
+    const original = new VirtualKeywords('fixture');
+    const request = keywordRoute('local', 'state');
+    const id = original.single('local', 'state');
+    const cached = {
+      resolvedSources: {
+        [request]: { id, external: false },
+        '~keywords/external': { id: 'external', external: true },
+        '~keywords-extra': { id: 'ordinary', external: false },
+      },
+      meta: {
+        keywordInventory: {},
+        keywordObjectGraph: null,
+        keywordAnalysisVersion: ANALYSIS_VERSION,
+        keywordDevelopment: false,
+      },
+    };
+
+    const restored = new VirtualKeywords('fixture');
+    expect(restoreCachedRoutes(cached, restored, false)).toBeNull();
+    expect(restored.get(id)).toEqual(original.get(id));
+
+    const rotated = new VirtualKeywords('different');
+    expect(restoreCachedRoutes(cached, rotated, false)).toBe(true);
+    expect(rotated.get(id)).toBeUndefined();
+    expect(restoreCachedRoutes(cached, restored, true)).toBe(true);
+    const stale = {
+      ...cached,
+      meta: { ...cached.meta, keywordAnalysisVersion: -1 },
+    };
+    expect(restoreCachedRoutes(stale, restored, false)).toBe(true);
   });
 
   it('isolates erased source changes from identical runtime code and retries errors', async () => {

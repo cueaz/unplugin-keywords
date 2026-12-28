@@ -11,6 +11,7 @@ import {
   types as t,
   transformSync,
 } from '@babel/core';
+
 import { analyze, isRuntime } from './analyze.js';
 import { TOKEN_INITIAL_ALPHABET } from './constants.js';
 import { KeywordError, sourceError } from './diagnostics.js';
@@ -35,7 +36,10 @@ import {
   JSX_SOURCE_FILE,
   TYPED_SOURCE_FILE,
 } from './source-id.js';
-import { prepareVueBindings } from './vue-keyword-bindings.js';
+import {
+  createTemplateImport,
+  prepareVueBindings,
+} from './template-bindings.js';
 
 export type { KeywordSet } from './model.js';
 
@@ -49,11 +53,13 @@ export interface TransformResult {
   readonly map: string | null;
   readonly keywords: KeywordSet;
 }
+
 interface BindingTransformResult extends TransformResult {
   readonly forwarded: readonly [string, ObjectKeyword][];
   readonly objectChecks: ObjectPropertyGraph | undefined;
   readonly runtimeKeywords: KeywordSet;
 }
+
 const exportedKeyword = (
   specifier: t.ExportSpecifier,
   keyword?: string,
@@ -198,6 +204,7 @@ const lowerTypedBindings = (
     );
   const declarations: (t.ImportDeclaration | t.VariableDeclaration)[] = [];
   const names = new Map<string, t.Identifier>();
+
   const binding = (namespace: Namespace, key: string) => {
     const value = declarationValue(namespace, key);
     let id = names.get(value);
@@ -225,6 +232,7 @@ const lowerTypedBindings = (
     }
     return t.cloneNode(id);
   };
+
   for (const { path, imported, key, kind } of current.occurrences) {
     const ns = imported.namespace;
     const replacement =
@@ -262,6 +270,7 @@ const lowerKeywordBindings = (
     public: new Map<string, t.Identifier>(),
     raw: new Map<string, t.Identifier>(),
   };
+
   const groupFor = (
     ns: Namespace,
     names: Iterable<string>,
@@ -279,6 +288,7 @@ const lowerKeywordBindings = (
       imports: [] as t.ImportSpecifier[],
     };
   };
+
   const runtimeKeys = emptyKeywords();
   const identifierKeys = emptyKeywords();
   const repeatedKeys = emptyKeywords();
@@ -294,6 +304,7 @@ const lowerKeywordBindings = (
       runtimeKeys[namespace].add(key);
     }
   }
+
   // Value expressions can share a table. JSX, type queries and exports need bindings.
   const groupBindings = (ns: Namespace) => {
     const names: string[] = [];
@@ -311,11 +322,13 @@ const lowerKeywordBindings = (
       table: useTable ? groupFor(ns, values, true) : undefined,
     };
   };
+
   const groups = {
     local: groupBindings('local'),
     public: groupBindings('public'),
     raw: groupBindings('raw'),
   };
+
   const identifier = (ns: Namespace, key: string): t.Identifier => {
     const byKeyword = identifiers[ns];
     let value = byKeyword.get(key);
@@ -339,6 +352,7 @@ const lowerKeywordBindings = (
     }
     return t.cloneNode(value);
   };
+
   for (const occurrence of current.occurrences) {
     const group = groups[occurrence.imported.namespace].table;
     const index = group?.indices.get(occurrence.key);
@@ -367,8 +381,10 @@ const lowerKeywordBindings = (
   for (const group of current.exports) {
     if (group.path.node.exportKind === 'type') continue;
     const replacements: t.ExportNamedDeclaration[] = [];
+
     const getKey = (specifier: t.ExportSpecifier): string =>
       exportedKeyword(specifier, group.keyword);
+
     const batch = groupFor(
       group.namespace,
       group.path.node.specifiers
@@ -452,17 +468,22 @@ const lowerKeywordBindings = (
   program.unshiftContainer('body', declarations);
 };
 
-interface AnalysisContext {
-  readonly aotRoute?: typeof keywordRoute;
-
-  readonly published?: boolean;
-  readonly preserveBindings?: boolean;
-  readonly bindingRoute?: typeof keywordRoute;
-  readonly groupRoute?: typeof keywordGroupRoute;
-  readonly checkObjects?: boolean;
-  readonly onImport?: (node: t.ImportDeclaration) => void;
-  readonly prepare?: PrepareBindings;
-}
+type CompileMode =
+  | {
+      kind: 'extract';
+      published?: boolean;
+      prepare?: PrepareBindings;
+      onImport?: (node: t.ImportDeclaration) => void;
+    }
+  | { kind: 'standalone' }
+  | { kind: 'aot'; route: typeof keywordRoute }
+  | { kind: 'development'; template: VueTemplateBindings | undefined }
+  | {
+      kind: 'bundle';
+      template: VueTemplateBindings | undefined;
+      bindingRoute: typeof keywordRoute | undefined;
+      groupRoute: typeof keywordGroupRoute;
+    };
 
 type PrepareBindings = (program: NodePath<t.Program>) => void;
 
@@ -474,45 +495,66 @@ interface VueTemplateBindings {
 const compile = (
   code: string,
   id: string,
-  transform: boolean,
-  context: AnalysisContext = {},
+  mode: CompileMode,
 ): BindingTransformResult | null => {
   if (typeof code !== 'string' || typeof id !== 'string' || !id.length)
     throw new KeywordError(
       'INVALID_OPTIONS',
       'Expected source text and a source filename.',
     );
+  const transform = mode.kind !== 'extract';
+  const collectProperties = transform && mode.kind !== 'standalone';
+  const template = 'template' in mode ? mode.template : undefined;
+
   let analysis: ReturnType<typeof analyze> | undefined;
   let runtime = emptyKeywords();
   const plugin: PluginObject = {
     visitor: {
       Program(program) {
-        context.prepare?.(program);
+        if (template)
+          prepareVueBindings(
+            program,
+            template.bindings,
+            template.separateModule,
+          );
+        if (mode.kind === 'extract') mode.prepare?.(program);
+
         const current = analyze(program, id, {
-          published: !!context.published,
-          collectProperties: !!context.checkObjects,
-          aot: !!context.aotRoute,
+          published: mode.kind === 'extract' && !!mode.published,
+          collectProperties,
+          aot: mode.kind === 'aot',
         });
         analysis = current;
-        if (context.onImport)
-          for (const path of current.imports)
-            if (path.parentPath.isProgram()) context.onImport(path.node);
-        if (!transform || !current.relevant) return;
+
+        if (mode.kind === 'extract') {
+          if (!mode.onImport) return;
+          for (const path of current.imports) {
+            if (path.parentPath.isProgram()) mode.onImport(path.node);
+          }
+          return;
+        }
+
+        if (!current.relevant) return;
         runtime = runtimeKeywords(current);
-        if (context.aotRoute) {
-          lowerTypedBindings(program, current, context.aotRoute);
-          return;
+        switch (mode.kind) {
+          case 'aot':
+            lowerTypedBindings(program, current, mode.route);
+            break;
+          case 'development':
+            preserveDevelopmentBindings(current);
+            break;
+          case 'standalone':
+            lowerKeywordBindings(program, current);
+            break;
+          case 'bundle':
+            lowerKeywordBindings(
+              program,
+              current,
+              mode.bindingRoute,
+              mode.groupRoute,
+            );
+            break;
         }
-        if (context.preserveBindings) {
-          preserveDevelopmentBindings(current);
-          return;
-        }
-        lowerKeywordBindings(
-          program,
-          current,
-          context.bindingRoute,
-          context.groupRoute,
-        );
       },
     },
   };
@@ -522,6 +564,7 @@ const compile = (
     'typescript',
     { dts: declaration },
   ];
+
   const transformSource = (decorators: 'decorators' | 'decorators-legacy') =>
     transformSync(code, {
       filename: id,
@@ -543,6 +586,7 @@ const compile = (
         errorRecovery: false,
       },
     });
+
   try {
     let result: ReturnType<typeof transformSource>;
     try {
@@ -571,6 +615,7 @@ const compile = (
     throw sourceError(cause, id);
   }
 };
+
 // Escapes can spell the tilde without leaving a literal "~keywords".
 export const keywordCandidate =
   /~(?:k|['"\x60\\])|\\(?:x7[eE]|u007[eE]|u\{0*7[eE]\}|176)/;
@@ -581,7 +626,7 @@ export const transformAotSource = (
   aotRoute: typeof keywordRoute,
 ) =>
   keywordCandidate.test(code)
-    ? compile(code, id, true, { checkObjects: true, aotRoute })
+    ? compile(code, id, { kind: 'aot', route: aotRoute })
     : null;
 
 export const transformWithBindings = (
@@ -592,47 +637,31 @@ export const transformWithBindings = (
   template?: VueTemplateBindings,
 ): BindingTransformResult | null =>
   template || keywordCandidate.test(code)
-    ? compile(code, id, true, {
-        checkObjects: true,
-        groupRoute,
-        ...(bindingRoute && { bindingRoute }),
-        ...(template && {
-          prepare: prepareVueBindings(
-            template.bindings,
-            template.separateModule,
-          ),
-        }),
-      })
+    ? compile(code, id, { kind: 'bundle', bindingRoute, groupRoute, template })
     : null;
+
 export const transformCode = (
   code: string,
   id: string,
 ): TransformResult | null => {
   if (!keywordCandidate.test(code)) return null;
-  const result = compile(code, id, true);
+  const result = compile(code, id, { kind: 'standalone' });
   return (
     result && { code: result.code, map: result.map, keywords: result.keywords }
   );
 };
+
 export const transformDevelopmentCode = (
   code: string,
   id: string,
   template?: VueTemplateBindings,
 ): BindingTransformResult | null =>
   template || keywordCandidate.test(code)
-    ? compile(code, id, true, {
-        preserveBindings: true,
-        checkObjects: true,
-        ...(template && {
-          prepare: prepareVueBindings(
-            template.bindings,
-            template.separateModule,
-          ),
-        }),
-      })
+    ? compile(code, id, { kind: 'development', template })
     : null;
+
 export const extractKeywords = (code: string, id: string): KeywordSet | null =>
-  compile(code, id, false)?.keywords ?? null;
+  compile(code, id, { kind: 'extract' })?.keywords ?? null;
 
 export const extractSourceKeywords = async (
   code: string,
@@ -640,8 +669,20 @@ export const extractSourceKeywords = async (
   published = false,
 ): Promise<KeywordSet> => {
   if (!published && !keywordCandidate.test(code)) return emptyKeywords();
-  return compile(code, id, false, { published })?.keywords ?? emptyKeywords();
+  return (
+    compile(code, id, { kind: 'extract', published })?.keywords ??
+    emptyKeywords()
+  );
 };
+
+function importedName(
+  specifier: t.ImportDeclaration['specifiers'][number],
+): string | null {
+  if (t.isImportNamespaceSpecifier(specifier)) return null;
+  if (t.isImportDefaultSpecifier(specifier)) return 'default';
+  const { imported } = specifier;
+  return t.isIdentifier(imported) ? imported.name : imported.value;
+}
 
 export const extractTemplateImports = (
   code: string,
@@ -657,57 +698,46 @@ export const extractTemplateImports = (
   const bindings = new Map<string, KeywordImportBinding>();
   const declarations: KeywordImportBinding[] = [];
   const inheritedNodes = new Set<t.ImportDeclaration>();
+
   const prepare = (program: NodePath<t.Program>): void => {
     for (const binding of inherited) {
       if (program.scope.hasOwnBinding(binding.local)) continue;
-      const local = t.identifier(binding.local);
-      const specifier =
-        binding.imported === null
-          ? t.importNamespaceSpecifier(local)
-          : t.importSpecifier(local, t.stringLiteral(binding.imported));
-      const imported = t.importDeclaration(
-        [specifier],
-        t.stringLiteral(binding.source),
+      const imported = createTemplateImport(
+        binding,
+        t.identifier(binding.local),
       );
-      if (binding.typeOnly) imported.importKind = 'type';
       inheritedNodes.add(imported);
       program.unshiftContainer('body', imported);
     }
     if (inheritedNodes.size) program.scope.crawl();
   };
+
+  const onImport = (node: t.ImportDeclaration): void => {
+    if (inheritedNodes.has(node)) return;
+    let hasValues = false;
+    for (const specifier of node.specifiers) {
+      const binding: KeywordImportBinding = {
+        source: node.source.value,
+        local: specifier.local.name,
+        imported: importedName(specifier),
+        typeOnly:
+          node.importKind === 'type' ||
+          (t.isImportSpecifier(specifier) && specifier.importKind === 'type'),
+      };
+      declarations.push(binding);
+      if (!binding.typeOnly) {
+        hasValues = true;
+        bindings.set(binding.local, binding);
+      }
+    }
+    if (hasValues) statements.push(code.slice(node.start!, node.end!));
+  };
+
   const result =
     inherited.length || keywordCandidate.test(code)
-      ? compile(code, id, false, {
-          ...(inherited.length && { prepare }),
-          onImport(node) {
-            if (inheritedNodes.has(node)) return;
-            let hasValues = false;
-            for (const specifier of node.specifiers) {
-              const binding: KeywordImportBinding = {
-                source: node.source.value,
-                local: specifier.local.name,
-                imported: t.isImportNamespaceSpecifier(specifier)
-                  ? null
-                  : t.isImportDefaultSpecifier(specifier)
-                    ? 'default'
-                    : t.isIdentifier(specifier.imported)
-                      ? specifier.imported.name
-                      : specifier.imported.value,
-                typeOnly:
-                  node.importKind === 'type' ||
-                  (t.isImportSpecifier(specifier) &&
-                    specifier.importKind === 'type'),
-              };
-              declarations.push(binding);
-              if (!binding.typeOnly) {
-                hasValues = true;
-                bindings.set(binding.local, binding);
-              }
-            }
-            if (hasValues) statements.push(code.slice(node.start!, node.end!));
-          },
-        })
+      ? compile(code, id, { kind: 'extract', prepare, onImport })
       : null;
+
   return {
     keywords: result?.keywords ?? emptyKeywords(),
     statements,

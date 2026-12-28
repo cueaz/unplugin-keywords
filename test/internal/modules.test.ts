@@ -5,6 +5,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
+
 import { namespaces } from '../../src/internal/model.js';
 import {
   developmentRoute,
@@ -28,6 +29,7 @@ const pieces = [
   '\u00e9',
   '𐐀',
 ];
+
 const keys = [
   ...new Set(pieces.flatMap((left) => pieces.map((right) => left + right))),
 ];

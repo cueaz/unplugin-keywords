@@ -5,6 +5,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
+
 import { KeywordAllocation } from '../../src/internal/allocation.js';
 import { checkForwardedProperties } from '../../src/internal/forwarded-properties.js';
 import { createCounter, createHasher } from '../../src/internal/hash.js';
@@ -158,6 +159,7 @@ describe('internal/allocation', () => {
       ),
     ).toThrow(/INVALID_KEYWORD/);
   });
+
   it.each(['counter', 'prefix'] as const)(
     'finalizes %s keys independently of load order and skips same-object fixed keys',
     (strategy) => {
@@ -238,6 +240,40 @@ describe('internal/allocation', () => {
       /\[COLLISION\].*entry\.js:7:4/,
     );
   });
+
+  it.each(['forward', 'reverse'])(
+    'reports the earliest fixed-key collision in %s module order',
+    (order) => {
+      const plan = new KeywordAllocation('diagnostics', false);
+      const fixed = plan.fixedValue('public', 'field');
+      const locations = [
+        { file: 'a.ts', line: 3, column: 1 },
+        { file: 'a.ts', line: 3, column: 9 },
+        { file: 'a.ts', line: 7, column: 0 },
+        { file: 'b.ts', line: 1, column: 0 },
+      ];
+
+      const modules =
+        order === 'forward' ? locations : [...locations].reverse();
+      for (const [index, location] of modules.entries()) {
+        plan.setObjectChecks(String(index), {
+          file: location.file,
+          objects: [
+            {
+              ...location,
+              fixed: [fixed],
+              keywords: [{ namespace: 'public', key: 'field' }],
+              spreadInto: [],
+            },
+          ],
+        });
+      }
+
+      expect(() => plan.value('public', 'field')).toThrow(
+        expect.objectContaining({ code: 'COLLISION', location: locations[0] }),
+      );
+    },
+  );
 
   it('drops pending checks when a module is replaced or removed', () => {
     const secret = 'object-property-reload';

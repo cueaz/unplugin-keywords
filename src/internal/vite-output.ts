@@ -5,7 +5,9 @@
  */
 
 import { dirname, posix, relative, resolve } from 'node:path';
+
 import type { ChunkMetadata, Manifest, Plugin } from 'vite';
+
 import type {
   GeneratedBundle,
   OutputPruner,
@@ -249,11 +251,13 @@ export const viteOutputPruner = (
   const publishedOutputs = new Map<object, OutputFiles>();
   // Vite accumulates SSR entries across output variants and watch generations.
   const known = { modules: new Set<string>(), urls: new Set<string>() };
+
   const clear = () => {
     publishedOutputs.clear();
     known.modules.clear();
     known.urls.clear();
   };
+
   const plugin: Plugin = {
     name,
     watchChange(file) {

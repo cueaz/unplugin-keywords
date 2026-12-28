@@ -6,7 +6,13 @@
 
 import { KeywordError } from './diagnostics.js';
 import { keywordDigest } from './hash.js';
-import { type KeywordBinding, parseKeywordBinding } from './modules.js';
+import type { Namespace } from './model.js';
+import {
+  type KeywordBinding,
+  keywordGroupRoute,
+  keywordRoute,
+  parseKeywordBinding,
+} from './modules.js';
 
 export const KEYWORD_VIRTUAL_ID = /^\0m\/v[a-f0-9]{40}$/;
 export const SOURCE_KEYWORD_MODULE = /^~keywords(?:\/(?:public|raw))?$/;
@@ -20,7 +26,24 @@ export class VirtualKeywords {
     string,
     { specifier: string; binding: KeywordBinding }
   >();
+
   constructor(private readonly secret: string) {}
+
+  readonly single = (namespace: Namespace, keyword: string) =>
+    this.resolve(keywordRoute(namespace, keyword), { namespace, keyword });
+
+  readonly group = (
+    namespace: Namespace,
+    keys: Iterable<string>,
+    table = false,
+  ) => {
+    const ordered = [...keys];
+    return this.resolve(keywordGroupRoute(namespace, ordered, table), {
+      namespace,
+      keys: ordered,
+      ...(table ? { table: true } : { numbered: true }),
+    });
+  };
 
   resolve(specifier: string, binding: KeywordBinding): string {
     const existing = this.#ids.get(specifier);

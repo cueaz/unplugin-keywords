@@ -15,9 +15,11 @@ import {
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+
 import { chromium } from 'playwright-core';
 import { build, createServer, preview } from 'vite';
 import { describe, expect, it, vi } from 'vitest';
+
 import { createCounter, createHasher } from '../../dist/api.js';
 import keywords from '../../dist/vite.js';
 
@@ -326,6 +328,7 @@ describe('native-compilers/vite', () => {
           const response = await fetch('/contract.js');
           return { status: response.status, body: await response.text() };
         });
+
       const failure = await requestContract();
       expect(failure.status).toBe(500);
       expect(failure.body).toMatch(/\[COLLISION\].*fixed key.*one object/);

@@ -8,6 +8,7 @@ import { constants as bufferConstants } from 'node:buffer';
 import { constants } from 'node:fs';
 import { type FileHandle, open, stat } from 'node:fs/promises';
 import { availableParallelism } from 'node:os';
+
 import { KeywordError } from './diagnostics.js';
 
 export const isMissing = (error: unknown): boolean =>
@@ -28,6 +29,7 @@ export const forEachInput = async <T>(
     yield* inputs;
   })();
   let failure: { reason: unknown } | undefined;
+
   const work = async () => {
     while (!failure) {
       try {
@@ -39,6 +41,7 @@ export const forEachInput = async <T>(
       }
     }
   };
+
   await Promise.all(Array.from({ length: concurrency }, work));
   if (failure) {
     await iterator.return(undefined).catch(() => {});
@@ -51,6 +54,7 @@ export const READ_BUFFER_BUDGET = 64 * 1024 * 1024;
 // A single line has to fit in memory even when the file is streamed.
 export const MAX_LINE_CHARACTERS = READ_BUFFER_BUDGET / 2;
 const readersWaiting: { bytes: number; resume: () => void }[] = [];
+
 const canRead = (bytes: number): boolean =>
   readingBytes === 0 || readingBytes + bytes <= READ_BUFFER_BUDGET;
 
@@ -185,6 +189,7 @@ export async function* readLines(file: string): AsyncGenerator<string> {
         },
       );
   };
+
   try {
     if (!(await stat(file)).isFile())
       throw new KeywordError('IO_ERROR', 'Expected a regular input file.', {
@@ -205,6 +210,7 @@ export async function* readLines(file: string): AsyncGenerator<string> {
           },
         );
       const decoder = new TextDecoder('utf-8', { fatal: true });
+
       const decode = (bytes?: Buffer): string => {
         try {
           return decoder.decode(bytes, { stream: bytes !== undefined });
@@ -215,6 +221,7 @@ export async function* readLines(file: string): AsyncGenerator<string> {
           });
         }
       };
+
       let partial = '';
       for await (const bytes of handle.createReadStream({ autoClose: false })) {
         const text = decode(bytes as Buffer);

@@ -7,6 +7,7 @@ import { realpath } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
+
 import { KeywordError } from './diagnostics.js';
 import { forEachInput, isMissing } from './io.js';
 
@@ -14,6 +15,7 @@ import { isRecord, readPackageMetadata } from './package-metadata.js';
 
 const PACKAGE_NAME = /^(?:@[A-Za-z0-9_.-]+\/)?[A-Za-z0-9_.-]+$/;
 const canonicalDirectory = promisify(realpath.native);
+
 const workspaceRoot = async (directory: string): Promise<string> => {
   let current = directory;
   for (;;) {
@@ -22,6 +24,7 @@ const workspaceRoot = async (directory: string): Promise<string> => {
         () => true,
         () => false,
       );
+
     if ((await exists('.git')) || (await exists('pnpm-workspace.yaml')))
       return current;
     const pkg = await readPackageMetadata(join(current, 'package.json')).catch(
@@ -96,6 +99,7 @@ export interface KeywordifiedDependency {
   readonly root: string;
   readonly names: readonly string[];
 }
+
 /** Read installed metadata directly: exports conditions do not control build-time inventory. */
 export const getKeywordifiedDependencies = async (
   root: string,
@@ -114,6 +118,7 @@ export const getKeywordifiedDependencies = async (
   );
   const projectBoundary = await workspaceRoot(project);
   const boundaries = new Map<string, Promise<string>>();
+
   const boundaryFor = (directory: string): string | Promise<string> => {
     if (isInside(projectBoundary, directory)) return projectBoundary;
     const known = boundaries.get(directory);
@@ -122,6 +127,7 @@ export const getKeywordifiedDependencies = async (
     boundaries.set(directory, boundary);
     return boundary;
   };
+
   const namesByRoot = new Map([[project, new Set<string>()]]);
   const found = new Set<string>();
   const manifests = new Map<string, Promise<string | undefined>>();
@@ -158,10 +164,12 @@ export const getKeywordifiedDependencies = async (
       if (dependencies.size) edges.set(dir, dependencies);
     });
     const next: string[] = [];
+
     function* outgoing() {
       for (const [dir, dependencies] of edges)
         for (const name of dependencies) yield { dir, name };
     }
+
     await forEachInput(outgoing(), async ({ dir, name }) => {
       const linked = await dependencyRoot(
         name,

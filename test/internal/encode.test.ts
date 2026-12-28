@@ -5,6 +5,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
+
 import { encodeIdentifier } from '../../src/internal/encode.js';
 
 describe('internal/encode', () => {

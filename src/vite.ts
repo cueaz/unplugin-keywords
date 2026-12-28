@@ -6,8 +6,10 @@
 
 import { hash } from 'node:crypto';
 import { extname, join, relative, resolve } from 'node:path';
+
 import { createUnplugin } from 'unplugin';
 import type { Plugin, ResolvedConfig } from 'vite';
+
 import { VIRTUAL_MODULE_ID } from './internal/constants.js';
 import { DeclarationInventory } from './internal/declaration-inventory.js';
 import { KeywordError } from './internal/diagnostics.js';
@@ -55,6 +57,7 @@ const workerChain = (config: ResolvedConfig): string[] | undefined => {
 };
 
 const adapter = createUnplugin<Options, false>(unpluginFactory).vite;
+
 const keywords = (options: Options): Plugin => {
   const registration = adapter(options);
   const inventories = new WeakMap<
@@ -66,6 +69,7 @@ const keywords = (options: Options): Plugin => {
     ResolvedConfig['worker'],
     ViteWorkerOutputs
   >();
+
   const workersFor = ({ worker }: ResolvedConfig): ViteWorkerOutputs => {
     let current = workerOutputs.get(worker);
     if (!current) {
@@ -74,7 +78,9 @@ const keywords = (options: Options): Plugin => {
     }
     return current;
   };
+
   const devSessions = new WeakMap<ResolvedConfig, DevKeywordSession>();
+
   const devSession = (config: ResolvedConfig) => {
     let session = devSessions.get(config);
     if (!session) {
@@ -83,6 +89,7 @@ const keywords = (options: Options): Plugin => {
     }
     return session;
   };
+
   const createInventory = (root: string) =>
     new DeclarationInventory(() =>
       join(root, 'node_modules', VIRTUAL_MODULE_ID),
@@ -192,6 +199,7 @@ const keywords = (options: Options): Plugin => {
       },
     };
     const chain = workerChain(config);
+
     const inventory = () => {
       let current = inventories.get(config.worker);
       if (!current) {
@@ -200,6 +208,7 @@ const keywords = (options: Options): Plugin => {
       }
       return current;
     };
+
     const scope = chain
       ? 'worker-' +
         hash(
@@ -275,5 +284,6 @@ const keywords = (options: Options): Plugin => {
   };
   return registration;
 };
+
 export default keywords;
 export type { Options };

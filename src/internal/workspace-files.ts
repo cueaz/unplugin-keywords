@@ -6,7 +6,9 @@
 
 import { opendir } from 'node:fs/promises';
 import * as path from 'node:path';
+
 import ignore, { type Ignore } from 'ignore';
+
 import { isMissing, readText } from './io.js';
 import { COMPONENT_FILE, SOURCE_FILE } from './source-id.js';
 

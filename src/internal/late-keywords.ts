@@ -6,6 +6,7 @@
 
 import { types as t, transformSync } from '@babel/core';
 import MagicString from 'magic-string';
+
 import type { KeywordAllocation } from './allocation.js';
 import { KeywordError } from './diagnostics.js';
 import { keywordDigest } from './hash.js';
@@ -155,7 +156,9 @@ export class LateKeywords {
     const mapped = sourcemap ? new MagicString(code) : undefined;
     let offset = 0;
     const parts: string[] = [];
+
     const insertion = ({ start, end }: (typeof edits)[number]) => start === end;
+
     for (const edit of edits.sort(
       (left, right) =>
         left.start - right.start ||

@@ -25,18 +25,18 @@ export const developmentRoute = (
   namespace: Namespace,
   keys: Iterable<string>,
 ): string => groupedRoute('dev', namespace, keys);
+
 export const keywordGroupRoute = (
   namespace: Namespace,
   keys: Iterable<string>,
   table = false,
 ): string => groupedRoute(table ? 'table' : 'group', namespace, keys);
+
 export const groupExportName = (index: number): string => `v${index}`;
 
-export const isKeywordModule = (id: string): boolean =>
-  id === '~keywords' ||
-  id.startsWith('~keywords/') ||
-  id === '~keywords-internal' ||
-  id.startsWith('~keywords-internal/');
+export const KEYWORD_MODULE = /^~keywords(?:-internal)?(?:\/|$)/;
+
+export const isKeywordModule = (id: string): boolean => KEYWORD_MODULE.test(id);
 
 export const parseKeywordModule = (
   id: string,

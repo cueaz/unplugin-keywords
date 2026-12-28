@@ -47,8 +47,9 @@ selection in [vitest.config.ts](vitest.config.ts) before adding a new test file.
 | --- | --- | --- |
 | Which API does a consumer load? | `package.json` exports, `src/index.ts`, individual adapters in `src/` | `test/internal/plugin.test.ts` |
 | Does this expression refer to a keyword? | `modules.ts`, `analyze.ts`, `transform.ts` | `test/internal/transform.test.ts` |
-| Which names can coexist on one object? | `object-properties.ts`, `forwarded-properties.ts`, `graph.ts` | `test/internal/allocation.test.ts`, `test/internal/plugin.test.ts` |
-| When does a name acquire a value? | `plugin.ts`, `allocation.ts`, `hash.ts`, host-specific hooks below | `test/internal/allocation.test.ts` |
+| Which names can coexist on one object? | `object-properties.ts`, `forwarded-properties.ts`, `graph.ts` | `test/internal/allocation.test.ts`, `test/internal/object-properties.test.ts` |
+| When does a name acquire a value? | `build-allocations.ts`, `allocation.ts`, `hash.ts`, host-specific hooks below | `test/internal/allocation.test.ts` |
+| Why did a cached module transform again? | `watch-analysis.ts`, `virtual-keywords.ts` | `test/internal/watch-analysis.test.ts`, `test/internal/rollup-plugin.test.ts` |
 | What reaches the user? | `output-lifecycle.ts`, `output-guards.ts`, `typegen.ts` | `test/internal/deployment.test.ts`, `test/native-compilers/` |
 | How are packages and editor inputs found? | `cli.ts`, `discovery.ts`, `workspace-watch.ts`, `src/internal/bazel/` | `test/internal/editor.test.ts`, `test/bazel.test.ts` |
 
@@ -179,8 +180,8 @@ released consumer needs them.
 
 Follow nearby TypeScript conventions and use the existing pnpm scripts. Prefer
 shared typed helpers over parallel shell implementations. Validate external
-inputs before narrowing their types. Use Vitest's assertions and lifecycle hooks. Prefer an observable
-event or condition over a sleep. For a regression, demonstrate failure before
+inputs before narrowing their types. Use Vitest's assertions and lifecycle hooks.
+Prefer an observable event or condition over a sleep. For a regression, demonstrate failure before
 the fix and recovery after it. Test the negative control that a broad fix might
 break. Keep lint suppressions narrow and explain the constraint.
 

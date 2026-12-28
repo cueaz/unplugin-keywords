@@ -9,12 +9,17 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+
 import { afterEach, describe, expect, it } from 'vitest';
+
 import { createHasher } from '../../dist/api.js';
 
 const directories: string[] = [];
+
 const bundle = (root: string) => join(root, 'dist/entry.js');
+
 const map = (root: string) => join(root, 'keywords.json');
+
 const declarations = (root: string) =>
   join(root, 'node_modules/~keywords/index.d.ts');
 

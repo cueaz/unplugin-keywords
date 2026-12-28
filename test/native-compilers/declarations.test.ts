@@ -10,7 +10,9 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
+
 import { describe, expect, it } from 'vitest';
+
 import { writeTypesFromFiles } from '../../dist/api.js';
 
 const api = new URL('../../dist/api.js', import.meta.url).href;
@@ -78,6 +80,7 @@ describe('native-compilers/declarations', () => {
       const root = await mkdtemp(join(tmpdir(), 'keywords-publish-process-'));
       onTestFinished(() => rm(root, { recursive: true, force: true }));
       const directory = join(root, 'node_modules', '~keywords');
+
       const source = async (key: string) => {
         const file = join(root, `${key}.js`);
         await writeFile(
@@ -91,13 +94,16 @@ describe('native-compilers/declarations', () => {
         );
         return file;
       };
+
       await writeTypesFromFiles([await source('committed')], directory);
       const manifest = join(directory, 'package.json');
+
       const readPackage = async () =>
         JSON.parse(await readFile(manifest, 'utf8')) as {
           exports: Record<string, { types: string }>;
           keywordWorkspace: string;
         };
+
       const original = await readPackage();
       const originalExports = original.exports;
       const entry = join(root, 'consumer.mts');

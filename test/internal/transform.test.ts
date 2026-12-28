@@ -5,14 +5,43 @@
  */
 
 import { describe, expect, it } from 'vitest';
+
 import {
   extractKeywords,
+  extractTemplateImports,
   transformCode,
   transformDevelopmentCode,
   transformWithBindings,
 } from '../../src/internal/transform.js';
 
 describe('internal/transform', () => {
+  it('carries script bindings into the next block without re-exporting inherited imports', () => {
+    const outer = extractTemplateImports(
+      `import * as K from '~keywords';
+       import type * as PK from '~keywords/public';
+       import { 'data-id' as id } from '~keywords/raw';`,
+      'module.ts',
+    );
+    const inner = extractTemplateImports(
+      `import { local as id } from '~keywords';
+       type Key = typeof PK.topic;
+       console.log(K.message, id);`,
+      'instance.ts',
+      outer.declarations,
+    );
+
+    expect([...outer.bindings.keys()]).toEqual(['K', 'id']);
+    expect(inner.statements).toEqual([
+      "import { local as id } from '~keywords';",
+    ]);
+    expect([...inner.bindings.keys()]).toEqual(['id']);
+    expect(inner.keywords).toEqual({
+      local: new Set(['message', 'local']),
+      public: new Set(['topic']),
+      raw: new Set(),
+    });
+  });
+
   it('invalidates mutable copy proofs on direct eval and keeps CommonJS validation', () => {
     const source =
       "import * as K from '~keywords';const a={q:1};eval('void 0');export default {...a,[K.x]:2}";
@@ -27,6 +56,7 @@ describe('internal/transform', () => {
       transformWithBindings(`${source};require('~keywords')`, 'entry.js'),
     ).toThrow(/CommonJS/);
   });
+
   it('uses the same runtime bindings in both modes and keeps type-only keys in declarations', () => {
     const source = `
       import * as K from '~keywords';
@@ -362,6 +392,7 @@ describe('internal/transform', () => {
         'import _v2 from "~keywords-internal/_/kebab$002dcase";',
       );
     });
+
     it('does not transform unrelated object properties or keys', () => {
       const code = `
         import { abc } from '~keywords';
@@ -430,6 +461,7 @@ describe('internal/transform', () => {
         new Set(['publicField', 'publicValue']),
       );
     });
+
     it('inventories computed properties and methods inside declaration annotations', () => {
       const code = `
         import type * as K from '~keywords';

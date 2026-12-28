@@ -8,6 +8,7 @@ import { type FSWatcher, watch } from 'node:fs';
 import { lstat } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+
 import type { DeclarationInventory } from './declaration-inventory.js';
 import { KeywordError } from './diagnostics.js';
 import { getKeywordifiedPackages } from './discovery.js';
@@ -59,11 +60,14 @@ export const watchWorkspace = async ({
   const pending = new Set<string>();
   let wake: (() => void) | undefined;
   let failure: Error | undefined;
+
   const notify = () => wake?.();
+
   // macOS and Windows can subscribe once per tree. On Linux subscribe only
   // to visited directories so ignored dependency trees cost no watches.
   const recursive =
     process.platform === 'darwin' || process.platform === 'win32';
+
   const subscribe = (directory: string) => {
     const watcher = watch(directory, { recursive }, (event, name) => {
       const file = name ? join(directory, name) : directory;
@@ -94,6 +98,7 @@ export const watchWorkspace = async ({
     });
     return watcher;
   };
+
   const enter = (directory: string, root: string) => {
     // Subscribe before enumeration so a save during initial extraction isn't lost.
     const watcher =
@@ -109,6 +114,7 @@ export const watchWorkspace = async ({
       directories.get(dirname(directory))?.children.add(directory);
     return entry;
   };
+
   const forget = (file: string) => {
     const entry = directories.get(file);
     if (entry) {
@@ -118,7 +124,9 @@ export const watchWorkspace = async ({
     } else inventory.update(file);
     directories.get(dirname(file))?.children.delete(file);
   };
+
   let initialized = false;
+
   const read = async (file: string) => {
     if (signal.aborted) return;
     try {
@@ -143,11 +151,13 @@ export const watchWorkspace = async ({
       onError(error);
     }
   };
+
   const scan = async (subtree?: Subtree) =>
     forEachInput(
       sourceFiles(roots, project, generated, { signal, enter, subtree }),
       read,
     );
+
   const refresh = async (file: string) => {
     if (selected && !selected.has(file)) return forEachInput(selected, read);
     const parent = directories.get(dirname(file));

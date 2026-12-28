@@ -21,6 +21,7 @@ import {
 import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
+
 import { KeywordError } from './diagnostics.js';
 import { isMissing } from './io.js';
 

@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { Readable } from 'node:stream';
 import { pathToFileURL } from 'node:url';
+
 import { describe, expect, it } from 'vitest';
 
 // LSP frames count bytes, including when a URI or a diagnostic contains Unicode.
@@ -54,6 +55,7 @@ const builtin = process.platform === 'darwin' || process.platform === 'win32';
 const cases = (['package', 'bazel'] as const).flatMap((mode) =>
   (builtin ? [true, false] : [true]).map((client) => ({ mode, client })),
 );
+
 describe('internal/editor', () => {
   for (const { mode, client } of cases)
     it(`${mode} clears TS2339 on save with ${client ? 'client' : 'server'} file watching`, async ({
@@ -124,12 +126,14 @@ describe('internal/editor', () => {
       });
       const replies = messages(server.stdout);
       let sequence = 0;
+
       function send(message: object) {
         const body = JSON.stringify({ jsonrpc: '2.0', ...message });
         server.stdin.write(
           `Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`,
         );
       }
+
       // Only forward real changes to existing declaration entry points covered
       // by the server's workspace subscription. Never notify from didSave.
       const subscriptions = new Set<string>();
@@ -154,6 +158,7 @@ describe('internal/editor', () => {
         });
         onTestFinished(() => events.close());
       }
+
       async function request(method: string, params: object) {
         const id = ++sequence;
         send({ id, method, params });
@@ -186,10 +191,13 @@ describe('internal/editor', () => {
           }
         }
       }
+
       const rootUri = pathToFileURL(root).href;
       const textDocument = { uri: pathToFileURL(file).href };
+
       const diagnostics = () =>
         request('textDocument/diagnostic', { textDocument });
+
       await request('initialize', {
         processId: process.pid,
         rootUri,

@@ -105,11 +105,13 @@ export class DeclarationInventory {
     };
     this.#dirty = false;
     const directory = this.output();
+
     const write = async () => {
       if (this.publish) return this.publish(directory, keywords);
       if (reconcile && !(await hasPublishedDeclarations(directory))) return;
       await writeGraphDeclarations(directory, keywords);
     };
+
     this.#pending = this.#pending.then(write, write).catch((error: unknown) => {
       this.#dirty = true;
       throw error;

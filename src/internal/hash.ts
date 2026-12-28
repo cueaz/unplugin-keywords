@@ -5,7 +5,9 @@
  */
 
 import { createHmac, hkdfSync } from 'node:crypto';
+
 import blacklist from 'virtual:blacklist';
+
 import {
   PUBLIC_TOKEN_LENGTH,
   TOKEN_INITIAL_ALPHABET,
@@ -115,6 +117,7 @@ export const createTokenSequence = (
   const shuffledAlpha = shuffle(TOKEN_INITIAL_ALPHABET, secret, 'pos-0');
 
   const base62Shuffles: string[] = [];
+
   const getBase62Shuffle = (pos: number) => {
     while (base62Shuffles.length <= pos) {
       base62Shuffles.push(
@@ -148,6 +151,7 @@ export const createTokenSequence = (
     return result;
   };
 };
+
 export const createCounter = (
   secret: string,
   occupied?: (token: string) => boolean,

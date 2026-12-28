@@ -9,6 +9,7 @@ import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+
 import { isMissing } from '../io.js';
 import { runAction } from './args.js';
 import { writeBazelConfig } from './overlay.js';
@@ -44,6 +45,7 @@ const configFileSystem = (inputs: readonly string[]) => {
   const directories = parentDirectories(files);
   let canonicalFiles: Set<string> | undefined;
   let canonicalDirectories: Set<string> | undefined;
+
   const isDeclared = (path: string, directory: boolean): boolean => {
     const absolute = resolve(path);
     if ((directory ? directories : files).has(absolute)) return true;
@@ -63,10 +65,12 @@ const configFileSystem = (inputs: readonly string[]) => {
     canonicalDirectories ??= parentDirectories(canonicalFiles);
     return (directory ? canonicalDirectories : canonicalFiles).has(canonical);
   };
+
   const fileInfo = (file: string) =>
     isDeclared(file, false)
       ? statSync(file, { throwIfNoEntry: false })
       : undefined;
+
   return {
     directoryExists: (dir: string) => isDeclared(dir, true),
     fileExists: (file: string) => fileInfo(file)?.isFile() === true,
@@ -112,6 +116,7 @@ const readConfig = async (
       `Expected a TypeScript 7.1 or later package directory: ${compiler}`,
     );
   }
+
   const publicEntry = (entry: string): string => {
     try {
       return pathToFileURL(require.resolve(entry)).href;
@@ -122,6 +127,7 @@ const readConfig = async (
       );
     }
   };
+
   const { API } = (await import(
     publicEntry('typescript/sync')
   )) as typeof import('typescript/sync');

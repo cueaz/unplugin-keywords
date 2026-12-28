@@ -5,7 +5,9 @@
  */
 
 import { randomUUID } from 'node:crypto';
+
 import { describe, expect, it } from 'vitest';
+
 import { developmentRoute } from '../../src/internal/modules.js';
 import {
   decodeDevelopmentId,

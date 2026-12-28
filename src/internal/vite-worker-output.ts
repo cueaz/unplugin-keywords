@@ -5,7 +5,9 @@
  */
 
 import { hash } from 'node:crypto';
+
 import type { ChunkMetadata, Plugin, ResolvedConfig } from 'vite';
+
 import {
   fileReferences,
   type GeneratedBundle,

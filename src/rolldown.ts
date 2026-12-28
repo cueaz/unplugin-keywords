@@ -5,6 +5,7 @@
  */
 
 import type { Plugin, RolldownPlugin } from 'rolldown';
+
 import { buildPlugin } from './internal/build-plugin.js';
 import type { Options } from './internal/options.js';
 

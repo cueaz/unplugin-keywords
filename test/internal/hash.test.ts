@@ -6,6 +6,7 @@
 
 import blacklist from 'virtual:blacklist';
 import { describe, expect, it, vi } from 'vitest';
+
 import {
   createCounter,
   createHasher,
@@ -20,6 +21,7 @@ describe('internal/hash', () => {
       expect(() => createCounter(secret)).toThrow(/INVALID_OPTIONS/);
     },
   );
+
   it('matches independent vectors for UTF-8 inputs and nine base62 digits', () => {
     // Vectors calculated independently with Python hmac and integer divmod.
     expect(createHasher('fixture-key')('field')).toBe('b4XjqtKvT');

@@ -5,6 +5,7 @@
  */
 
 import { createUnplugin } from 'unplugin';
+
 import { PLUGIN_NAME } from './constants.js';
 import { KeywordError } from './diagnostics.js';
 import { type Options, validateOptions } from './options.js';

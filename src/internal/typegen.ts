@@ -8,6 +8,7 @@ import { createHash } from 'node:crypto';
 import { lstat } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+
 import { publishDeclarations } from './declaration-publication.js';
 import { KeywordError } from './diagnostics.js';
 import { encodeIdentifier, toSafeVarName } from './encode.js';
@@ -121,6 +122,7 @@ interface History {
   current: Commit | undefined;
   previous: Commit[];
 }
+
 interface Commit {
   changedAtMs: number;
   text: string;
@@ -148,6 +150,7 @@ const roots = (
 // Uncoordinated readers open exports after reading package.json. Give them
 // a short handoff window without storing one snapshot per event in a burst.
 const HANDOFF_MS = 100;
+
 const publishSnapshot = async (
   directory: string,
   history: History,

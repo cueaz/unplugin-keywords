@@ -9,8 +9,10 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+
 import { build } from 'tsdown';
 import { describe, expect, it } from 'vitest';
+
 import { runCli, writeTypesFromFiles } from '../../src/api.js';
 import { assertKeyword } from '../../src/internal/model.js';
 import {
@@ -219,12 +221,14 @@ describe('internal/declarations.integration', () => {
         '--outDir',
         'emit',
       ];
+
       const emit = (...flags: string[]) => {
         execFileSync(process.execPath, [...emitArgs, ...flags], {
           cwd: producer,
         });
         return join(producer, 'emit/index.d.ts');
       };
+
       await expect(runCli(['--check', emit()])).rejects.toThrow(
         'producer placeholder',
       );
@@ -236,6 +240,7 @@ describe('internal/declarations.integration', () => {
       expect(invalid.status).not.toBe(0);
       expect(invalid.stdout).toContain('TS9038');
       const virtualImports = [/^~keywords(?:\/|$)/];
+
       const bundle = () =>
         build({
           config: false,
@@ -249,6 +254,7 @@ describe('internal/declarations.integration', () => {
           dts: true,
           logLevel: 'silent',
         });
+
       await bundle();
 
       const bundled = join(producer, 'dist/index.d.ts');

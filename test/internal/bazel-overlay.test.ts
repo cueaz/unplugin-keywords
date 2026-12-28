@@ -7,7 +7,9 @@
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+
 import { describe, expect, it } from 'vitest';
+
 import { writeBazelConfig } from '../../src/internal/bazel/overlay.js';
 
 describe('internal/bazel-overlay', () => {
@@ -37,6 +39,7 @@ describe('internal/bazel-overlay', () => {
       '~keywords/raw': ['./types/raw.d.ts'],
     });
   });
+
   it.each([undefined, null, '', '../other'])(
     'refuses to guess a relative path origin given %j',
     async (pathsBasePath) => {

@@ -15,11 +15,14 @@ import {
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+
 import { describe, expect, it, type TestContext } from 'vitest';
+
 import { createRunner } from '../../src/internal/cli.js';
 
 const source = (key: string) =>
   `import * as K from '~keywords'; export const x = K.${key};`;
+
 async function workspace({ onTestFinished }: TestContext) {
   const base = await mkdtemp(join(tmpdir(), 'keyword-watch-'));
   const root = join(base, 'project');
@@ -35,14 +38,18 @@ async function workspace({ onTestFinished }: TestContext) {
       await rm(base, { recursive: true, force: true });
     }
   });
+
   const types = (name = 'index') =>
     readFile(join(root, 'node_modules/~keywords', `${name}.d.ts`), 'utf8');
+
   const waitFor = (key: string, name?: string) =>
     expect
       .poll(() => types(name), { timeout: 4000 })
       .toContain(JSON.stringify(key));
+
   const write = (file: string, text: string) =>
     writeFile(join(root, file), text);
+
   const start = async () => {
     running = createRunner({ root, silent: true }).watch(
       controller.signal,
@@ -53,6 +60,7 @@ async function workspace({ onTestFinished }: TestContext) {
       expect.poll(() => types(), { timeout: 4000 }).toContain('export {'),
     ]);
   };
+
   return { root, base, types, write, waitFor, start, errors };
 }
 
@@ -116,6 +124,7 @@ describe('internal/workspace-watch', () => {
     await expect.poll(() => types('public')).not.toContain('"wire"');
     expect(errors).toEqual([]);
   });
+
   it('retains last good keys across a broken save without blocking other files', async (ctx) => {
     const { write, types, waitFor, start, errors } = await workspace(ctx);
     await write('a.ts', source('valid'));
@@ -129,6 +138,7 @@ describe('internal/workspace-watch', () => {
     await waitFor('fixed');
     expect(await types()).not.toContain('"valid"');
   });
+
   it('follows new directories and ignore changes, excluding symlinks and removed trees', async (ctx) => {
     const { root, base, types, write, waitFor, start, errors } =
       await workspace(ctx);

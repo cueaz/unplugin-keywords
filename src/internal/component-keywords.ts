@@ -15,6 +15,7 @@ import {
   sep,
 } from 'node:path';
 import { pathToFileURL } from 'node:url';
+
 import { KeywordError, sourceError } from './diagnostics.js';
 import { readText } from './io.js';
 import {
@@ -262,11 +263,14 @@ const astroSources = async (
 
   // The compiler reports UTF-8 offsets, including for embedded TypeScript.
   const bytes = Buffer.from(source);
+
   const text = ({ start, end }: AstroNode) =>
     bytes.toString('utf8', start, end);
+
   const frontmatter = ast.frontmatter?.program;
   const template = [frontmatter ? text(frontmatter) : ''];
   const scripts: string[] = [];
+
   const visit = (value: unknown): void => {
     if (Array.isArray(value)) {
       for (const item of value) visit(item);
@@ -293,6 +297,7 @@ const astroSources = async (
       template.push(`;void (<${text(node.name)} />);`);
     for (const child of Object.values(node)) visit(child);
   };
+
   visit(ast.body);
   const templateKeys = await extractSourceKeywords(
     template.join('\n'),
@@ -368,8 +373,10 @@ const svelteSources = async (
   );
   const compiler = compilerModule.default ?? compilerModule;
   const { module, instance } = compiler.parse(source, { modern: true });
+
   const scriptCode = ({ content }: NonNullable<typeof instance>) =>
     source.slice(content.start, content.end);
+
   const outer = module
     ? extractTemplateImports(scriptCode(module), `${file}.ts`)
     : undefined;

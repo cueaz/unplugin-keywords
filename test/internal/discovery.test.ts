@@ -14,7 +14,9 @@ import {
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
+
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+
 import { getKeywordifiedPackages } from '../../src/internal/discovery.js';
 
 describe('internal/discovery', () => {
@@ -64,6 +66,7 @@ describe('internal/discovery', () => {
       });
     },
   );
+
   it('checks hoisted packages only inside a declared workspace', async ({
     onTestFinished,
   }) => {
@@ -88,6 +91,7 @@ describe('internal/discovery', () => {
     );
     expect(await getKeywordifiedPackages(project)).toEqual([dependency]);
   });
+
   describe('getKeywordifiedPackages', () => {
     const tmpDir = path.join(process.cwd(), '.tmp-discovery-test');
 

@@ -86,11 +86,13 @@ export const createOutputHooks = <Context>({
     ) {
       outputs.delete(output);
       const plugins = [...input.plugins, ...output.plugins];
+
       const isKeywordPlugin = (plugin: unknown): boolean =>
         typeof plugin === 'object' &&
         plugin !== null &&
         'name' in plugin &&
         plugin.name === PLUGIN_NAME;
+
       // Vite wraps hook objects when adapting its environment to Rolldown.
       const wrappedHook =
         framework === 'vite' && plugins.filter(isKeywordPlugin).length === 1;

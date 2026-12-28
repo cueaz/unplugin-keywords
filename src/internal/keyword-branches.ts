@@ -5,7 +5,9 @@
  */
 
 import { posix } from 'node:path';
+
 import { type NodePath, types as t } from '@babel/core';
+
 import { literalSpecifier } from './chunk-pruning.js';
 
 export interface ChunkImports {
@@ -15,6 +17,7 @@ export interface ChunkImports {
 
 type Primitive = string | number | boolean | null | undefined;
 type Known = { value: Primitive; keyword: boolean };
+
 const plain = (value: Primitive): Known => ({ value, keyword: false });
 
 const keywordFacts = (
@@ -23,6 +26,7 @@ const keywordFacts = (
 ) => {
   const values = new WeakMap<t.Node, Known | undefined>();
   let hasEval: boolean | undefined;
+
   const evaluate = (path: NodePath | NodePath<null>): Known | undefined => {
     const { node } = path;
     if (!node || values.has(node)) return node ? values.get(node) : undefined;
@@ -32,6 +36,7 @@ const keywordFacts = (
     values.set(node, result);
     return result;
   };
+
   function resolve(path: NodePath): Known | undefined {
     if (path.isStringLiteral())
       return { value: path.node.value, keyword: markers.has(path.node) };
@@ -130,6 +135,7 @@ const keywordFacts = (
     }
     return undefined;
   }
+
   return evaluate;
 };
 
@@ -348,6 +354,7 @@ const specializeConditions = (
       previous.end = Math.max(previous.end, range.end);
     else merged.push(range);
   }
+
   const isErased = ({ node }: NodePath): boolean => {
     const { start, end } = node;
     if (start == null || end == null) return false;

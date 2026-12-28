@@ -5,7 +5,9 @@
  */
 
 import { isAbsolute, join, normalize, resolve } from 'node:path';
+
 import { types as t } from '@babel/core';
+
 import { KeywordError } from '../diagnostics.js';
 import { readLines } from '../io.js';
 import { mergeManifest } from '../keyword-manifest.js';

@@ -23,6 +23,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { gunzipSync } from 'node:zlib';
+
 import { parseSync } from '@babel/core';
 import { describe, expect, it } from 'vitest';
 
@@ -65,10 +66,12 @@ describe('bazel', () => {
     const bazelTimeout = 240_000;
     let started = false;
     let standaloneStarted = false;
+
     const copy = (source: string, destination = source) =>
       cp(join(repository, source), join(root, destination), {
         recursive: true,
       });
+
     const runBazel = (
       cwd: string,
       [command, ...args]: [string, ...string[]],
@@ -231,10 +234,12 @@ describe('bazel', () => {
     const sha256 = hash.toString('hex');
     const integrity = `sha256-${hash.toString('base64')}`;
     const archiveSource = pathToFileURL(bazelArchive).href;
+
     const archiveEntry = (file: string) =>
       execFileSync('tar', ['-xOf', bazelArchive, `./${file}`], {
         encoding: 'utf8',
       });
+
     const moduleContents = archiveEntry('MODULE.bazel');
     const { version } = JSON.parse(archiveEntry('package.json')) as {
       version: string;
@@ -310,10 +315,13 @@ use_repo(typescript, "npm_typescript")
     );
 
     started = true;
+
     const bazel = (args: [string, ...string[]], stdio?: 'inherit' | 'pipe') =>
       runBazel(root, args, stdio);
+
     bazel(['run', '--norun_validations', '//:npm_editor']);
     const groups = join(root, 'bazel-bin/_keywords');
+
     const readSummaries = async (directory: string) => {
       const entries = await readdir(directory, { recursive: true });
       return Promise.all(
@@ -322,6 +330,7 @@ use_repo(typescript, "npm_typescript")
           .map((entry) => readFile(join(directory, entry), 'utf8')),
       );
     };
+
     const manifests = async (group: string) => {
       const directory = join(groups, group);
       // Each link group owns one summary tree, even when no package opts in.
@@ -329,6 +338,7 @@ use_repo(typescript, "npm_typescript")
       expect(outputs.filter((entry) => entry.isDirectory())).toHaveLength(1);
       return readSummaries(directory);
     };
+
     expect(await manifests('plain_packages')).toEqual([]);
     const shared = (await manifests('shared_packages')).join('');
     expect(shared).toContain('npmOnly');
@@ -364,9 +374,11 @@ use_repo(typescript, "npm_typescript")
       await readFile(join(root, '.keywords/ide/editor/raw.d.ts'), 'utf8'),
     ).toContain('const npmRaw:');
     expect(editorTypes).not.toContain('appField');
+
     const expectBuildFailure = (target: string, diagnostic: RegExp) => {
       expectDiagnostic(() => bazel(['build', target], 'pipe'), diagnostic);
     };
+
     bazel([
       'build',
       // Assertions below read intermediate declarations as well as final outputs.
@@ -385,11 +397,13 @@ use_repo(typescript, "npm_typescript")
       '//packages/modes:declarations_only_types',
       '//packages/modes:javascript_only',
     ]);
+
     const cycleKeys = async (side: string) =>
       readFile(
         join(root, 'bazel-bin', `cycle_${side}_sources.keywords.jsonl`),
         'utf8',
       );
+
     const left = await cycleKeys('left');
     const right = await cycleKeys('right');
     expect(left).toContain('cycleLeft');
@@ -676,8 +690,10 @@ use_repo(typescript, "npm_typescript")
     );
     await mkdir(registryModule, { recursive: true });
     await mkdir(standalone);
+
     const writeStandalone = (file: string, content: string) =>
       writeFile(join(standalone, file), content);
+
     const moduleFile = `module(name = "standalone")
 bazel_dep(name = "unplugin_keywords", version = ${JSON.stringify(version)})
 local_path_override(
@@ -743,6 +759,7 @@ export const invalid = K[process.env.DYNAMIC!];
         `--registry=${pathToFileURL(localRegistry).href}`,
         '--registry=https://bcr.bazel.build',
       ]);
+
     const checkConfigDiagnostics = async () => {
       const undeclared = join(root, 'undeclared-tsconfig.json');
       await writeFile(undeclared, '{"compilerOptions":{"strict":true}}\n');
@@ -767,6 +784,7 @@ export const invalid = K[process.env.DYNAMIC!];
         '{"compilerOptions":{"module":"nodenext"}}\n',
       );
     };
+
     standaloneStarted = true;
     standaloneBazel(['run', '--norun_validations', '//:editor']);
     expect(

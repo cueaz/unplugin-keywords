@@ -22,7 +22,9 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+
 import { describe, expect, it, vi } from 'vitest';
+
 import { writeEditorDeclarations } from '../../src/internal/bazel/editor.js';
 import { DeclarationInventory } from '../../src/internal/declaration-inventory.js';
 import { publishDeclarations } from '../../src/internal/declaration-publication.js';
@@ -155,6 +157,7 @@ describe('internal/typegen', () => {
   }) => {
     const root = await mkdtemp(join(tmpdir(), 'keyword-retention-'));
     onTestFinished(() => rm(root, { recursive: true, force: true }));
+
     async function save(name: string) {
       const keys = emptyKeywords();
       keys.local.add(name);
@@ -167,6 +170,7 @@ describe('internal/typegen', () => {
         manifest: join(root, pkg.keywordWorkspace),
       };
     }
+
     const first = await save('first');
     const second = await save('second');
     await save('second');
@@ -195,11 +199,13 @@ describe('internal/typegen', () => {
     keys.local.add('live');
     await writeWorkspaceDeclarations(dir, keys);
     const store = join(dir, '.snapshots');
+
     async function seed(text: string, ext: string) {
       const name = createHash('sha256').update(text).digest('hex') + ext;
       await writeFile(join(store, name), text);
       return name;
     }
+
     const orphan = await seed(
       generateTypeDeclaration(new Set(['retired'])),
       '.d.ts',
@@ -316,6 +322,7 @@ describe('internal/typegen', () => {
       expect(await readdir(dir)).toEqual([name]);
     },
   );
+
   it('never repairs a changed immutable declaration in place', async ({
     onTestFinished,
   }) => {
@@ -357,6 +364,7 @@ describe('internal/typegen', () => {
       expect(await readdir(target)).toEqual([]);
     },
   );
+
   it('reconciles an empty cold graph without removing the CLI contribution', async ({
     onTestFinished,
   }) => {
@@ -378,6 +386,7 @@ describe('internal/typegen', () => {
     expect(text).not.toContain('retired');
     expect(text).toContain('workspace');
   });
+
   it('keeps the last publication when its workspace is missing until the CLI refreshes it', async ({
     onTestFinished,
   }) => {
@@ -404,6 +413,7 @@ describe('internal/typegen', () => {
       'workspace',
     );
   });
+
   it('rejects a changed committed manifest even when its JSONL is valid', async ({
     onTestFinished,
   }) => {
@@ -421,6 +431,7 @@ describe('internal/typegen', () => {
       'unexpected',
     );
   });
+
   it('times out without removing an active publisher', async ({
     onTestFinished,
   }) => {
@@ -434,6 +445,7 @@ describe('internal/typegen', () => {
     });
     await publishDeclarations(dir, async () => {});
   });
+
   it('reads a BOM-prefixed inventory with CRLF lines', async ({
     onTestFinished,
   }) => {
@@ -445,6 +457,7 @@ describe('internal/typegen', () => {
     await mergeManifest(file, inventory);
     expect(inventory.keywords.local.has('workspaceField')).toBe(true);
   });
+
   it('ignores uncommitted inventories even when their contents and digest are valid', async ({
     onTestFinished,
   }) => {
@@ -466,6 +479,7 @@ describe('internal/typegen', () => {
         .keywordWorkspace,
     ).toBeNull();
   });
+
   it.for([
     ['invalid JSON', Buffer.from('["local","stale"]\ninvalid\n')],
     [
@@ -492,6 +506,7 @@ describe('internal/typegen', () => {
       });
     },
   );
+
   it('waits for a failed declaration publication before publishing the next snapshot', async ({
     onTestFinished,
   }) => {
@@ -519,12 +534,14 @@ describe('internal/typegen', () => {
     onTestFinished(() => writer.mockRestore());
 
     const inventory = new DeclarationInventory(() => directory);
+
     const update = (key: string) => {
       const keywords = emptyKeywords();
       keywords.local.add(key);
       keywords.public.add(key);
       inventory.update('entry.ts', keywords);
     };
+
     update('previous');
     const failed = inventory.flush().catch((error: unknown) => error);
     await firstWrite.promise;
@@ -545,11 +562,13 @@ describe('internal/typegen', () => {
   }) => {
     const directory = await mkdtemp(join(tmpdir(), 'keyword-publish-'));
     onTestFinished(() => rm(directory, { recursive: true, force: true }));
+
     const keywords = (name: string) => ({
       local: new Set([name]),
       public: new Set([name]),
       raw: new Set([name]),
     });
+
     await writeWorkspaceDeclarations(directory, keywords('previous'));
     const blocked = join(directory, 'public.d.ts');
     const previous = join(directory, 'previous-public.d.ts');
@@ -558,9 +577,11 @@ describe('internal/typegen', () => {
     await expect(
       writeWorkspaceDeclarations(directory, keywords('current')),
     ).rejects.toMatchObject({ code: 'IO_ERROR', location: { file: blocked } });
+
     const committedInventory = async (): Promise<string> =>
       JSON.parse(await readFile(join(directory, 'package.json'), 'utf8'))
         .keywordWorkspace;
+
     for (const file of ['index.d.ts', 'raw.d.ts', await committedInventory()])
       expect(await readFile(join(directory, file), 'utf8')).toContain(
         'previous',

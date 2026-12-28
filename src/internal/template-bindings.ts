@@ -80,58 +80,68 @@ const removeSetupGetters = (
   }
 };
 
-export const prepareVueBindings =
-  (
-    bindings: ReadonlyMap<string, KeywordImportBinding>,
-    templateModule: boolean,
-  ) =>
-  (program: NodePath<BabelTypes.Program>): void => {
-    if (!templateModule) removeSetupGetters(program, bindings);
-    const declarations: t.ImportDeclaration[] = [];
-    const imports = new Map<string, t.Identifier>();
-    for (const statement of program.get('body')) {
-      const render = statement.isExportNamedDeclaration()
-        ? statement.get('declaration')
-        : statement;
-      if (!render.isFunctionDeclaration() || !render.node.id) continue;
-      const name = render.node.id.name;
-      const renderer = templateModule
-        ? /^(ssrRender|render)$/
-        : /^_sfc_(ssrRender|render)$/;
-      if (!renderer.test(name)) continue;
-      const setup = render.scope.getBinding('$setup');
-      if (setup?.kind !== 'param') continue;
-      render.traverse({
-        MemberExpression(path) {
-          const { object, property, computed } = path.node;
-          if (
-            !t.isIdentifier(object, { name: '$setup' }) ||
-            path.scope.getBinding('$setup') !== setup
-          )
-            return;
-          const local = computed
-            ? t.isStringLiteral(property) && property.value
-            : propertyName(property);
-          if (typeof local !== 'string') return;
-          const binding = bindings.get(local);
-          if (!binding) return;
-          let identifier = imports.get(local);
-          if (!identifier) {
-            identifier = program.scope.generateUidIdentifier('v');
-            imports.set(local, identifier);
-            const id = t.cloneNode(identifier);
-            const specifier =
-              binding.imported === null
-                ? t.importNamespaceSpecifier(id)
-                : t.importSpecifier(id, t.stringLiteral(binding.imported));
-            declarations.push(
-              t.importDeclaration([specifier], t.stringLiteral(binding.source)),
-            );
-          }
-          path.replaceWith(t.inherits(t.cloneNode(identifier), path.node));
-        },
-      });
-    }
-    if (declarations.length) program.unshiftContainer('body', declarations);
-    program.scope.crawl();
-  };
+export function createTemplateImport(
+  binding: KeywordImportBinding,
+  local: t.Identifier,
+) {
+  const specifier =
+    binding.imported === null
+      ? t.importNamespaceSpecifier(local)
+      : t.importSpecifier(local, t.stringLiteral(binding.imported));
+  const declaration = t.importDeclaration(
+    [specifier],
+    t.stringLiteral(binding.source),
+  );
+  if (binding.typeOnly) declaration.importKind = 'type';
+  return declaration;
+}
+
+export function prepareVueBindings(
+  program: NodePath<BabelTypes.Program>,
+  bindings: ReadonlyMap<string, KeywordImportBinding>,
+  templateModule: boolean,
+): void {
+  if (!templateModule) removeSetupGetters(program, bindings);
+  const declarations: t.ImportDeclaration[] = [];
+  const imports = new Map<string, t.Identifier>();
+  for (const statement of program.get('body')) {
+    const render = statement.isExportNamedDeclaration()
+      ? statement.get('declaration')
+      : statement;
+    if (!render.isFunctionDeclaration() || !render.node.id) continue;
+    const name = render.node.id.name;
+    const renderer = templateModule
+      ? /^(ssrRender|render)$/
+      : /^_sfc_(ssrRender|render)$/;
+    if (!renderer.test(name)) continue;
+    const setup = render.scope.getBinding('$setup');
+    if (setup?.kind !== 'param') continue;
+    render.traverse({
+      MemberExpression(path) {
+        const { object, property, computed } = path.node;
+        if (
+          !t.isIdentifier(object, { name: '$setup' }) ||
+          path.scope.getBinding('$setup') !== setup
+        )
+          return;
+        const local = computed
+          ? t.isStringLiteral(property) && property.value
+          : propertyName(property);
+        if (typeof local !== 'string') return;
+        const binding = bindings.get(local);
+        if (!binding) return;
+        let identifier = imports.get(local);
+        if (!identifier) {
+          identifier = program.scope.generateUidIdentifier('v');
+          imports.set(local, identifier);
+          declarations.push(
+            createTemplateImport(binding, t.cloneNode(identifier)),
+          );
+        }
+        path.replaceWith(t.inherits(t.cloneNode(identifier), path.node));
+      },
+    });
+  }
+  if (declarations.length) program.unshiftContainer('body', declarations);
+  program.scope.crawl();
+}
