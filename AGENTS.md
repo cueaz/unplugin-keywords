@@ -12,10 +12,12 @@ root. Internal filenames refer to [src/internal](src/internal/) unless qualified
 
 Use the Node version in `.node-version` and the pnpm version pinned by
 `packageManager` in `package.json`.
-Run these commands from the root.
+Run these commands from the root. Use `--ignore-pnpmfile` when updating the
+lockfile too: `.pnpmfile.mjs` is only for packing. Do not disable it for pack or
+publish.
 
 ```sh
-pnpm ci
+pnpm ci --ignore-pnpmfile
 pnpm run check
 pnpm run test
 ```
