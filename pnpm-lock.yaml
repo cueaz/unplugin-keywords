@@ -223,8 +223,8 @@ catalogs:
       specifier: 4.62.2
       version: 4.62.2
     satori:
-      specifier: ^0.67.0
-      version: 0.67.1
+      specifier: ^0.67.2
+      version: 0.67.2
     shiki:
       specifier: ^4.6.1
       version: 4.6.1
@@ -308,7 +308,7 @@ importers:
         version: 2.6.2
       satori:
         specifier: 'catalog:'
-        version: 0.67.1
+        version: 0.67.2
       shiki:
         specifier: 'catalog:'
         version: 4.6.1
@@ -1639,8 +1639,8 @@ packages:
     engines: {node: '>=18.0.0', npm: '>=8.0.0'}
     hasBin: true
 
-  satori@0.67.1:
-    resolution: {integrity: sha512-i3DW4mMm7dBmHpMQHVztnhrrXZ5uBJVYToOJitUHHgCM1G3MMRVCb9FMvlX2H66TrhuBTOa7ETk7aHmpCokMLQ==}
+  satori@0.67.2:
+    resolution: {integrity: sha512-WV+LGfQ/gYJvkONCI9Xq3NBW4mxLoMHOTGfyUvoh0sounlvugUFplKf81Pi4kjIiAtkO6uluIdOCikrp6aNJCw==}
     engines: {node: '>=16'}
 
   shiki@4.6.1:
@@ -2917,7 +2917,7 @@ snapshots:
       '@rollup/rollup-win32-x64-msvc': 4.62.2
       fsevents: 2.3.3
 
-  satori@0.67.1:
+  satori@0.67.2:
     dependencies:
       '@shuding/opentype.js': 1.4.0-beta.0
       css-background-parser: 0.1.0
