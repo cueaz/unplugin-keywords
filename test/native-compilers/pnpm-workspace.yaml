@@ -2,8 +2,8 @@ packages: []
 
 catalog:
   '@astrojs/compiler-rs': 0.3.2
-  '@astrojs/node': 11.2.2
-  '@astrojs/react': 7.1.11
+  '@astrojs/node': 11.2.3
+  '@astrojs/react': 7.1.13
   '@mdx-js/mdx': 3.1.1
   '@mdx-js/rollup': 3.1.1
   '@rspack/core': 2.3.7
@@ -11,7 +11,7 @@ catalog:
   '@vitejs/plugin-react': 6.4.0
   '@vitejs/plugin-vue': 6.1.2
   '@vue/compiler-sfc': 3.5.48
-  astro: 7.5.3
+  astro: 7.5.8
   playwright-core: 1.66.1
   react: 19.2.8
   react-dom: 19.2.8
