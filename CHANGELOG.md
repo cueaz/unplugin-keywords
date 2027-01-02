@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.1.1](https://github.com/cueaz/unplugin-keywords/compare/v3.1.0...v3.1.1) (2027-01-02)
+
+
+### Bug Fixes
+
+* **ci:** ignore packaging-only pnpmfile during dependency installation ([6a057ba](https://github.com/cueaz/unplugin-keywords/commit/6a057bad80298b948055df6834ff6758f20d74e1))
+
 ## [3.1.0](https://github.com/cueaz/unplugin-keywords/compare/v3.0.0...v3.1.0) (2026-12-27)
 
 
